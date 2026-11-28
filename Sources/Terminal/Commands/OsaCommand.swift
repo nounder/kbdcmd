@@ -9,17 +9,20 @@ struct OsaCommand: ParsableCommand {
     abstract: "Run JavaScript for Automation (JXA) via Open Scripting Architecture",
     discussion: """
       Executes JXA commands on applications or runs JXA code from stdin.
+      Use an installed application name or an explicit path to an .app bundle.
+      Prefix a trusted argument or named value with $ to evaluate it as a JXA expression.
 
       Examples:
         kbdcmd osa Spotify                          # List available commands/properties
         kbdcmd osa Spotify playerstate              # Get a property
         kbdcmd osa Spotify playpause                # Call a command
         kbdcmd osa Spotify play spotify:track:123   # Call with argument
+        kbdcmd osa ./Example.app                    # List commands for a local bundle
         echo 'Application("Finder").name()' | kbdcmd osa   # Run JXA from stdin
       """
   )
 
-  @Argument(help: "Application name")
+  @Argument(help: "Installed application name or explicit .app bundle path")
   var app: String?
 
   @Argument(help: "Command or property name")
@@ -48,71 +51,63 @@ struct OsaCommand: ParsableCommand {
             !inputCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
         throw ValidationError("No application specified and no JXA code provided via stdin.")
       }
-      let wrappedCode = wrapWithExtraction(inputCode.trimmingCharacters(in: .whitespacesAndNewlines), propsToExtract: [])
+      let wrappedCode = try wrapWithExtraction(inputCode.trimmingCharacters(in: .whitespacesAndNewlines), propsToExtract: [])
       try executeJxa(wrappedCode)
       return
     }
 
-    // If no command provided, list available commands/properties
+    let appURL = try resolveApplication(appName)
     guard let methodName = command else {
-      try listCommands(for: appName)
+      guard let sdef = try loadSdef(at: appURL) else {
+        throw ValidationError("Application '\(appName)' does not have a scripting dictionary")
+      }
+      try listCommands(sdef)
       return
     }
 
-    // Load SDEF for the app to get type information
-    let sdef = try loadSdef(for: appName)
-
-    // Execute the command/property
+    let sdef = try? loadSdef(at: appURL)
     let propsToExtract = prop.flatMap { $0.split(separator: ",").map(String.init) }
-    let code = buildJxaCode(app: appName, method: methodName, params: args, sdef: sdef, extractProps: propsToExtract)
+    let code = try buildJxaCode(appPath: appURL.path, method: methodName, params: args, sdef: sdef, extractProps: propsToExtract)
     try executeJxa(code)
   }
 
-  private func loadSdef(for appName: String) throws -> Sdef? {
-    let appPath = try resolveAppPath(appName)
-    let appURL = URL(fileURLWithPath: appPath)
+  private func loadSdef(at appURL: URL) throws -> Sdef? {
     let resourcesURL = appURL.appendingPathComponent("Contents/Resources")
 
     let fileManager = FileManager.default
     guard let contents = try? fileManager.contentsOfDirectory(at: resourcesURL, includingPropertiesForKeys: nil),
-          let sdefURL = contents.first(where: { $0.pathExtension == "sdef" }),
-          let xmlString = try? String(contentsOf: sdefURL, encoding: .utf8) else {
+          let sdefURL = contents.first(where: { $0.pathExtension == "sdef" }) else {
       return nil
     }
+    guard let xmlString = try? String(contentsOf: sdefURL, encoding: .utf8) else {
+      throw ValidationError("Failed to read sdef file")
+    }
 
-    return parseSdef(from: xmlString)
+    return SdefParser().parse(xmlString)
   }
 
-  private func resolveAppPath(_ appName: String) throws -> String {
+  private func resolveApplication(_ appName: String) throws -> URL {
     let fileManager = FileManager.default
 
-    // Check if it's a path
-    let isPath = appName.contains("/") || appName.hasPrefix(".")
-    if isPath {
-      let fullPath = appName.hasPrefix("/")
-        ? appName
-        : (fileManager.currentDirectoryPath as NSString).appendingPathComponent(appName)
-      if fileManager.fileExists(atPath: fullPath) {
-        return fullPath
+    if appName.contains("/") {
+      let url = URL(fileURLWithPath: appName).resolvingSymlinksInPath()
+      var isDirectory: ObjCBool = false
+      if url.pathExtension.lowercased() == "app",
+         fileManager.fileExists(atPath: url.path, isDirectory: &isDirectory),
+         isDirectory.boolValue {
+        return url
       }
       throw ValidationError("No application at \(appName)")
     }
 
-    // Check cwd first
-    let cwdPath = (fileManager.currentDirectoryPath as NSString).appendingPathComponent(
-      appName.hasSuffix(".app") ? appName : "\(appName).app")
-    if fileManager.fileExists(atPath: cwdPath) {
-      return cwdPath
-    }
-
-    // Use ApplicationManager to resolve standard locations
     if let path = ApplicationManager.resolve(appName) {
-      return path
+      return URL(fileURLWithPath: path).resolvingSymlinksInPath()
     }
 
-    // Use NSWorkspace to find app by bundle identifier (handles Finder in CoreServices, etc.)
-    if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.\(appName)") {
-      return url.path
+    // Launch Services can also know about local bundles, so only use it for system apps.
+    if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.\(appName)")?.resolvingSymlinksInPath(),
+       url.path.hasPrefix("/System/") {
+      return url
     }
 
     // Search in additional system locations
@@ -124,34 +119,14 @@ struct OsaCommand: ParsableCommand {
     for searchPath in additionalPaths {
       let appPath = (searchPath as NSString).appendingPathComponent(normalizedName)
       if fileManager.fileExists(atPath: appPath) {
-        return appPath
+        return URL(fileURLWithPath: appPath).resolvingSymlinksInPath()
       }
     }
 
-    throw ValidationError("Could not find application '\(appName)'")
+    throw ValidationError("Could not find installed application '\(appName)'. For a local bundle, pass an explicit path such as ./Example.app.")
   }
 
-  private func listCommands(for appName: String) throws {
-    let appPath = try resolveAppPath(appName)
-
-    // Find .sdef file in app bundle Resources
-    let appURL = URL(fileURLWithPath: appPath)
-    let resourcesURL = appURL.appendingPathComponent("Contents/Resources")
-
-    let fileManager = FileManager.default
-    guard let contents = try? fileManager.contentsOfDirectory(at: resourcesURL, includingPropertiesForKeys: nil) else {
-      throw ValidationError("Application '\(appName)' does not have a scripting dictionary")
-    }
-
-    guard let sdefURL = contents.first(where: { $0.pathExtension == "sdef" }) else {
-      throw ValidationError("Application '\(appName)' does not have a scripting dictionary")
-    }
-
-    guard let xmlString = try? String(contentsOf: sdefURL, encoding: .utf8) else {
-      throw ValidationError("Failed to read sdef file")
-    }
-
-    let sdef = parseSdef(from: xmlString)
+  private func listCommands(_ sdef: Sdef) throws {
     let showAll = !commands && !classes && !properties
 
     // Output as JSON
@@ -159,20 +134,14 @@ struct OsaCommand: ParsableCommand {
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
 
     if showAll {
-      if let jsonData = try? encoder.encode(sdef),
-         let jsonString = String(data: jsonData, encoding: .utf8) {
-        print(jsonString)
-      }
+      print(String(decoding: try encoder.encode(sdef), as: UTF8.self))
     } else {
       let filtered = FilteredSdef(
         commands: commands ? sdef.commands : nil,
         classes: classes ? sdef.classes : nil,
         properties: properties ? sdef.properties : nil
       )
-      if let jsonData = try? encoder.encode(filtered),
-         let jsonString = String(data: jsonData, encoding: .utf8) {
-        print(jsonString)
-      }
+      print(String(decoding: try encoder.encode(filtered), as: UTF8.self))
     }
   }
 
@@ -223,44 +192,26 @@ struct OsaCommand: ParsableCommand {
     }
   }
 
-  private func parseSdef(from xml: String) -> Sdef {
-    let parser = SdefParser()
-    return parser.parse(xml)
-  }
-
-  private func buildJxaCode(app: String, method: String, params: [String], sdef: Sdef?, extractProps userProps: [String]) -> String {
-    let escapedApp = escapeJsString(app)
-
-    // Parse params: positional args and named args (key=value)
-    // Prefix with $ to pass raw JXA expression (e.g., $app.playlists[0])
+  private func buildJxaCode(appPath: String, method: String, params: [String], sdef: Sdef?, extractProps userProps: [String]) throws -> String {
     var positionalArgs: [String] = []
-    var namedArgs: [(String, String, Bool)] = []  // (key, value, isRaw)
+    var namedArgs: [String] = []
 
     for param in params {
-      if let eqIdx = param.firstIndex(of: "="), eqIdx != param.startIndex {
+      if !param.hasPrefix("$"), let eqIdx = param.firstIndex(of: "="), eqIdx != param.startIndex {
         let key = String(param[..<eqIdx])
         let value = String(param[param.index(after: eqIdx)...])
-        let isRaw = value.hasPrefix("$")
-        namedArgs.append((key, isRaw ? String(value.dropFirst()) : value, isRaw))
-      } else if param.hasPrefix("$") {
-        // Raw expression as positional arg
-        positionalArgs.append(String(param.dropFirst()))
+        namedArgs.append("[\(try jsonLiteral(key))]: \(try argumentExpression(value))")
       } else {
-        positionalArgs.append("\"\(escapeJsString(param))\"")
+        positionalArgs.append(try argumentExpression(param))
       }
     }
 
-    // Build the call
-    let appVar = "Application(\"\(escapedApp)\")"
     var callArgs: [String] = positionalArgs
     if !namedArgs.isEmpty {
-      let namedObj = namedArgs.map { arg in
-        let (key, value, isRaw) = arg
-        return isRaw ? "\(key): \(value)" : "\(key): \"\(escapeJsString(value))\""
-      }.joined(separator: ", ")
-      callArgs.append("{\(namedObj)}")
+      callArgs.append("{\(namedArgs.joined(separator: ", "))}")
     }
-    let call = callArgs.isEmpty ? "\(appVar).\(method)" : "\(appVar).\(method)(\(callArgs.joined(separator: ", ")))"
+    let member = "app[\(try jsonLiteral(method))]"
+    let call = callArgs.isEmpty ? member : "\(member)(\(callArgs.joined(separator: ", ")))"
 
     // Determine properties to extract
     var propsToExtract: [String] = userProps
@@ -277,13 +228,22 @@ struct OsaCommand: ParsableCommand {
       }
     }
 
-    return wrapWithExtraction("(function(){ var app = \(appVar); return \(call); })()", propsToExtract: propsToExtract)
+    let expression = "(function(){ var app = Application(\(try jsonLiteral(appPath))); return \(call); })()"
+    return try wrapWithExtraction(expression, propsToExtract: propsToExtract)
   }
 
-  private func wrapWithExtraction(_ expression: String, propsToExtract: [String]) -> String {
+  private func argumentExpression(_ value: String) throws -> String {
+    // The $ prefix explicitly opts into evaluating JXA supplied by the caller.
+    if value.hasPrefix("$") {
+      return "(\(value.dropFirst()))"
+    }
+    return try jsonLiteral(value)
+  }
+
+  private func wrapWithExtraction(_ expression: String, propsToExtract: [String]) throws -> String {
     let propsJs = propsToExtract.isEmpty
       ? "Object.keys(o.properties ? o.properties() : {})"
-      : "[\(propsToExtract.map { "\"\($0)\"" }.joined(separator: ", "))]"
+      : try jsonLiteral(propsToExtract)
     return """
       (function() {
         var obj = \(expression);
@@ -291,7 +251,8 @@ struct OsaCommand: ParsableCommand {
         function extractProps(o) {
           if (typeof o !== 'function') return o;
           var props = \(propsJs);
-          var result = {"[display]": Automation.getDisplayString(o)};
+          var result = Object.create(null);
+          result["[display]"] = Automation.getDisplayString(o);
           for (var i = 0; i < props.length; i++) {
             var p = props[i];
             try { result[p] = o[p](); } catch(e) {}
@@ -309,20 +270,10 @@ struct OsaCommand: ParsableCommand {
       """
   }
 
-  private func toCamelCase(_ str: String) -> String {
-    let words = str.split(separator: " ")
-    guard let first = words.first else { return str }
-    let rest = words.dropFirst().map { $0.capitalized }
-    return String(first).lowercased() + rest.joined()
-  }
-
-  private func escapeJsString(_ str: String) -> String {
-    str
-      .replacingOccurrences(of: "\\", with: "\\\\")
-      .replacingOccurrences(of: "\"", with: "\\\"")
-      .replacingOccurrences(of: "\n", with: "\\n")
-      .replacingOccurrences(of: "\r", with: "\\r")
-      .replacingOccurrences(of: "\t", with: "\\t")
+  private func jsonLiteral<T: Encodable>(_ value: T) throws -> String {
+    String(decoding: try JSONEncoder().encode(value), as: UTF8.self)
+      .replacingOccurrences(of: "\u{2028}", with: "\\u2028")
+      .replacingOccurrences(of: "\u{2029}", with: "\\u2029")
   }
 
   private func executeJxa(_ code: String) throws {
