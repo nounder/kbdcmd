@@ -33,6 +33,10 @@ public actor ParakeetTranscriber {
       }
       DictationModelStatus.shared.set(.loaded)
       scheduleIdleUnload()
+    } catch DictationError.modelIntegrityFailed(let detail) {
+      ModelDownloader.discardCompletionMarker(for: precision)
+      DictationModelStatus.shared.set(.notDownloaded)
+      throw DictationError.modelIntegrityFailed(detail)
     } catch {
       DictationModelStatus.shared.set(.notLoaded)
       throw error
@@ -48,6 +52,7 @@ public actor ParakeetTranscriber {
     _ = unloadIfIdle()
     let directory = ModelDownloader.modelsDirectory()
     if FileManager.default.fileExists(atPath: directory.path) {
+      try ParakeetModelCache.requireDirectory(directory)
       try FileManager.default.removeItem(at: directory)
     }
     DictationModelStatus.shared.set(.notDownloaded)

@@ -3,6 +3,7 @@ import Foundation
 public enum DictationError: Error, LocalizedError {
   case modelsMissing(String)
   case downloadFailed(String)
+  case modelIntegrityFailed(String)
   case invalidAudio(String)
   case processingFailed(String)
 
@@ -10,6 +11,8 @@ public enum DictationError: Error, LocalizedError {
     switch self {
     case .modelsMissing(let detail): return "Dictation models missing: \(detail)"
     case .downloadFailed(let detail): return "Model download failed: \(detail)"
+    case .modelIntegrityFailed(let detail):
+      return "Model verification failed: \(detail). Download the model again."
     case .invalidAudio(let detail): return "Invalid audio: \(detail)"
     case .processingFailed(let detail): return "Transcription failed: \(detail)"
     }

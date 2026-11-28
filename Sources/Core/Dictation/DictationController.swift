@@ -429,7 +429,7 @@ public final class DictationController {
   private func shortMessage(for error: Error) -> String {
     if let dictationError = error as? DictationError {
       switch dictationError {
-      case .modelsMissing: return modelSetupMessage
+      case .modelsMissing, .modelIntegrityFailed: return modelSetupMessage
       case .downloadFailed: return "Model download failed"
       case .invalidAudio(let detail): return detail
       case .processingFailed: return "Transcription failed"

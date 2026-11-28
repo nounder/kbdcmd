@@ -107,30 +107,30 @@ public actor ModelDownloader {
   private var downloadInProgress = false
   private var deletionInProgress = false
 
-  private struct TreeEntry: Decodable {
-    struct Lfs: Decodable {
-      let size: Int
-    }
-    let type: String
-    let path: String
-    let size: Int
-    let lfs: Lfs?
+  private static let modelDirectory = FileManager.default
+    .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    .resolvingSymlinksInPath()
+    .appendingPathComponent("kbdcmd/models/parakeet-tdt-0.6b-v3")
 
-    var byteSize: Int { lfs?.size ?? size }
-  }
-
-  public static func modelsDirectory() -> URL {
-    FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-      .appendingPathComponent("kbdcmd/models/parakeet-tdt-0.6b-v3")
-  }
+  public static func modelsDirectory() -> URL { modelDirectory }
 
   public static func modelsPresent(precision: ParakeetEncoderPrecision) -> Bool {
     let directory = modelsDirectory()
-    let marker = directory.appendingPathComponent(".complete-\(precision.rawValue)")
+    let marker = completionMarker(for: precision, in: directory)
     guard FileManager.default.fileExists(atPath: marker.path) else { return false }
     return ParakeetModelFiles.required(precision: precision).allSatisfy {
       FileManager.default.fileExists(atPath: directory.appendingPathComponent($0).path)
     }
+  }
+
+  static func discardCompletionMarker(for precision: ParakeetEncoderPrecision) {
+    let directory = modelsDirectory()
+    guard (try? ParakeetModelCache.requireDirectory(directory)) != nil else { return }
+    try? FileManager.default.removeItem(at: completionMarker(for: precision, in: directory))
+  }
+
+  private static func completionMarker(for precision: ParakeetEncoderPrecision, in directory: URL) -> URL {
+    directory.appendingPathComponent(".complete-\(precision.rawValue)")
   }
 
   public func download(
@@ -142,13 +142,15 @@ public actor ModelDownloader {
       throw DictationError.downloadFailed("another model operation is in progress")
     }
     let directory = Self.modelsDirectory()
-    let marker = directory.appendingPathComponent(".complete-\(precision.rawValue)")
-
-    if force {
-      try? FileManager.default.removeItem(at: directory)
-    } else if Self.modelsPresent(precision: precision) {
-      progress(1.0, "already downloaded")
-      return
+    let files = ParakeetModelManifest.files(for: precision)
+    if !force, Self.modelsPresent(precision: precision) {
+      do {
+        try ParakeetModelCache.verify(at: directory, files: files)
+        progress(1.0, "already downloaded")
+        return
+      } catch {
+        Self.discardCompletionMarker(for: precision)
+      }
     }
     downloadInProgress = true
     defer { downloadInProgress = false }
@@ -159,16 +161,16 @@ public actor ModelDownloader {
         Self.modelsPresent(precision: precision) ? .notLoaded : .notDownloaded)
     }
 
-    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-
-    var files: [TreeEntry] = []
-    for name in ParakeetModelFiles.required(precision: precision) {
-      if name.hasSuffix(".mlmodelc") {
-        files.append(contentsOf: try await listFiles(under: name))
-      } else {
-        files.append(TreeEntry(type: "file", path: name, size: 0, lfs: nil))
-      }
+    let fileManager = FileManager.default
+    let parent = directory.deletingLastPathComponent()
+    try ParakeetModelCache.createDirectory(parent)
+    if fileManager.fileExists(atPath: directory.path) {
+      try ParakeetModelCache.requireDirectory(directory)
     }
+    let staging = parent.appendingPathComponent(".parakeet-download-\(UUID().uuidString)")
+    try fileManager.createDirectory(
+      at: staging, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    defer { try? fileManager.removeItem(at: staging) }
 
     let totalBytes = files.reduce(0) { $0 + $1.byteSize }
     var downloadedBytes = 0
@@ -184,45 +186,37 @@ public actor ModelDownloader {
 
     for file in files {
       try Task.checkCancellation()
-      let destination = directory.appendingPathComponent(file.path)
+      let destination = try file.location(in: staging)
+      try fileManager.createDirectory(
+        at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
 
-      if !force, file.byteSize > 0,
-        let attributes = try? FileManager.default.attributesOfItem(atPath: destination.path),
-        (attributes[.size] as? Int) == file.byteSize
-      {
+      if !force, ParakeetModelCache.copyVerified(file, from: directory, into: destination) {
         downloadedBytes += file.byteSize
         report(downloadPercent(downloadedBytes, of: totalBytes), file.path)
         continue
       }
 
-      try FileManager.default.createDirectory(
-        at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-
-      let url = URL(string: "https://huggingface.co/\(ParakeetModelFiles.repo)/resolve/main/\(file.path)")!
+      let url = URL(string:
+        "https://huggingface.co/\(ParakeetModelFiles.repo)/resolve/\(ParakeetModelManifest.revision)/\(file.path)")!
       let temporary = try await downloads.download(
         url, in: session, completedBytes: downloadedBytes, fileBytes: file.byteSize,
         totalBytes: totalBytes
       ) { percent in
         report(percent, file.path)
       }
-      defer { try? FileManager.default.removeItem(at: temporary) }
+      defer { try? fileManager.removeItem(at: temporary) }
       try Task.checkCancellation()
-      if file.byteSize > 0,
-        let attributes = try? FileManager.default.attributesOfItem(atPath: temporary.path),
-        let size = attributes[.size] as? Int, size != file.byteSize
-      {
-        throw DictationError.downloadFailed(
-          "size mismatch for \(file.path): got \(size), expected \(file.byteSize)")
-      }
-
-      try? FileManager.default.removeItem(at: destination)
-      try FileManager.default.moveItem(at: temporary, to: destination)
+      try file.verify(at: temporary)
+      try fileManager.moveItem(at: temporary, to: destination)
 
       downloadedBytes += file.byteSize
       report(downloadPercent(downloadedBytes, of: totalBytes), file.path)
     }
 
-    try Data().write(to: marker, options: .atomic)
+    try retainOtherEncoders(excluding: precision, from: directory, in: staging)
+    try Task.checkCancellation()
+    try writeCompletionMarker(for: precision, in: staging)
+    try ParakeetModelCache.publish(staging, at: directory)
     progress(1.0, "done")
   }
 
@@ -235,19 +229,32 @@ public actor ModelDownloader {
     try await ParakeetTranscriber.shared.deleteDownloadedModels()
   }
 
-  private func listFiles(under path: String) async throws -> [TreeEntry] {
-    let url = URL(
-      string: "https://huggingface.co/api/models/\(ParakeetModelFiles.repo)/tree/main/\(path)?recursive=true")!
-    let (data, response) = try await URLSession.shared.data(from: url)
-    guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-      let status = (response as? HTTPURLResponse)?.statusCode ?? -1
-      throw DictationError.downloadFailed("HTTP \(status) listing \(path)")
+  // Keep any installed encoder for the other precision by reusing only its
+  // verified files. The rest of the model is shared between both encoders.
+  private func retainOtherEncoders(
+    excluding precision: ParakeetEncoderPrecision, from cache: URL, in staging: URL
+  ) throws {
+    let fileManager = FileManager.default
+    for other in ParakeetEncoderPrecision.allCases where other != precision {
+      guard Self.modelsPresent(precision: other) else { continue }
+      let files = ParakeetModelManifest.files(for: other).filter { $0.path.hasPrefix(other.encoderFileName + "/") }
+      let copied = try files.allSatisfy { file in
+        try Task.checkCancellation()
+        let destination = try file.location(in: staging)
+        try fileManager.createDirectory(
+          at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+        return ParakeetModelCache.copyVerified(file, from: cache, into: destination)
+      }
+      if copied {
+        try writeCompletionMarker(for: other, in: staging)
+      } else {
+        try fileManager.removeItem(at: staging.appendingPathComponent(other.encoderFileName))
+      }
     }
-    let entries = try JSONDecoder().decode([TreeEntry].self, from: data)
-    let files = entries.filter { $0.type == "file" }
-    guard !files.isEmpty else {
-      throw DictationError.downloadFailed("no files listed under \(path)")
-    }
-    return files
+  }
+
+  private func writeCompletionMarker(for precision: ParakeetEncoderPrecision, in directory: URL) throws {
+    try Data(ParakeetModelManifest.revision.utf8).write(
+      to: Self.completionMarker(for: precision, in: directory), options: .atomic)
   }
 }
