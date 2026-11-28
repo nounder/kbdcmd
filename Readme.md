@@ -17,6 +17,8 @@ make setup
 
 For repeated local builds, run `make signing-cert` once before `make setup` to give Kbdcmd a stable signing identity. With ad hoc signing, macOS may ask you to grant Accessibility and Microphone access again after an update. See [macOS permissions troubleshooting](doc/TCC.md) if access appears enabled but Kbdcmd still asks for it.
 
+For a CLI-only setup, run `make build-cli` and then `./install-service.sh` to start the daemon at login. Run `./uninstall-service.sh` to stop it and remove its startup registration. You can still run `kbdcmd` commands after uninstalling the service.
+
 ## Usage
 
 <kbd>right command</kbd> + <kbd>`</kbd> to assign a key to an app.

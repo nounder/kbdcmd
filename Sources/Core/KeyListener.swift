@@ -166,7 +166,6 @@ public class KeyListener {
       // Always track physical state - we may not know the remapping yet
       if self.isPhysicalCapsLockPressed != pressed {
         self.isPhysicalCapsLockPressed = pressed
-        debugLog("Physical CapsLock state = \(pressed) from device: \(event.device.product)")
 
         // If we're pressing Caps Lock but remapping is unknown, try to detect it
         if pressed && self.capsLockRemapping == nil {
@@ -314,16 +313,6 @@ public class KeyListener {
 
     let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
 
-    if type == .keyDown || type == .keyUp || type == .flagsChanged {
-      if type == .flagsChanged {
-        debugLog(
-          "flagsChanged event - keyCode=\(keyCode), flags=\(event.flags.rawValue), maskAlphaShift=\(event.flags.contains(.maskAlphaShift))"
-        )
-      }
-      debugLog(
-        "Event type=\(type.rawValue), keyCode=\(keyCode), flags=\(event.flags.rawValue)")
-    }
-
     if type == .flagsChanged {
       if TranscribeShortcut.isFnKey(UInt16(truncatingIfNeeded: keyCode)) {
         let isDown = event.flags.contains(.maskSecondaryFn)
@@ -397,8 +386,6 @@ public class KeyListener {
           && !eventFlags.contains(.maskAlphaShift)
         {
           eventFlags.insert(.maskAlphaShift)
-          debugLog(
-            "Injecting .maskAlphaShift for keyCode=\(keyCode) (Caps Lock mapped to No Action)")
         }
       }
       // else: Caps Lock is mapped to a modifier - CG events already have correct flags, don't inject
@@ -476,10 +463,6 @@ public class KeyListener {
           // Disable physical state tracking for other remappings (rely on CG flags)
           Self.shared.isPhysicalCapsLockPressed = nil
         }
-
-        debugLog(
-          "CapsLock press - flags: 0x\(String(currentFlags, radix: 16)), remapping: \(capsLockRemappingDescription(detectedRemapping))"
-        )
 
         // Log when remapping changes (only if we had a previous remapping)
         if let prevRemapping = previousRemapping, detectedRemapping != prevRemapping {

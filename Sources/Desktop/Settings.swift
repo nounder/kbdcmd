@@ -5,10 +5,18 @@ import SwiftUI
 
 final class LoginItemSettings: ObservableObject {
   @Published private(set) var status = SMAppService.mainApp.status
+  @Published private(set) var legacyInstallation = LegacyLaunchAgent.Installation.absent
   @Published private(set) var errorMessage: String?
+
+  private let legacyAgent = LegacyLaunchAgent()
 
   var isRegistered: Bool { status == .enabled || status == .requiresApproval }
   var description: String {
+    switch legacyInstallation {
+    case .installed: return "The CLI daemon is configured to start at login."
+    case .unrecognized: return "A custom Kbdcmd launch agent is installed. Manage it separately before enabling app startup here."
+    case .absent: break
+    }
     switch status {
     case .enabled: return "Kbdcmd will start when you log in."
     case .requiresApproval: return "Allow Kbdcmd in System Settings → General → Login Items."
@@ -17,9 +25,14 @@ final class LoginItemSettings: ObservableObject {
     }
   }
 
-  func refresh() { status = SMAppService.mainApp.status }
+  func refresh() {
+    status = SMAppService.mainApp.status
+    legacyInstallation = legacyAgent.installation
+  }
 
   func setRegistered(_ registered: Bool) {
+    defer { refresh() }
+    if registered && legacyAgent.installation != .absent { return }
     do {
       if registered {
         try SMAppService.mainApp.register()
@@ -30,7 +43,21 @@ final class LoginItemSettings: ObservableObject {
     } catch {
       errorMessage = error.localizedDescription
     }
-    refresh()
+  }
+
+  func switchToMenuBarApp() {
+    defer { refresh() }
+    do {
+      try legacyAgent.migrate {
+        let service = SMAppService.mainApp
+        if service.status != .enabled && service.status != .requiresApproval {
+          try service.register()
+        }
+      }
+      errorMessage = nil
+    } catch {
+      errorMessage = error.localizedDescription
+    }
   }
 }
 
@@ -142,6 +169,7 @@ struct SettingsView: View {
   @ObservedObject private var modelStatus = DictationModelStatus.shared
   @StateObject private var loginItem = LoginItemSettings()
   @StateObject private var shortcutRecorder = TranscribeShortcutRecorder()
+  @State private var showStartupSwitchConfirmation = false
   @State private var showDeleteConfirmation = false
   @State private var operationError: String?
 
@@ -149,13 +177,7 @@ struct SettingsView: View {
     ScrollView {
       VStack(alignment: .leading, spacing: 18) {
         settingsGroup("General") {
-          toggleRow(
-            "Launch at login", detail: loginItem.description,
-            isOn: Binding(
-              get: { loginItem.isRegistered },
-              set: { loginItem.setRegistered($0) }
-            )
-          )
+          launchAtLoginRow
           if let error = loginItem.errorMessage {
             Text(error)
               .font(.subheadline)
@@ -324,6 +346,29 @@ struct SettingsView: View {
       Button("OK") { operationError = nil }
     } message: {
       Text(operationError ?? "")
+    }
+  }
+
+  private var launchAtLoginRow: some View {
+    settingRow("Launch at login", detail: loginItem.description) {
+      if loginItem.legacyInstallation == .installed {
+        Button("Switch to menu bar app…") { showStartupSwitchConfirmation = true }
+          .fixedSize()
+      } else {
+        Toggle("Launch at login", isOn: Binding(
+          get: { loginItem.isRegistered },
+          set: { loginItem.setRegistered($0) }
+        ))
+        .labelsHidden()
+        .toggleStyle(.switch)
+        .disabled(loginItem.legacyInstallation == .unrecognized && !loginItem.isRegistered)
+      }
+    }
+    .alert("Switch to the menu bar app?", isPresented: $showStartupSwitchConfirmation) {
+      Button("Cancel", role: .cancel) {}
+      Button("Switch") { loginItem.switchToMenuBarApp() }
+    } message: {
+      Text("Kbdcmd will stop the CLI daemon, back up its launch agent, and set the menu bar app to start when you log in.")
     }
   }
 
