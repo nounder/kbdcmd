@@ -170,9 +170,10 @@ struct SettingsView: View {
         }
 
         settingsGroup("Dictation") {
-          transcribeShortcutRow
-          rowDivider
           toggleRow("Enable dictation", isOn: $settings.dictationEnabled)
+          rowDivider
+          transcribeShortcutRow
+            .disabled(!settings.dictationEnabled)
           rowDivider
           settingRow("Shortcut behavior", detail: shortcutBehaviorDescription) {
             Picker("Shortcut behavior", selection: $settings.shortcutBehavior) {
@@ -229,13 +230,6 @@ struct SettingsView: View {
           rowDivider
           settingRow("NVIDIA Parakeet TDT v3", detail: "Offline dictation in 25 languages.") {
             modelRow
-          }
-          rowDivider
-          settingRow("Model files", detail: "Remove the downloaded model to free disk space.") {
-            Button("Delete model", role: .destructive) {
-              showDeleteConfirmation = true
-            }
-            .disabled(modelStatus.isInUse || !modelAvailableOnDisk)
           }
           rowDivider
           settingRow("Unload model", detail: modelUnloadDescription) {
@@ -313,6 +307,9 @@ struct SettingsView: View {
     }
     .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
       shortcutRecorder.stop()
+    }
+    .onChange(of: settings.dictationEnabled) { _, enabled in
+      if !enabled { shortcutRecorder.stop() }
     }
     .onDisappear { shortcutRecorder.stop() }
     .confirmationDialog("Delete the downloaded model?", isPresented: $showDeleteConfirmation) {
@@ -462,17 +459,28 @@ struct SettingsView: View {
   }
 
   private var modelRow: some View {
-    modelStatusContent
-      .lineLimit(1)
-      .frame(height: 24)
+    let hasModelFiles = modelAvailableOnDisk
+    return HStack(spacing: 8) {
+      modelStatusContent(hasModelFiles: hasModelFiles)
+      if hasModelFiles {
+        Button("Delete files…", role: .destructive) {
+          showDeleteConfirmation = true
+        }
+        .disabled(modelStatus.isInUse || modelStatus.state == .loading)
+        .help("Remove the downloaded model to free disk space")
+      }
+    }
+    .lineLimit(1)
+    .fixedSize(horizontal: true, vertical: false)
+    .frame(height: 24)
   }
 
   @ViewBuilder
-  private var modelStatusContent: some View {
+  private func modelStatusContent(hasModelFiles: Bool) -> some View {
     switch modelStatus.state {
     case .notDownloaded:
       HStack {
-        Text("Not downloaded (~500 MB)")
+        Text(hasModelFiles ? "Download incomplete" : "Not downloaded (~500 MB)")
           .foregroundStyle(.secondary)
         Button("Download") { downloadAndLoad() }
       }
@@ -482,7 +490,7 @@ struct SettingsView: View {
       modelProgress(percent == 0 ? "Downloading…" : "Downloading… \(percent)%")
     case .notLoaded:
       HStack {
-        Text("Unloaded (downloaded)")
+        Text("Unloaded")
           .foregroundStyle(.secondary)
         Button("Load") { load() }
       }
@@ -491,7 +499,7 @@ struct SettingsView: View {
     case .loaded:
       HStack(spacing: 6) {
         Circle().fill(.green).frame(width: 8, height: 8)
-        Text("Loaded in memory")
+        Text("Loaded")
           .foregroundStyle(.secondary)
         Button("Unload") {
           Task { await ParakeetTranscriber.shared.unloadIfIdle() }
