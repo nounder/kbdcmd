@@ -1,6 +1,50 @@
 import Foundation
 
 public enum DictationSettings {
+  public enum ShortcutBehavior: String, CaseIterable, Identifiable {
+    case auto = "Auto"
+    case hold = "Hold"
+    case toggle = "Toggle"
+    public var id: String { rawValue }
+  }
+
+  public enum CancelShortcut: Int64, CaseIterable, Identifiable {
+    case escape = 53
+    case f12 = 111
+    case delete = 51
+    public var id: Int64 { rawValue }
+    public var label: String {
+      switch self {
+      case .escape: return "Escape"
+      case .f12: return "F12"
+      case .delete: return "Delete"
+      }
+    }
+  }
+
+  public enum ModelUnloadDelay: Int, CaseIterable, Identifiable {
+    case never = -1
+    case immediately = 0
+    case twoMinutes = 120
+    case fiveMinutes = 300
+    case tenMinutes = 600
+    case fifteenMinutes = 900
+    case oneHour = 3600
+
+    public var id: Int { rawValue }
+    public var label: String {
+      switch self {
+      case .never: return "Never"
+      case .immediately: return "Immediately"
+      case .twoMinutes: return "After 2 minutes"
+      case .fiveMinutes: return "After 5 minutes"
+      case .tenMinutes: return "After 10 minutes"
+      case .fifteenMinutes: return "After 15 minutes"
+      case .oneHour: return "After 1 hour"
+      }
+    }
+  }
+
   public enum InsertMode: String {
     case paste
     case type
@@ -21,6 +65,26 @@ public enum DictationSettings {
   public static var doubleTapEnabled: Bool {
     get { defaults.object(forKey: "dictation.doubleTapEnabled") as? Bool ?? true }
     set { defaults.set(newValue, forKey: "dictation.doubleTapEnabled") }
+  }
+
+  public static var shortcutBehavior: ShortcutBehavior {
+    get { ShortcutBehavior(rawValue: defaults.string(forKey: "dictation.shortcutBehavior") ?? "") ?? .auto }
+    set { defaults.set(newValue.rawValue, forKey: "dictation.shortcutBehavior") }
+  }
+
+  public static var cancelShortcut: CancelShortcut {
+    get { CancelShortcut(rawValue: Int64(defaults.integer(forKey: "dictation.cancelShortcut"))) ?? .escape }
+    set { defaults.set(newValue.rawValue, forKey: "dictation.cancelShortcut") }
+  }
+
+  public static var microphoneUID: String? {
+    get { defaults.string(forKey: "dictation.microphoneUID") }
+    set { defaults.set(newValue, forKey: "dictation.microphoneUID") }
+  }
+
+  public static var modelUnloadDelay: ModelUnloadDelay {
+    get { ModelUnloadDelay(rawValue: defaults.object(forKey: "dictation.modelUnloadDelay") as? Int ?? 300) ?? .fiveMinutes }
+    set { defaults.set(newValue.rawValue, forKey: "dictation.modelUnloadDelay") }
   }
 
   public static var muteSystemAudioWhileListening: Bool {

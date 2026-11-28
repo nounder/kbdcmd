@@ -14,6 +14,7 @@ public final class DictationModelStatus: ObservableObject, @unchecked Sendable {
   }
 
   @Published public private(set) var state: State = .notDownloaded
+  @Published public private(set) var isInUse = false
 
   private init() {
     refresh()
@@ -35,6 +36,10 @@ public final class DictationModelStatus: ObservableObject, @unchecked Sendable {
 
   func set(_ newState: State) {
     onMain { self.state = newState }
+  }
+
+  func setInUse(_ inUse: Bool) {
+    onMain { self.isInUse = inUse }
   }
 
   private func onMain(_ work: @escaping () -> Void) {

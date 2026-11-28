@@ -47,6 +47,7 @@ public final class DictationController {
   // downloaded so the first dictation is instant.
   public func activate() {
     warnAboutGlobeSettingIfNeeded()
+    guard DictationSettings.modelUnloadDelay != .immediately else { return }
     let precision = DictationSettings.encoderPrecision
     if ModelDownloader.modelsPresent(precision: precision) {
       Task {
@@ -71,6 +72,7 @@ public final class DictationController {
     overlay.hide()
     fnWasDown = false
     machine = FnStateMachine(config: machine.config)
+    Task { await ParakeetTranscriber.shared.setSessionActive(false) }
   }
 
   public func handleFnFlagChange(isDown: Bool) -> Bool {
@@ -95,6 +97,8 @@ public final class DictationController {
   private func dispatch(_ event: FnStateMachine.Event) -> Bool {
     machine.config.holdEnabled = DictationSettings.holdEnabled
     machine.config.doubleTapEnabled = DictationSettings.doubleTapEnabled
+    machine.config.shortcutBehavior = DictationSettings.shortcutBehavior
+    machine.config.cancelKeyCode = DictationSettings.cancelShortcut.rawValue
 
     let stateBefore = machine.state
     let output = machine.handle(event, at: ProcessInfo.processInfo.systemUptime)
@@ -105,6 +109,9 @@ public final class DictationController {
     }
     for effect in output.effects {
       perform(effect)
+    }
+    if case .idle = machine.state {
+      Task { await ParakeetTranscriber.shared.setSessionActive(false) }
     }
     return output.consumeEvent
   }
@@ -210,8 +217,11 @@ public final class DictationController {
     let precision = DictationSettings.encoderPrecision
     if ModelDownloader.modelsPresent(precision: precision) {
       Task {
+        await ParakeetTranscriber.shared.setSessionActive(true)
         try? await ParakeetTranscriber.shared.prepare(precision: precision)
       }
+    } else {
+      Task { await ParakeetTranscriber.shared.setSessionActive(true) }
     }
   }
 
@@ -367,6 +377,7 @@ public final class DictationController {
     systemAudioMuter.restore()
     overlay.showErrorAndHide(message)
     machine = FnStateMachine(config: machine.config)
+    Task { await ParakeetTranscriber.shared.setSessionActive(false) }
   }
 
   private func shortMessage(for error: Error) -> String {

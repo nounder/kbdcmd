@@ -19,6 +19,8 @@ public struct FnStateMachine {
     public var maxSessionDuration: TimeInterval = 300
     public var holdEnabled = true
     public var doubleTapEnabled = true
+    public var shortcutBehavior: DictationSettings.ShortcutBehavior = .auto
+    public var cancelKeyCode: Int64 = 53
 
     public init() {}
   }
@@ -79,8 +81,6 @@ public struct FnStateMachine {
   public private(set) var state: State = .idle
   private var ignoreNextFnUp = false
 
-  private static let escapeKeyCode: Int64 = 53
-
   public init(config: Config = Config()) {
     self.config = config
   }
@@ -128,7 +128,9 @@ public struct FnStateMachine {
   // engages — at the hold indicator, or at the second tap of a double-tap
   // (unless a slow first press already played it).
   private mutating func handleIdle(_ event: Event, at now: TimeInterval) -> Output {
-    guard event == .fnDown, config.holdEnabled || config.doubleTapEnabled else {
+    guard event == .fnDown,
+      config.shortcutBehavior != .hold || config.holdEnabled
+    else {
       return .passThrough()
     }
     state = .pending(downAt: now)
@@ -141,9 +143,13 @@ public struct FnStateMachine {
     switch event {
     case .holdTimerFired:
       state = .holdRecording(downAt: downAt)
-      return .passThrough(config.holdEnabled ? [.playStartCue, .showHoldOverlay] : [])
+      return .passThrough(config.shortcutBehavior != .toggle && config.holdEnabled
+        ? [.playStartCue, .showHoldOverlay] : [])
     case .fnUp:
-      return registerTap(cuePlayed: false)
+      return registerTap(cuePlayed: false, at: now)
+    case .keyDown(let keyCode) where keyCode == config.cancelKeyCode:
+      state = .idle
+      return .consume([.cancelHoldTimer, .discardCapture])
     case .keyDown, .otherModifierChanged:
       state = .idle
       return .passThrough([.cancelHoldTimer, .discardCapture])
@@ -189,16 +195,19 @@ public struct FnStateMachine {
   ) -> Output {
     switch event {
     case .fnUp:
-      if now - downAt < config.tapMaxDuration {
-        let output = registerTap(cuePlayed: config.holdEnabled)
+      if config.shortcutBehavior == .toggle || now - downAt < config.tapMaxDuration {
+        let output = registerTap(cuePlayed: config.holdEnabled, at: now)
         return Output(effects: [.hideOverlay] + output.effects, consumeEvent: output.consumeEvent)
       }
-      guard config.holdEnabled else {
+      guard config.shortcutBehavior != .toggle && config.holdEnabled else {
         state = .idle
         return .passThrough([.discardCapture, .hideOverlay])
       }
       state = .transcribing
       return .consume([.finishHoldSession])
+    case .keyDown(let keyCode) where keyCode == config.cancelKeyCode:
+      state = .idle
+      return .consume([.discardCapture, .hideOverlay])
     case .keyDown, .otherModifierChanged:
       state = .idle
       return .passThrough([.discardCapture, .hideOverlay])
@@ -219,7 +228,7 @@ public struct FnStateMachine {
       state = .transcribing
       ignoreNextFnUp = true
       return .consume([.cancelMaxSessionTimer, .finishToggleSession])
-    case .keyDown(let keyCode) where keyCode == Self.escapeKeyCode:
+    case .keyDown(let keyCode) where keyCode == config.cancelKeyCode:
       state = .idle
       return .consume([.cancelMaxSessionTimer, .cancelToggleSession])
     case .maxSessionTimerFired:
@@ -240,7 +249,17 @@ public struct FnStateMachine {
   // The mic keeps running through awaitingSecondTap so a toggle session
   // reuses it instead of re-activating the microphone; cuePlayed records
   // whether a slow first press already played the start cue.
-  private mutating func registerTap(cuePlayed: Bool) -> Output {
+  private mutating func registerTap(cuePlayed: Bool, at now: TimeInterval) -> Output {
+    if config.shortcutBehavior == .toggle {
+      state = .toggleActive(startedAt: now)
+      ignoreNextFnUp = false
+      return .consume([.cancelHoldTimer, .playStartCue, .showToggleOverlay,
+        .beginToggleSession, .armMaxSessionTimer(config.maxSessionDuration)])
+    }
+    if config.shortcutBehavior == .hold {
+      state = .idle
+      return .passThrough([.cancelHoldTimer, .discardCapture])
+    }
     guard config.doubleTapEnabled else {
       state = .idle
       return .passThrough([.cancelHoldTimer, .discardCapture])

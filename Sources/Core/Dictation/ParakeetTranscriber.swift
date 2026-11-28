@@ -8,9 +8,14 @@ public actor ParakeetTranscriber {
   private var models: ParakeetModels?
   private let decoder = TdtDecoder()
   private var hotwordBias: TdtHotwordBias?
+  private var sessionActive = false
+  private var idleUnloadTask: Task<Void, Never>?
 
   public func prepare(precision: ParakeetEncoderPrecision = .int8) throws {
-    guard models == nil else { return }
+    guard models == nil else {
+      scheduleIdleUnload()
+      return
+    }
     let directory = ModelDownloader.modelsDirectory()
     guard ModelDownloader.modelsPresent(precision: precision) else {
       DictationModelStatus.shared.set(.notDownloaded)
@@ -27,6 +32,7 @@ public actor ParakeetTranscriber {
         hotwordBias = nil
       }
       DictationModelStatus.shared.set(.loaded)
+      scheduleIdleUnload()
     } catch {
       DictationModelStatus.shared.set(.notLoaded)
       throw error
@@ -34,6 +40,44 @@ public actor ParakeetTranscriber {
   }
 
   public var isPrepared: Bool { models != nil }
+
+  public func setSessionActive(_ active: Bool) {
+    sessionActive = active
+    DictationModelStatus.shared.setInUse(active)
+    scheduleIdleUnload()
+  }
+
+  public func updateUnloadDelay() {
+    scheduleIdleUnload()
+  }
+
+  private func scheduleIdleUnload() {
+    idleUnloadTask?.cancel()
+    idleUnloadTask = nil
+    guard models != nil, !sessionActive else { return }
+    let delay = DictationSettings.modelUnloadDelay.rawValue
+    guard delay >= 0 else { return }
+    idleUnloadTask = Task { [weak self] in
+      if delay > 0 {
+        try? await Task.sleep(for: .seconds(delay))
+      }
+      guard !Task.isCancelled else { return }
+      _ = await self?.unloadIfIdle()
+    }
+  }
+
+  @discardableResult
+  public func unloadIfIdle() -> Bool {
+    guard models != nil, !sessionActive else { return false }
+    idleUnloadTask?.cancel()
+    idleUnloadTask = nil
+    models = nil
+    hotwordBias = nil
+    previewPieces = []
+    previewBoundary = 0
+    DictationModelStatus.shared.set(.notLoaded)
+    return true
+  }
 
   /// Configures decoder-time contextual biasing for names, acronyms, and
   /// domain-specific phrases. `boost` is added to matching token logits; 4 is
@@ -75,6 +119,7 @@ public actor ParakeetTranscriber {
   }
 
   public func transcribe(_ samples: [Float]) async throws -> String {
+    defer { scheduleIdleUnload() }
     guard let models else {
       throw DictationError.modelsMissing("transcriber not prepared")
     }
@@ -128,6 +173,7 @@ public actor ParakeetTranscriber {
   // state; once the tail outgrows ~12 s, commit it at a silence boundary so
   // each preview pass stays bounded.
   public func previewUpdate(samples: [Float]) async throws -> PreviewUpdate {
+    defer { scheduleIdleUnload() }
     guard let models else {
       throw DictationError.modelsMissing("transcriber not prepared")
     }

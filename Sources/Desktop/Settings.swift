@@ -18,6 +18,31 @@ class SettingsStore: ObservableObject {
     didSet { DictationSettings.enabled = dictationEnabled }
   }
 
+  @Published var shortcutBehavior: DictationSettings.ShortcutBehavior {
+    didSet { DictationSettings.shortcutBehavior = shortcutBehavior }
+  }
+
+  @Published var cancelShortcut: DictationSettings.CancelShortcut {
+    didSet { DictationSettings.cancelShortcut = cancelShortcut }
+  }
+
+  @Published var microphoneUID: String {
+    didSet { DictationSettings.microphoneUID = microphoneUID.isEmpty ? nil : microphoneUID }
+  }
+
+  @Published var modelUnloadDelay: DictationSettings.ModelUnloadDelay {
+    didSet {
+      DictationSettings.modelUnloadDelay = modelUnloadDelay
+      Task { await ParakeetTranscriber.shared.updateUnloadDelay() }
+    }
+  }
+
+  @Published private(set) var microphones: [MicrophoneDevice] = []
+
+  func refreshMicrophones() {
+    microphones = MicrophoneDevices.available()
+  }
+
   @Published var muteSystemAudioWhileListening: Bool {
     didSet {
       DictationSettings.muteSystemAudioWhileListening = muteSystemAudioWhileListening
@@ -48,6 +73,10 @@ class SettingsStore: ObservableObject {
     self.includeMinimizedWindows = UserDefaults.standard.bool(forKey: "includeMinimizedWindows")
     self.includeOtherSpacesWindows = UserDefaults.standard.bool(forKey: "includeOtherSpacesWindows")
     self.dictationEnabled = DictationSettings.enabled
+    self.shortcutBehavior = DictationSettings.shortcutBehavior
+    self.cancelShortcut = DictationSettings.cancelShortcut
+    self.microphoneUID = DictationSettings.microphoneUID ?? ""
+    self.modelUnloadDelay = DictationSettings.modelUnloadDelay
     self.muteSystemAudioWhileListening = DictationSettings.muteSystemAudioWhileListening
     self.inverseTextNormalization = DictationSettings.inverseTextNormalization
     self.hotwordsText = DictationSettings.hotwords.joined(separator: "\n")
@@ -81,16 +110,60 @@ struct SettingsView: View {
           VStack(alignment: .leading, spacing: 6) {
             Toggle("Include minimized windows", isOn: $settings.includeMinimizedWindows)
             Toggle("Include windows from other Spaces", isOn: $settings.includeOtherSpacesWindows)
+            settingNote("These options include more windows when cycling through an app's windows.")
           }
         }
       }
 
       Section("Dictation") {
-        Toggle("Enable dictation (hold Fn, or double-tap Fn)", isOn: $settings.dictationEnabled)
-        Toggle(
-          "Mute system audio while listening",
-          isOn: $settings.muteSystemAudioWhileListening
-        )
+        Toggle("Enable dictation (Fn)", isOn: $settings.dictationEnabled)
+        VStack(alignment: .leading, spacing: 4) {
+          Picker("Shortcut behavior", selection: $settings.shortcutBehavior) {
+            ForEach(DictationSettings.ShortcutBehavior.allCases) { behavior in
+              Text(behavior.rawValue).tag(behavior)
+            }
+          }
+          settingNote(shortcutBehaviorDescription)
+        }
+        .disabled(!settings.dictationEnabled)
+        VStack(alignment: .leading, spacing: 4) {
+          Picker("Cancel shortcut", selection: $settings.cancelShortcut) {
+            ForEach(DictationSettings.CancelShortcut.allCases) { shortcut in
+              Text(shortcut.label).tag(shortcut)
+            }
+          }
+          settingNote("Press this key while recording to discard the audio without inserting text.")
+        }
+        .disabled(!settings.dictationEnabled)
+        VStack(alignment: .leading, spacing: 4) {
+          HStack {
+            Picker("Microphone", selection: $settings.microphoneUID) {
+              Text("Default").tag("")
+              ForEach(settings.microphones) { device in
+                Text(device.name).tag(device.id)
+              }
+              if !settings.microphoneUID.isEmpty &&
+                !settings.microphones.contains(where: { $0.id == settings.microphoneUID }) {
+                Text("Unavailable microphone").tag(settings.microphoneUID)
+              }
+            }
+            Button {
+              settings.refreshMicrophones()
+            } label: {
+              Image(systemName: "arrow.clockwise")
+            }
+            .help("Refresh microphones")
+          }
+          settingNote("Default follows the microphone selected in macOS Sound settings. Changes apply to the next recording.")
+        }
+        .disabled(!settings.dictationEnabled)
+        VStack(alignment: .leading, spacing: 4) {
+          Toggle(
+            "Mute system audio while listening",
+            isOn: $settings.muteSystemAudioWhileListening
+          )
+          settingNote("Temporarily mutes playback while recording, then restores its previous mute state.")
+        }
         .disabled(!settings.dictationEnabled)
         VStack(alignment: .leading, spacing: 2) {
           Toggle("Format numbers, dates, and times", isOn: $settings.inverseTextNormalization)
@@ -101,6 +174,14 @@ struct SettingsView: View {
         .disabled(!settings.dictationEnabled)
         LabeledContent("Model") {
           modelRow
+        }
+        VStack(alignment: .leading, spacing: 4) {
+          Picker("Unload model", selection: $settings.modelUnloadDelay) {
+            ForEach(DictationSettings.ModelUnloadDelay.allCases) { delay in
+              Text(delay.label).tag(delay)
+            }
+          }
+          settingNote(modelUnloadDescription)
         }
       }
 
@@ -144,8 +225,11 @@ struct SettingsView: View {
       }
     }
     .formStyle(.grouped)
-    .frame(width: 500, height: 430)
-    .onAppear { modelStatus.refresh() }
+    .frame(width: 500, height: 520)
+    .onAppear {
+      modelStatus.refresh()
+      settings.refreshMicrophones()
+    }
   }
 
   private var recognitionStrengthLabel: String {
@@ -154,6 +238,35 @@ struct SettingsView: View {
     case ..<6: return "Balanced"
     default: return "Aggressive"
     }
+  }
+
+  private var shortcutBehaviorDescription: String {
+    switch settings.shortcutBehavior {
+    case .auto:
+      return "Hold Fn to record until release, or double-tap Fn to start a hands-free recording. Press Fn again to finish."
+    case .hold:
+      return "Hold Fn while speaking. Release it to transcribe; a quick tap does nothing."
+    case .toggle:
+      return "Tap Fn once to start recording and again to stop and transcribe. You do not need to hold it."
+    }
+  }
+
+  private var modelUnloadDescription: String {
+    switch settings.modelUnloadDelay {
+    case .never:
+      return "Keep the model in memory after use for faster dictation."
+    case .immediately:
+      return "Free model memory as soon as dictation finishes. The next recording reloads it."
+    default:
+      return "Free model memory after this much idle time. The downloaded model stays on disk and reloads when needed."
+    }
+  }
+
+  private func settingNote(_ message: String) -> some View {
+    Text(message)
+      .font(.caption)
+      .foregroundStyle(.secondary)
+      .fixedSize(horizontal: false, vertical: true)
   }
 
   @ViewBuilder
@@ -173,7 +286,7 @@ struct SettingsView: View {
       }
     case .notLoaded:
       HStack {
-        Text("Downloaded, not loaded")
+        Text("Unloaded (downloaded)")
           .foregroundStyle(.secondary)
         Button("Load") { load() }
       }
@@ -188,6 +301,11 @@ struct SettingsView: View {
         Circle().fill(.green).frame(width: 8, height: 8)
         Text("Loaded in memory")
           .foregroundStyle(.secondary)
+        Button("Unload") {
+          Task { await ParakeetTranscriber.shared.unloadIfIdle() }
+        }
+        .disabled(modelStatus.isInUse)
+        .help(modelStatus.isInUse ? "Finish dictation before unloading the model" : "Free model memory now")
       }
     }
   }
