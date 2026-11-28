@@ -192,7 +192,6 @@ private struct MenuBarContent: View {
   var body: some View {
     Text("Kbdcmd v0.2.0")
     Divider()
-    Text("Status: Running")
     Text("Model: \(modelDescription)")
     Divider()
     SettingsLink {
