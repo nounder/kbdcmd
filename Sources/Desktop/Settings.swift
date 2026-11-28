@@ -241,7 +241,7 @@ struct SettingsView: View {
             .labelsHidden()
             .pickerStyle(.menu)
             .frame(width: 150)
-            .disabled(!canSetModelUnloadDelay)
+            .disabled(!settings.dictationEnabled || !canSetModelUnloadDelay)
           }
         }
 
@@ -482,7 +482,7 @@ struct SettingsView: View {
       HStack {
         Text(hasModelFiles ? "Download incomplete" : "Not downloaded (~500 MB)")
           .foregroundStyle(.secondary)
-        Button("Download") { downloadAndLoad() }
+        Button("Download") { downloadModel() }
       }
     case .preparingDownload:
       modelProgress("Preparing download…")
@@ -493,6 +493,7 @@ struct SettingsView: View {
         Text("Unloaded")
           .foregroundStyle(.secondary)
         Button("Load") { load() }
+          .disabled(!settings.dictationEnabled)
       }
     case .loading:
       modelProgress("Loading into memory…")
@@ -517,11 +518,12 @@ struct SettingsView: View {
     }
   }
 
-  private func downloadAndLoad() {
+  private func downloadModel() {
     Task {
       do {
         try await ModelDownloader.shared.download(
           precision: DictationSettings.encoderPrecision) { _, _ in }
+        guard settings.dictationEnabled else { return }
         try await ParakeetTranscriber.shared.prepare(precision: DictationSettings.encoderPrecision)
         try await ParakeetTranscriber.shared.warmUp()
       } catch {
@@ -532,6 +534,7 @@ struct SettingsView: View {
 
   private func load() {
     Task {
+      guard settings.dictationEnabled else { return }
       do {
         try await ParakeetTranscriber.shared.prepare(precision: DictationSettings.encoderPrecision)
         try await ParakeetTranscriber.shared.warmUp()
