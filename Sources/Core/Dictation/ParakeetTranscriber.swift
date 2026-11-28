@@ -41,6 +41,18 @@ public actor ParakeetTranscriber {
 
   public var isPrepared: Bool { models != nil }
 
+  public func deleteDownloadedModels() throws {
+    guard !sessionActive else {
+      throw DictationError.processingFailed("finish dictation before deleting the model")
+    }
+    _ = unloadIfIdle()
+    let directory = ModelDownloader.modelsDirectory()
+    if FileManager.default.fileExists(atPath: directory.path) {
+      try FileManager.default.removeItem(at: directory)
+    }
+    DictationModelStatus.shared.set(.notDownloaded)
+  }
+
   public func setSessionActive(_ active: Bool) {
     sessionActive = active
     DictationModelStatus.shared.setInUse(active)

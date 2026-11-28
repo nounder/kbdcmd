@@ -1,5 +1,38 @@
+import AppKit
 import Core
+import ServiceManagement
 import SwiftUI
+
+final class LoginItemSettings: ObservableObject {
+  @Published private(set) var status = SMAppService.mainApp.status
+  @Published private(set) var errorMessage: String?
+
+  var isRegistered: Bool { status == .enabled || status == .requiresApproval }
+  var description: String {
+    switch status {
+    case .enabled: return "Kbdcmd will start when you log in."
+    case .requiresApproval: return "Allow Kbdcmd in System Settings → General → Login Items."
+    case .notRegistered, .notFound: return "Start Kbdcmd automatically when you log in."
+    @unknown default: return "Check Login Items in System Settings."
+    }
+  }
+
+  func refresh() { status = SMAppService.mainApp.status }
+
+  func setRegistered(_ registered: Bool) {
+    do {
+      if registered {
+        try SMAppService.mainApp.register()
+      } else {
+        try SMAppService.mainApp.unregister()
+      }
+      errorMessage = nil
+    } catch {
+      errorMessage = error.localizedDescription
+    }
+    refresh()
+  }
+}
 
 class SettingsStore: ObservableObject {
   static let shared = SettingsStore()
@@ -16,6 +49,10 @@ class SettingsStore: ObservableObject {
 
   @Published var dictationEnabled: Bool {
     didSet { DictationSettings.enabled = dictationEnabled }
+  }
+
+  @Published var transcribeShortcut: TranscribeShortcut {
+    didSet { DictationController.shared.transcribeShortcut = transcribeShortcut }
   }
 
   @Published var shortcutBehavior: DictationSettings.ShortcutBehavior {
@@ -73,6 +110,7 @@ class SettingsStore: ObservableObject {
     self.includeMinimizedWindows = UserDefaults.standard.bool(forKey: "includeMinimizedWindows")
     self.includeOtherSpacesWindows = UserDefaults.standard.bool(forKey: "includeOtherSpacesWindows")
     self.dictationEnabled = DictationSettings.enabled
+    self.transcribeShortcut = DictationController.shared.transcribeShortcut
     self.shortcutBehavior = DictationSettings.shortcutBehavior
     self.cancelShortcut = DictationSettings.cancelShortcut
     self.microphoneUID = DictationSettings.microphoneUID ?? ""
@@ -102,41 +140,65 @@ class SettingsStore: ObservableObject {
 struct SettingsView: View {
   @ObservedObject private var settings = SettingsStore.shared
   @ObservedObject private var modelStatus = DictationModelStatus.shared
+  @StateObject private var loginItem = LoginItemSettings()
+  @StateObject private var shortcutRecorder = TranscribeShortcutRecorder()
+  @State private var showDeleteConfirmation = false
+  @State private var operationError: String?
 
   var body: some View {
-    Form {
-      Section {
-        LabeledContent("Window cycling") {
-          VStack(alignment: .leading, spacing: 6) {
-            Toggle("Include minimized windows", isOn: $settings.includeMinimizedWindows)
-            Toggle("Include windows from other Spaces", isOn: $settings.includeOtherSpacesWindows)
-            settingNote("These options include more windows when cycling through an app's windows.")
+    ScrollView {
+      VStack(alignment: .leading, spacing: 18) {
+        settingsGroup("General") {
+          toggleRow(
+            "Launch at login", detail: loginItem.description,
+            isOn: Binding(
+              get: { loginItem.isRegistered },
+              set: { loginItem.setRegistered($0) }
+            )
+          )
+          if let error = loginItem.errorMessage {
+            Text(error)
+              .font(.subheadline)
+              .foregroundStyle(.red)
+              .padding(.horizontal, 16)
+              .padding(.bottom, 10)
           }
+          rowDivider
+          toggleRow("Include minimized windows", detail: "Show minimized windows when cycling.", isOn: $settings.includeMinimizedWindows)
+          rowDivider
+          toggleRow("Include windows from other Spaces", detail: "Show windows on other desktops when cycling.", isOn: $settings.includeOtherSpacesWindows)
         }
-      }
 
-      Section("Dictation") {
-        Toggle("Enable dictation (Fn)", isOn: $settings.dictationEnabled)
-        VStack(alignment: .leading, spacing: 4) {
-          Picker("Shortcut behavior", selection: $settings.shortcutBehavior) {
-            ForEach(DictationSettings.ShortcutBehavior.allCases) { behavior in
-              Text(behavior.rawValue).tag(behavior)
+        settingsGroup("Dictation") {
+          transcribeShortcutRow
+          rowDivider
+          toggleRow("Enable dictation", isOn: $settings.dictationEnabled)
+          rowDivider
+          settingRow("Shortcut behavior", detail: shortcutBehaviorDescription) {
+            Picker("Shortcut behavior", selection: $settings.shortcutBehavior) {
+              ForEach(DictationSettings.ShortcutBehavior.allCases) { behavior in
+                Text(behavior.rawValue).tag(behavior)
+              }
             }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .frame(width: 150)
           }
-          settingNote(shortcutBehaviorDescription)
-        }
-        .disabled(!settings.dictationEnabled)
-        VStack(alignment: .leading, spacing: 4) {
-          Picker("Cancel shortcut", selection: $settings.cancelShortcut) {
-            ForEach(DictationSettings.CancelShortcut.allCases) { shortcut in
-              Text(shortcut.label).tag(shortcut)
+          .disabled(!settings.dictationEnabled)
+          rowDivider
+          settingRow("Cancel shortcut", detail: "Discard a recording without inserting text.") {
+            Picker("Cancel shortcut", selection: $settings.cancelShortcut) {
+              ForEach(DictationSettings.CancelShortcut.allCases) { shortcut in
+                Text(shortcut.label).tag(shortcut)
+              }
             }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .frame(width: 150)
           }
-          settingNote("Press this key while recording to discard the audio without inserting text.")
-        }
-        .disabled(!settings.dictationEnabled)
-        VStack(alignment: .leading, spacing: 4) {
-          HStack {
+          .disabled(!settings.dictationEnabled)
+          rowDivider
+          settingRow("Microphone", detail: "Default follows macOS Sound settings. Changes apply to the next recording.") {
             Picker("Microphone", selection: $settings.microphoneUID) {
               Text("Default").tag("")
               ForEach(settings.microphones) { device in
@@ -147,6 +209,9 @@ struct SettingsView: View {
                 Text("Unavailable microphone").tag(settings.microphoneUID)
               }
             }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .frame(width: 150)
             Button {
               settings.refreshMicrophones()
             } label: {
@@ -154,81 +219,193 @@ struct SettingsView: View {
             }
             .help("Refresh microphones")
           }
-          settingNote("Default follows the microphone selected in macOS Sound settings. Changes apply to the next recording.")
+          .disabled(!settings.dictationEnabled)
+          rowDivider
+          toggleRow("Mute system audio", detail: "Restore the previous mute state when recording ends.", isOn: $settings.muteSystemAudioWhileListening)
+            .disabled(!settings.dictationEnabled)
+          rowDivider
+          toggleRow("Format numbers, dates, and times", detail: "For example, “ten thirty a m” becomes “10:30 AM”.", isOn: $settings.inverseTextNormalization)
+            .disabled(!settings.dictationEnabled)
+          rowDivider
+          settingRow("NVIDIA Parakeet TDT v3", detail: "Offline dictation in 25 languages.") {
+            modelRow
+          }
+          rowDivider
+          settingRow("Model files", detail: "Remove the downloaded model to free disk space.") {
+            Button("Delete model", role: .destructive) {
+              showDeleteConfirmation = true
+            }
+            .disabled(modelStatus.isInUse || !modelAvailableOnDisk)
+          }
+          rowDivider
+          settingRow("Unload model", detail: modelUnloadDescription) {
+            Picker("Unload model", selection: $settings.modelUnloadDelay) {
+              ForEach(DictationSettings.ModelUnloadDelay.allCases) { delay in
+                Text(delay.label).tag(delay)
+              }
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .frame(width: 150)
+            .disabled(!canSetModelUnloadDelay)
+          }
         }
-        .disabled(!settings.dictationEnabled)
-        VStack(alignment: .leading, spacing: 4) {
-          Toggle(
-            "Mute system audio while listening",
-            isOn: $settings.muteSystemAudioWhileListening
-          )
-          settingNote("Temporarily mutes playback while recording, then restores its previous mute state.")
-        }
-        .disabled(!settings.dictationEnabled)
-        VStack(alignment: .leading, spacing: 2) {
-          Toggle("Format numbers, dates, and times", isOn: $settings.inverseTextNormalization)
-          Text("\"ten thirty a m\" becomes \"10:30 AM\"")
+
+        settingsGroup("Custom vocabulary") {
+          VStack(alignment: .leading, spacing: 8) {
+            Text("Hotwords")
+              .font(.body)
+            Text("Help dictation recognize words it often gets wrong, such as “Kbdcmd” or a teammate’s name. Enter one word or phrase per line.")
+              .font(.subheadline)
+              .foregroundStyle(.secondary)
+              .fixedSize(horizontal: false, vertical: true)
+            TextEditor(text: $settings.hotwordsText)
+              .font(.body)
+              .accessibilityLabel("Hotwords")
+              .scrollContentBackground(.hidden)
+              .padding(8)
+              .frame(height: 90)
+              .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+              .overlay {
+                RoundedRectangle(cornerRadius: 8)
+                  .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
+              }
+          }
+          .padding(16)
+          rowDivider
+          VStack(alignment: .leading, spacing: 8) {
+            HStack {
+              Text("Recognition strength")
+              Spacer()
+              Text(recognitionStrengthLabel)
+                .foregroundStyle(.secondary)
+            }
+            Slider(value: $settings.hotwordBoost, in: 0.5...8)
+              .accessibilityValue(recognitionStrengthLabel)
+            HStack {
+              Text("Subtle")
+              Spacer()
+              Text("Balanced")
+              Spacer()
+              Text("Aggressive")
+            }
             .font(.caption)
             .foregroundStyle(.secondary)
-        }
-        .disabled(!settings.dictationEnabled)
-        LabeledContent("Model") {
-          modelRow
-        }
-        VStack(alignment: .leading, spacing: 4) {
-          Picker("Unload model", selection: $settings.modelUnloadDelay) {
-            ForEach(DictationSettings.ModelUnloadDelay.allCases) { delay in
-              Text(delay.label).tag(delay)
-            }
+            Text("Higher strength favors your hotwords more, but can insert them when you said something else.")
+              .font(.subheadline)
+              .foregroundStyle(.secondary)
           }
-          settingNote(modelUnloadDescription)
+          .padding(16)
         }
       }
-
-      Section("Custom vocabulary") {
-        VStack(alignment: .leading, spacing: 5) {
-          Text("Hotwords")
-            .font(.headline)
-          TextEditor(text: $settings.hotwordsText)
-            .font(.body)
-            .frame(maxWidth: .infinity, minHeight: 82)
-            .padding(4)
-            .overlay {
-              RoundedRectangle(cornerRadius: 5)
-                .stroke(.separator, lineWidth: 1)
-            }
-          Text("One name, acronym, or phrase per line")
-            .font(.caption)
-            .foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-
-        VStack(alignment: .leading, spacing: 4) {
-          Text("Recognition strength")
-            .font(.headline)
-          Slider(value: $settings.hotwordBoost, in: 0.5...8, step: 0.5)
-            .accessibilityValue(recognitionStrengthLabel)
-          HStack {
-            Text("Subtle")
-            Spacer()
-            Text("Balanced")
-            Spacer()
-            Text("Aggressive")
-          }
-          .font(.caption2)
-          .foregroundStyle(.secondary)
-          Text("Higher strength recognizes configured terms more often, but may increase false positives.")
-            .font(.caption)
-            .foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-      }
+      .padding(20)
+      .frame(maxWidth: .infinity, alignment: .leading)
     }
-    .formStyle(.grouped)
-    .frame(width: 500, height: 520)
+    .frame(width: 600, height: 660)
+    .background(Color(nsColor: .controlBackgroundColor))
     .onAppear {
       modelStatus.refresh()
       settings.refreshMicrophones()
+      loginItem.refresh()
+    }
+    .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+      loginItem.refresh()
+    }
+    .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
+      shortcutRecorder.stop()
+    }
+    .onDisappear { shortcutRecorder.stop() }
+    .confirmationDialog("Delete the downloaded model?", isPresented: $showDeleteConfirmation) {
+      Button("Delete Model", role: .destructive) { deleteModel() }
+    } message: {
+      Text("The model will need to be downloaded again before dictation can use it.")
+    }
+    .alert("Model operation failed", isPresented: Binding(
+      get: { operationError != nil },
+      set: { if !$0 { operationError = nil } }
+    )) {
+      Button("OK") { operationError = nil }
+    } message: {
+      Text(operationError ?? "")
+    }
+  }
+
+  private var transcribeShortcutRow: some View {
+    settingRow(
+      "Transcribe shortcut",
+      detail: shortcutRecorder.isRecording
+        ? "Press a modifier and a key, or Fn by itself. Press Escape to cancel."
+        : "Use this shortcut to record and transcribe your voice."
+    ) {
+      Button(shortcutRecorder.isRecording ? "Press shortcut…" : settings.transcribeShortcut.label) {
+        if shortcutRecorder.isRecording {
+          shortcutRecorder.stop()
+        } else {
+          shortcutRecorder.start { settings.transcribeShortcut = $0 }
+        }
+      }
+      .accessibilityLabel("Transcribe shortcut")
+      .accessibilityValue(shortcutRecorder.isRecording ? "Recording" : settings.transcribeShortcut.label)
+      .help(shortcutRecorder.isRecording ? "Cancel recording the shortcut" : "Record a new shortcut")
+
+      Button {
+        shortcutRecorder.stop()
+        settings.transcribeShortcut = .fn
+      } label: {
+        Image(systemName: "arrow.clockwise")
+      }
+      .accessibilityLabel("Reset transcribe shortcut to Fn")
+      .help("Reset to Fn")
+      .disabled(settings.transcribeShortcut == .fn && !shortcutRecorder.isRecording)
+    }
+  }
+
+  private func settingsGroup<Content: View>(
+    _ title: String, @ViewBuilder content: () -> Content
+  ) -> some View {
+    VStack(alignment: .leading, spacing: 10) {
+      Text(title)
+        .font(.headline)
+        .padding(.leading, 12)
+      VStack(spacing: 0, content: content)
+        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12))
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+  }
+
+  private var rowDivider: some View {
+    Divider().padding(.leading, 16)
+  }
+
+  private func settingRow<Control: View>(
+    _ title: String, detail: String? = nil, @ViewBuilder control: () -> Control
+  ) -> some View {
+    HStack(alignment: .center, spacing: 12) {
+      VStack(alignment: .leading, spacing: 3) {
+        Text(title)
+          .font(.body)
+        if let detail {
+          Text(detail)
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      HStack(spacing: 8, content: control)
+    }
+    .padding(.horizontal, 16)
+    .padding(.vertical, 10)
+    .frame(maxWidth: .infinity)
+  }
+
+  private func toggleRow(
+    _ title: String, detail: String? = nil, isOn: Binding<Bool>
+  ) -> some View {
+    settingRow(title, detail: detail) {
+      Toggle(title, isOn: isOn)
+        .labelsHidden()
+        .toggleStyle(.switch)
     }
   }
 
@@ -240,14 +417,36 @@ struct SettingsView: View {
     }
   }
 
+  private var modelAvailableOnDisk: Bool {
+    guard !modelStatus.state.isDownloading else { return false }
+    return FileManager.default.fileExists(atPath: ModelDownloader.modelsDirectory().path)
+  }
+
+  private var canSetModelUnloadDelay: Bool {
+    switch modelStatus.state {
+    case .notDownloaded, .preparingDownload, .downloading: return false
+    case .notLoaded, .loading, .loaded: return true
+    }
+  }
+
+  private func deleteModel() {
+    Task {
+      do {
+        try await ModelDownloader.shared.deleteModels()
+      } catch {
+        operationError = error.localizedDescription
+      }
+    }
+  }
+
   private var shortcutBehaviorDescription: String {
     switch settings.shortcutBehavior {
     case .auto:
-      return "Hold Fn to record until release, or double-tap Fn to start a hands-free recording. Press Fn again to finish."
+      return "Hold the shortcut to record, or press it twice for hands-free recording. Press it again to finish."
     case .hold:
-      return "Hold Fn while speaking. Release it to transcribe; a quick tap does nothing."
+      return "Hold the shortcut while speaking. Release it to transcribe. A quick tap does nothing."
     case .toggle:
-      return "Tap Fn once to start recording and again to stop and transcribe. You do not need to hold it."
+      return "Press the shortcut once to start recording and again to stop and transcribe."
     }
   }
 
@@ -262,15 +461,14 @@ struct SettingsView: View {
     }
   }
 
-  private func settingNote(_ message: String) -> some View {
-    Text(message)
-      .font(.caption)
-      .foregroundStyle(.secondary)
-      .fixedSize(horizontal: false, vertical: true)
+  private var modelRow: some View {
+    modelStatusContent
+      .lineLimit(1)
+      .frame(height: 24)
   }
 
   @ViewBuilder
-  private var modelRow: some View {
+  private var modelStatusContent: some View {
     switch modelStatus.state {
     case .notDownloaded:
       HStack {
@@ -278,12 +476,10 @@ struct SettingsView: View {
           .foregroundStyle(.secondary)
         Button("Download") { downloadAndLoad() }
       }
+    case .preparingDownload:
+      modelProgress("Preparing download…")
     case .downloading(let percent):
-      HStack {
-        ProgressView().controlSize(.small)
-        Text("Downloading… \(percent)%")
-          .foregroundStyle(.secondary)
-      }
+      modelProgress(percent == 0 ? "Downloading…" : "Downloading… \(percent)%")
     case .notLoaded:
       HStack {
         Text("Unloaded (downloaded)")
@@ -291,11 +487,7 @@ struct SettingsView: View {
         Button("Load") { load() }
       }
     case .loading:
-      HStack {
-        ProgressView().controlSize(.small)
-        Text("Loading into memory…")
-          .foregroundStyle(.secondary)
-      }
+      modelProgress("Loading into memory…")
     case .loaded:
       HStack(spacing: 6) {
         Circle().fill(.green).frame(width: 8, height: 8)
@@ -310,18 +502,34 @@ struct SettingsView: View {
     }
   }
 
+  private func modelProgress(_ message: String) -> some View {
+    HStack {
+      ProgressView().controlSize(.small)
+      Text(message).foregroundStyle(.secondary)
+    }
+  }
+
   private func downloadAndLoad() {
     Task {
-      try? await ModelDownloader.shared.download(
-        precision: DictationSettings.encoderPrecision) { _, _ in }
-      load()
+      do {
+        try await ModelDownloader.shared.download(
+          precision: DictationSettings.encoderPrecision) { _, _ in }
+        try await ParakeetTranscriber.shared.prepare(precision: DictationSettings.encoderPrecision)
+        try await ParakeetTranscriber.shared.warmUp()
+      } catch {
+        operationError = error.localizedDescription
+      }
     }
   }
 
   private func load() {
     Task {
-      try? await ParakeetTranscriber.shared.prepare(precision: DictationSettings.encoderPrecision)
-      try? await ParakeetTranscriber.shared.warmUp()
+      do {
+        try await ParakeetTranscriber.shared.prepare(precision: DictationSettings.encoderPrecision)
+        try await ParakeetTranscriber.shared.warmUp()
+      } catch {
+        operationError = error.localizedDescription
+      }
     }
   }
 }

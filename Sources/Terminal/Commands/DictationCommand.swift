@@ -49,7 +49,7 @@ struct DictationCommand: AsyncParsableCommand {
     func run() async throws {
       let precision = try parsePrecision(self.precision)
       try await ModelDownloader.shared.download(precision: precision, force: force) { fraction, file in
-        let percent = Int(fraction * 100)
+        let percent = Int((fraction * 100).rounded())
         print("\r[\(percent)%] \(file)", terminator: percent == 100 ? "\n" : "")
         fflush(stdout)
       }

@@ -5,6 +5,24 @@ import Testing
 struct FnStateMachineTests {
   var machine = FnStateMachine()
 
+  @Test mutating func fnWithoutModelShowsSetupOnlyAfterRelease() {
+    let press = machine.handle(.fnDown, at: 0, modelAvailable: false)
+    #expect(press.effects.isEmpty)
+    #expect(!press.consumeEvent)
+    #expect(send(.holdTimerFired, at: 1).effects.isEmpty)
+    #expect(send(.fnUp, at: 2).effects == [.showModelUnavailable])
+    #expect(machine.state == .idle)
+    #expect(send(.fnDown, at: 3).effects.contains(.startCapture))
+  }
+
+  @Test mutating func fnComboWithoutModelDoesNotShowSetup() {
+    _ = machine.handle(.fnDown, at: 0, modelAvailable: false)
+    let shortcut = send(.keyDown(keyCode: 123), at: 0.1)
+    #expect(!shortcut.consumeEvent)
+    #expect(send(.fnUp, at: 0.2).effects.isEmpty)
+    #expect(machine.state == .idle)
+  }
+
   @discardableResult
   private mutating func send(
     _ event: FnStateMachine.Event, at time: Double

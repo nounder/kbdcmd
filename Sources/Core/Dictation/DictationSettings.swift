@@ -57,6 +57,16 @@ public enum DictationSettings {
     set { defaults.set(newValue, forKey: "dictation.enabled") }
   }
 
+  public static var transcribeShortcut: TranscribeShortcut {
+    get {
+      guard let data = defaults.data(forKey: "dictation.transcribeShortcut") else { return .fn }
+      return (try? JSONDecoder().decode(TranscribeShortcut.self, from: data)) ?? .fn
+    }
+    set {
+      defaults.set(try? JSONEncoder().encode(newValue), forKey: "dictation.transcribeShortcut")
+    }
+  }
+
   public static var holdEnabled: Bool {
     get { defaults.object(forKey: "dictation.holdEnabled") as? Bool ?? true }
     set { defaults.set(newValue, forKey: "dictation.holdEnabled") }

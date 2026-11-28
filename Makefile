@@ -12,7 +12,7 @@ build-cli:
 	cp .build/release/kbdcmd $${HOME}/bin/kbdcmd
 
 install: build
-	cp -r .build/Kbdcmd.app /Applications/
+	./install.sh
 
 setup: install
 	open /Applications/Kbdcmd.app

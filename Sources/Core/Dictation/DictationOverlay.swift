@@ -6,7 +6,6 @@ final class DictationOverlayModel: ObservableObject {
     case listening
     case transcribing
     case error(String)
-    case downloading(Int)
   }
 
   @Published var phase: Phase = .listening
@@ -163,11 +162,6 @@ struct DictationOverlayView: View {
           .font(.caption)
           .foregroundStyle(.primary)
           .lineLimit(2)
-      }
-    case .downloading(let percent):
-      centered {
-        ProgressView().controlSize(.small)
-        Text("Downloading model… \(percent)%").font(.caption).foregroundStyle(.secondary)
       }
     }
   }

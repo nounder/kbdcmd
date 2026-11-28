@@ -271,6 +271,18 @@ public class KeyListener {
   }
 
   static func handleEvent(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent) -> Bool {
+    let dictation = DictationController.shared
+    if dictation.isEditingTranscribeShortcut && (type == .keyDown || type == .keyUp || type == .flagsChanged) {
+      // Finish tracking any key claimed before editing, then let the recorder receive events.
+      if dictation.interceptTranscribeShortcut(type: type, event: event) { return true }
+      if type == .flagsChanged && TranscribeShortcut.isFnKey(
+        UInt16(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode))
+      ) {
+        _ = dictation.handleFnFlagChange(isDown: event.flags.contains(.maskSecondaryFn))
+      }
+      return false
+    }
+
     // Failsafe: rcmd+option+esc terminates the process immediately
     // This ensures users can always kill the app if something goes wrong
     if type == .keyDown {
@@ -283,6 +295,16 @@ public class KeyListener {
         terminateProcess()
         return true
       }
+    }
+
+    if dictation.interceptTranscribeShortcut(type: type, event: event) {
+      if type == .keyDown {
+        Self.shared.cancelOverlayShow()
+        if OverlayManager.shared.isWindowSwitcherVisible {
+          OverlayManager.shared.hideActive()
+        }
+      }
+      return true
     }
 
     // Delegate overlay event handling to OverlayManager
@@ -303,7 +325,7 @@ public class KeyListener {
     }
 
     if type == .flagsChanged {
-      if keyCode == 63 {
+      if TranscribeShortcut.isFnKey(UInt16(truncatingIfNeeded: keyCode)) {
         let isDown = event.flags.contains(.maskSecondaryFn)
         if DictationController.shared.handleFnFlagChange(isDown: isDown) {
           return true

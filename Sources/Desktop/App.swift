@@ -180,6 +180,8 @@ private struct MenuBarContent: View {
   private var modelDescription: String {
     switch modelStatus.state {
     case .notDownloaded: return "Not downloaded"
+    case .preparingDownload: return "Preparing download"
+    case .downloading(0): return "Downloading"
     case .downloading(let percent): return "Downloading (\(percent)%)"
     case .notLoaded: return "Unloaded"
     case .loading: return "Loading"
