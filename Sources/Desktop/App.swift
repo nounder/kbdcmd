@@ -190,7 +190,7 @@ private struct MenuBarContent: View {
   }
 
   var body: some View {
-    Text("Kbdcmd v0.2.0")
+    Text("Kbdcmd v0.3.0")
     Divider()
     Text("Model: \(modelDescription)")
     Divider()
