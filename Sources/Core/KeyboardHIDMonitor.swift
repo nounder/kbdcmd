@@ -1,17 +1,7 @@
 import Foundation
 import IOKit.hid
 
-/// A monitor for keyboard HID (Human Interface Device) events.
-/// Provides callbacks for key events and device connection/disconnection events.
-///
-/// Usage Pages:
-/// - 0x01: Generic Desktop (used for device matching - keyboards have usage 0x06)
-/// - 0x07: Keyboard/Keypad (used for monitoring actual key presses)
-/// - 0x08: LEDs (e.g., Caps Lock, Num Lock indicator lights)
-/// - 0x0C: Consumer (media controls: volume, brightness, etc.)
-///
-/// For Caps Lock specifically:
-/// - Usage page 0x07, usage 0x39 represents the physical Caps Lock key
+/// Monitors physical Caps Lock presses and releases, and keyboard connections.
 final class KeyboardHIDMonitor {
   // MARK: - Public Types
 
@@ -140,8 +130,13 @@ final class KeyboardHIDMonitor {
       )
     }
 
-    // Register input value callback for key events
     if monitorKeys {
+      let capsLockMatching = [
+        kIOHIDElementUsagePageKey: kHIDPage_KeyboardOrKeypad,
+        kIOHIDElementUsageKey: kHIDUsage_KeyboardCapsLock,
+      ]
+      IOHIDManagerSetInputValueMatching(newManager, capsLockMatching as CFDictionary)
+
       IOHIDManagerRegisterInputValueCallback(
         newManager,
         { context, result, sender, value in

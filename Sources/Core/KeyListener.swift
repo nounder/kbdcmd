@@ -6,6 +6,20 @@ import InputMethodKit
 public class KeyListener {
   public static let shared = KeyListener()
 
+  public var capsLockShortcutsEnabled =
+    UserDefaults.standard.object(forKey: "capsLockShortcutsEnabled") as? Bool ?? true {
+    didSet {
+      guard capsLockShortcutsEnabled != oldValue else { return }
+      UserDefaults.standard.set(capsLockShortcutsEnabled, forKey: "capsLockShortcutsEnabled")
+      guard eventTap != nil else { return }
+      if capsLockShortcutsEnabled {
+        startCapsLockMonitoring()
+      } else {
+        stopCapsLockMonitoring()
+      }
+    }
+  }
+
   private var eventTap: KeyboardEventTap?
   private var sequenceBuffer: [KeyPress] = []
   private var lastKeyPressTime: Date = Date()
@@ -73,10 +87,7 @@ public class KeyListener {
   // flag when Caps Lock is used as a remapped modifier (not the actual modifier key)
   private static let kCapsLockAsModifierFlag: UInt64 = 0x100
 
-  private let hidMonitor = KeyboardHIDMonitor(
-    monitorKeys: true,
-    monitorDevices: true
-  )
+  private var hidMonitor: KeyboardHIDMonitor?
   private var hidKeyHandle: KeyboardHIDMonitor.CallbackHandle?
   private var hidDeviceHandle: KeyboardHIDMonitor.CallbackHandle?
 
@@ -162,9 +173,19 @@ public class KeyListener {
     )
     debugLog("Registered for keyboard input source change notifications")
 
+    setupEventTap()
+    if eventTap != nil && capsLockShortcutsEnabled {
+      startCapsLockMonitoring()
+    }
+  }
+
+  private func startCapsLockMonitoring() {
+    let monitor = KeyboardHIDMonitor()
+    hidMonitor = monitor
+
     // Set up HID monitor for Caps Lock key events
-    hidKeyHandle = hidMonitor.onKeyEvent { [weak self] event in
-      guard let self = self else { return }
+    hidKeyHandle = monitor.onKeyEvent { [weak self, weak monitor] event in
+      guard let self, let monitor, self.hidMonitor === monitor else { return }
       guard case let .key(page, usage, pressed) = event.kind,
         page == UInt32(kHIDPage_KeyboardOrKeypad),
         usage == UInt32(kHIDUsage_KeyboardCapsLock)
@@ -177,8 +198,8 @@ public class KeyListener {
         // If we're pressing Caps Lock but remapping is unknown, try to detect it
         if pressed && self.capsLockRemapping == nil {
           // Wait a brief moment for CG events, then check if we got flags
-          DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
-            guard let self = self else { return }
+          DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self, weak monitor] in
+            guard let self, let monitor, self.hidMonitor === monitor else { return }
             // If still no remapping detected, it's "No Action"
             if self.capsLockRemapping == nil {
               self.capsLockRemapping = .noAction
@@ -190,8 +211,8 @@ public class KeyListener {
     }
 
     // Register for device change events to reset Caps Lock state
-    hidDeviceHandle = hidMonitor.onDeviceChange { [weak self] event in
-      guard let self = self else { return }
+    hidDeviceHandle = monitor.onDeviceChange { [weak self, weak monitor] event in
+      guard let self, let monitor, self.hidMonitor === monitor else { return }
       switch event.kind {
       case .deviceConnected(let device):
         self.isPhysicalCapsLockPressed = nil
@@ -212,12 +233,25 @@ public class KeyListener {
 
     // Start HID monitoring
     do {
-      try hidMonitor.start()
+      try monitor.start()
       debugLog("HID monitor started successfully")
     } catch {
       debugLog("ERROR: Failed to start HID monitor: \(error)")
+      stopCapsLockMonitoring()
     }
+  }
 
+  private func stopCapsLockMonitoring() {
+    hidKeyHandle = nil
+    hidDeviceHandle = nil
+    hidMonitor?.stop()
+    hidMonitor = nil
+    isPhysicalCapsLockPressed = false
+    capsLockRemapping = nil
+    previousCGEventFlags = 0
+  }
+
+  private func setupEventTap() {
     // Listen for keyDown, keyUp, flagsChanged, and mouse events
     let eventMask =
       (1 << CGEventType.keyDown.rawValue) | (1 << CGEventType.keyUp.rawValue)
@@ -279,9 +313,7 @@ public class KeyListener {
     cancelOverlayShow()
     sequenceBuffer.removeAll()
     DistributedNotificationCenter.default().removeObserver(self)
-    hidKeyHandle = nil
-    hidDeviceHandle = nil
-    hidMonitor.stop()
+    stopCapsLockMonitoring()
   }
 
   @objc private func keyboardInputSourceChanged(_ notification: Notification) {
@@ -344,7 +376,9 @@ public class KeyListener {
         }
       }
 
-      handleCapsLockDetection(currentFlags: event.flags.rawValue)
+      if Self.shared.capsLockShortcutsEnabled {
+        handleCapsLockDetection(currentFlags: event.flags.rawValue)
+      }
       return false
     }
 
@@ -376,33 +410,12 @@ public class KeyListener {
         return false
       }
 
-      // Handle Caps Lock modifier injection when mapped to "No Action"
-      //
-      // When Caps Lock is remapped to "No Action" in System Settings, CG events don't include
-      // any modifier flags. We detect this via capsLockRemapping == .noAction.
-      // In this case, we inject .maskAlphaShift when the physical key is pressed (tracked via HID).
-      //
-      // When Caps Lock is mapped to another modifier (Control, Option, etc.), we rely on CG events
-      // to provide the correct flags and do NOT inject anything - the system handles it correctly.
-      //
-      // CGEventFlags is a struct (value type), so this creates a copy
-      var eventFlags = CGEventFlags(rawValue: event.flags.rawValue)
-      if Self.shared.capsLockRemapping == .noAction {
-        // Caps Lock is mapped to "No Action" - use HID tracking to inject maskAlphaShift
-        if Self.shared.isPhysicalCapsLockPressed == true
-          && !eventFlags.contains(.maskAlphaShift)
-        {
-          eventFlags.insert(.maskAlphaShift)
-        }
-      }
-      // else: Caps Lock is mapped to a modifier - CG events already have correct flags, don't inject
-
       // Another key pressed while holding right command - cancel overlay show
       if event.flags.contains(.maskCmdRight) {
         Self.shared.cancelOverlayShow()
       }
 
-      _ = Self.shared.processKeyPress(key, flags: eventFlags)
+      _ = Self.shared.processKeyPress(key, flags: Self.shared.keybindingFlags(for: event.flags))
 
       // always consume when rcmd is active.
       // we're keeping this modifier for ourselves :3
@@ -413,6 +426,17 @@ public class KeyListener {
     }
 
     return false
+  }
+
+  func keybindingFlags(for flags: CGEventFlags) -> CGEventFlags {
+    // Apply the preference to shortcut matching only. The app still receives
+    // the original event flags, including macOS's Caps Lock state.
+    guard capsLockShortcutsEnabled else { return flags.subtracting(.maskAlphaShift) }
+    // macOS supplies no modifier flag for a Caps Lock key mapped to "No Action".
+    if capsLockRemapping == .noAction && isPhysicalCapsLockPressed == true {
+      return flags.union(.maskAlphaShift)
+    }
+    return flags
   }
 
   private func scheduleOverlayShow() {

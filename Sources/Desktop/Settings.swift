@@ -74,6 +74,10 @@ class SettingsStore: ObservableObject {
     }
   }
 
+  @Published var capsLockShortcutsEnabled: Bool {
+    didSet { KeyListener.shared.capsLockShortcutsEnabled = capsLockShortcutsEnabled }
+  }
+
   @Published var dictationEnabled: Bool {
     didSet { DictationSettings.enabled = dictationEnabled }
   }
@@ -136,6 +140,7 @@ class SettingsStore: ObservableObject {
   private init() {
     self.includeMinimizedWindows = UserDefaults.standard.bool(forKey: "includeMinimizedWindows")
     self.includeOtherSpacesWindows = UserDefaults.standard.bool(forKey: "includeOtherSpacesWindows")
+    self.capsLockShortcutsEnabled = KeyListener.shared.capsLockShortcutsEnabled
     self.dictationEnabled = DictationSettings.enabled
     self.transcribeShortcut = DictationController.shared.transcribeShortcut
     self.shortcutBehavior = DictationSettings.shortcutBehavior
@@ -189,6 +194,12 @@ struct SettingsView: View {
           toggleRow("Include minimized windows", detail: "Show minimized windows when cycling.", isOn: $settings.includeMinimizedWindows)
           rowDivider
           toggleRow("Include windows from other Spaces", detail: "Show windows on other desktops when cycling.", isOn: $settings.includeOtherSpacesWindows)
+          rowDivider
+          toggleRow(
+            "Caps Lock shortcuts",
+            detail: "Use Caps Lock to move and resize windows or scroll.",
+            isOn: $settings.capsLockShortcutsEnabled
+          )
         }
 
         settingsGroup("Dictation") {
