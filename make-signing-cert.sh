@@ -7,12 +7,14 @@ set -e
 # new app and the permission has to be granted again.
 
 IDENTITY="${SIGN_IDENTITY:-kbdcmd-dev}"
+LOGIN_KEYCHAIN="${HOME}/Library/Keychains/login.keychain-db"
 
 if security find-identity -v -p codesigning | grep -q "$IDENTITY"; then
   echo "Signing identity '${IDENTITY}' already exists."
   exit 0
 fi
 
+umask 077
 TMPDIR_CERT=$(mktemp -d)
 trap 'rm -rf "${TMPDIR_CERT}"' EXIT
 
@@ -32,29 +34,30 @@ extendedKeyUsage = critical,codeSigning
 EOF
 
 echo "Generating self-signed code-signing certificate '${IDENTITY}'..."
-openssl req -x509 -newkey rsa:2048 -sha256 -days 3650 -nodes \
+PASSPHRASE=$(/usr/bin/openssl rand -hex 32)
+/usr/bin/openssl req -x509 -newkey rsa:2048 -sha256 -days 3650 \
   -config "${TMPDIR_CERT}/openssl.cnf" \
+  -passout fd:3 \
   -keyout "${TMPDIR_CERT}/key.pem" \
-  -out "${TMPDIR_CERT}/cert.pem" 2>/dev/null
+  -out "${TMPDIR_CERT}/cert.pem" 3<<<"${PASSPHRASE}" 2>/dev/null
 
-openssl pkcs12 -export \
+# Use macOS OpenSSL so Keychain can import the PKCS#12 file.
+/usr/bin/openssl pkcs12 -export \
   -inkey "${TMPDIR_CERT}/key.pem" \
   -in "${TMPDIR_CERT}/cert.pem" \
   -name "${IDENTITY}" \
-  -passout pass: \
-  -out "${TMPDIR_CERT}/bundle.p12"
+  -passin fd:3 -passout fd:4 \
+  -out "${TMPDIR_CERT}/bundle.p12" 3<<<"${PASSPHRASE}" 4<<<"${PASSPHRASE}"
 
-security import "${TMPDIR_CERT}/bundle.p12" \
-  -k "${HOME}/Library/Keychains/login.keychain-db" \
-  -P "" -T /usr/bin/codesign
-
-# Let codesign use the key without an interactive keychain prompt on each build.
-security set-key-partition-list -S apple-tool:,apple:,codesign: \
-  -k "" "${HOME}/Library/Keychains/login.keychain-db" >/dev/null 2>&1 || true
-
-echo "Trusting the certificate for code signing (may prompt for your password)..."
-sudo security add-trusted-cert -d -r trustAsRoot \
-  -p codeSign -k /Library/Keychains/System.keychain \
+echo "Trusting the certificate for code signing in your login keychain..."
+security add-trusted-cert -r trustRoot \
+  -p codeSign -k "${LOGIN_KEYCHAIN}" \
   "${TMPDIR_CERT}/cert.pem"
 
+# An empty trusted application list requires approval to use the private key.
+security import "${TMPDIR_CERT}/bundle.p12" \
+  -k "${LOGIN_KEYCHAIN}" \
+  -P "${PASSPHRASE}" -x -T ""
+
 echo "Done. '${IDENTITY}' is ready; run 'make build'."
+echo "If Keychain prompts for access during a build, choose Allow for that build."

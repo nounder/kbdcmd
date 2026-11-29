@@ -15,7 +15,9 @@ make setup
 
 `make setup` builds, installs, and opens `/Applications/Kbdcmd.app`. Grant Accessibility access when prompted so Kbdcmd can listen for shortcuts and control windows. To update a local build, run `make setup` again. The installer quits the running copy before replacing it and opens the new copy.
 
-For repeated local builds, run `make signing-cert` once before `make setup` to give Kbdcmd a stable signing identity. With ad hoc signing, macOS may ask you to grant Accessibility and Microphone access again after an update. See [macOS permissions troubleshooting](doc/TCC.md) if access appears enabled but Kbdcmd still asks for it.
+For repeated local builds, optionally run `make signing-cert` once before `make setup` to give Kbdcmd a stable signing identity. The script creates a local certificate trusted for code signing by your macOS user account. Approve the trust prompt when setting it up. If Keychain prompts when signing a build, choose **Allow** for that build.
+
+If you created `kbdcmd-dev` with an older version of the script, rerunning it reuses the existing identity. To switch to the new settings, remove that identity from the login keychain and its certificate from the System keychain in Keychain Access, then run `make signing-cert` and `make setup` again. macOS may ask you to grant Accessibility and Microphone access again after changing the signing identity or updating an ad hoc build. See [macOS permissions troubleshooting](doc/TCC.md) if access appears enabled but Kbdcmd still asks for it.
 
 For a CLI-only setup, run `make build-cli` and then `./install-service.sh` to start the daemon at login. Run `./uninstall-service.sh` to stop it and remove its startup registration. You can still run `kbdcmd` commands after uninstalling the service.
 
