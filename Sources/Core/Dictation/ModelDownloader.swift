@@ -46,10 +46,22 @@ private final class ModelFileDownloads: NSObject, URLSessionDownloadDelegate, @u
     didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64
   ) {
     let update: (report: @Sendable (Int) -> Void, percent: Int)? = lock.withLock {
-      guard let current = transfer, current.task == downloadTask, current.fileBytes > 0,
-        (downloadTask.response as? HTTPURLResponse)?.statusCode == 200
+      guard let current = transfer, current.task == downloadTask, current.result == nil
       else { return nil }
-      let received = min(Int(totalBytesWritten), current.fileBytes)
+      let status = (downloadTask.response as? HTTPURLResponse)?.statusCode
+      guard totalBytesWritten <= Int64(current.fileBytes) else {
+        let filename = downloadTask.originalRequest?.url?.lastPathComponent ?? "model file"
+        if let status, status != 200 {
+          transfer?.result = .failure(DictationError.downloadFailed("HTTP \(status) for \(filename)"))
+        } else {
+          transfer?.result = .failure(DictationError.modelIntegrityFailed(
+            "download exceeded \(current.fileBytes) bytes for \(filename)"))
+        }
+        downloadTask.cancel()
+        return nil
+      }
+      guard status == 200 else { return nil }
+      let received = Int(totalBytesWritten)
       let percent = downloadPercent(current.completedBytes + received, of: current.totalBytes)
       guard percent > current.lastPercent else { return nil }
       transfer?.lastPercent = percent
@@ -63,30 +75,34 @@ private final class ModelFileDownloads: NSObject, URLSessionDownloadDelegate, @u
   func urlSession(
     _ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL
   ) {
-    let result = Result {
-      let status = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? -1
-      guard status == 200 else {
-        let filename = downloadTask.originalRequest?.url?.lastPathComponent ?? "model file"
-        throw DictationError.downloadFailed("HTTP \(status) for \(filename)")
+    lock.withLock {
+      guard transfer?.task == downloadTask, transfer?.result == nil else { return }
+      transfer?.result = Result {
+        let status = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? -1
+        guard status == 200 else {
+          let filename = downloadTask.originalRequest?.url?.lastPathComponent ?? "model file"
+          throw DictationError.downloadFailed("HTTP \(status) for \(filename)")
+        }
+        // URLSession removes the temporary file when this callback returns.
+        let staged = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.moveItem(at: location, to: staged)
+        return staged
       }
-      // URLSession removes the temporary file when this callback returns.
-      let staged = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-      try FileManager.default.moveItem(at: location, to: staged)
-      return staged
     }
-    lock.withLock { transfer?.result = result }
   }
 
   func urlSession(
     _ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?
   ) {
-    let current = lock.withLock {
-      let current = transfer
+    let current: Transfer? = lock.withLock {
+      guard let current = transfer, current.task == task else { return nil }
       transfer = nil
       return current
     }
     guard let current else { return }
-    if let error {
+    if case .failure(let failure) = current.result {
+      current.continuation.resume(throwing: failure)
+    } else if let error {
       if case .success(let staged) = current.result {
         try? FileManager.default.removeItem(at: staged)
       }

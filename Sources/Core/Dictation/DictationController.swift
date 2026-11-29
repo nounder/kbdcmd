@@ -151,8 +151,13 @@ public final class DictationController {
       modelAvailable: !starting || modelIsAvailable
     )
     if machine.state != stateBefore {
+      let eventDescription = if case .keyDown = event {
+        "keyDown"
+      } else {
+        String(describing: event)
+      }
       log.info(
-        "\(String(describing: event), privacy: .public) -> \(String(describing: self.machine.state), privacy: .public), effects: \(String(describing: output.effects), privacy: .public)"
+        "\(eventDescription, privacy: .public) -> \(String(describing: self.machine.state), privacy: .public), effects: \(String(describing: output.effects), privacy: .public)"
       )
     }
     for effect in output.effects {
