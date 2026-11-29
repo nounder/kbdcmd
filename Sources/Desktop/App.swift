@@ -193,7 +193,7 @@ private struct MenuBarContent: View {
   }
 
   var body: some View {
-    Text("Kbdcmd v0.3.0")
+    Text("Kbdcmd v0.4.0")
     Text("Model: \(modelDescription)")
     Divider()
     Button("Settings…") {
