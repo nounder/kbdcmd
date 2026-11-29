@@ -1,5 +1,6 @@
 import ArgumentParser
 import Core
+import Dispatch
 import Foundation
 
 @main
@@ -28,4 +29,27 @@ struct Kbdcmd: AsyncParsableCommand {
       DictationCommand.self,
     ]
   )
+
+  static func main() {
+    do {
+      var command = try parseAsRoot()
+      guard var asyncCommand = command as? AsyncParsableCommand else {
+        // Run AppKit's event loop directly on the main thread so queued work can drain.
+        try command.run()
+        return
+      }
+
+      Task {
+        do {
+          try await asyncCommand.run()
+          exit()
+        } catch {
+          exit(withError: error)
+        }
+      }
+      dispatchMain()
+    } catch {
+      exit(withError: error)
+    }
+  }
 }
