@@ -201,6 +201,10 @@ public struct KeyEmitter {
   }
 
   public static func emit(_ keystroke: Keystroke) throws {
+    try emit(keystroke, to: nil)
+  }
+
+  static func emit(_ keystroke: Keystroke, to processID: pid_t?) throws {
     guard let source = CGEventSource(stateID: .hidSystemState) else {
       throw EmitError.noEventSource
     }
@@ -222,9 +226,15 @@ public struct KeyEmitter {
     keyDown.flags = flags
     keyUp.flags = flags
 
-    keyDown.post(tap: .cghidEventTap)
-    usleep(20000)
-    keyUp.post(tap: .cghidEventTap)
+    if let processID {
+      keyDown.postToPid(processID)
+      usleep(20000)
+      keyUp.postToPid(processID)
+    } else {
+      keyDown.post(tap: .cghidEventTap)
+      usleep(20000)
+      keyUp.post(tap: .cghidEventTap)
+    }
   }
 
   public static func emit(_ sequence: KeySequence, delay: Double = 0.05) throws {

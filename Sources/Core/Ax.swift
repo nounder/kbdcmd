@@ -261,11 +261,6 @@ public enum Ax {
     key: kAXFocusedUIElementAttribute,
     getter: castToAXUIElement
   )
-  static let selectedTextAttr = WritableAttrImpl<String>(
-    key: kAXSelectedTextAttribute,
-    getter: { $0 as? String },
-    setter: { $0 as CFString }
-  )
   //static let mainWindowAttr = ReadableAttrImpl<AXUIElement>(
   //    key: kAXMainWindowAttribute,
   //    getter: tryGetWindow

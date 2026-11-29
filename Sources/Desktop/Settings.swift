@@ -206,36 +206,44 @@ struct SettingsView: View {
               .padding(.horizontal, 16)
               .padding(.bottom, 10)
           }
-          rowDivider
-          toggleRow("Include minimized windows", detail: "Show minimized windows when cycling.", isOn: $settings.includeMinimizedWindows)
-          rowDivider
-          toggleRow("Include windows from other Spaces", detail: "Show windows on other desktops when cycling.", isOn: $settings.includeOtherSpacesWindows)
         }
 
         settingsGroup("Features") {
           toggleRow(
-            "App switching",
-            detail: "Use Right Command and an assigned key to switch apps or cycle their windows.",
-            isOn: $settings.appSwitchingEnabled
-          )
-          rowDivider
-          toggleRow(
-            "Caps Lock shortcuts",
+            "Enable Caps Lock shortcuts",
             detail: "Use Caps Lock to move and resize windows or scroll.",
             isOn: $settings.capsLockShortcutsEnabled
           )
           rowDivider
           toggleRow(
-            "Click hints",
+            "Enable click hints",
             detail: "Press Right Command + / to show keyboard labels for clickable items.",
             isOn: $settings.clickHintsEnabled
           )
           rowDivider
           toggleRow(
-            "Date snippets",
+            "Enable date snippets",
             detail: "Type tdf for YYYY-MM-DD or tds for YYMMDD.",
             isOn: $settings.dateSnippetsEnabled
           )
+        }
+
+        settingsGroup("App switching") {
+          toggleRow(
+            "Enable app switching",
+            detail: "Use Right Command and an assigned key to switch apps or cycle their windows.",
+            isOn: $settings.appSwitchingEnabled
+          )
+          rowDivider
+          toggleRow("Include minimized windows", detail: "Show minimized windows when cycling.", isOn: $settings.includeMinimizedWindows)
+            .disabled(!settings.appSwitchingEnabled)
+          rowDivider
+          toggleRow(
+            "Include windows from other Spaces",
+            detail: "Unavailable in this build.",
+            isOn: $settings.includeOtherSpacesWindows
+          )
+          .disabled(true)
         }
 
         settingsGroup("Dictation") {
@@ -553,6 +561,7 @@ struct SettingsView: View {
 
   private var insertionModeDescription: String {
     switch settings.dictationInsertMode {
+    case .automatic: return "Try direct insertion first and use the clipboard when the field requires it."
     case .paste: return "Use the clipboard to paste into the active app."
     case .type: return "Keep the clipboard untouched. Copy the transcript if the field doesn’t support direct insertion."
     }

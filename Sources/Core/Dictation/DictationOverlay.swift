@@ -74,7 +74,7 @@ final class DictationOverlayController: @unchecked Sendable {
     pendingTranscript = transcript
     model.committedText = ""
     model.volatileText = ""
-    model.phase = .insertionFailed("Couldn’t insert into this field.")
+    model.phase = .insertionFailed("Couldn’t confirm insertion. Check the field or copy the transcript.")
     present(interactive: true)
   }
 
