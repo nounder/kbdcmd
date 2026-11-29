@@ -38,9 +38,23 @@ struct TextInserterTests {
     try #require(pasteboard.writeObjects([item]))
     let changeCount = pasteboard.changeCount
 
-    #expect(!TextInserter.paste("sample transcript", using: pasteboard))
+    let target = TextInserter.PasteTarget(processID: getpid(), window: nil, element: nil)
+    #expect(!TextInserter.paste("sample transcript", into: target, using: pasteboard))
     #expect(pasteboard.changeCount == changeCount)
     #expect(pasteboard.string(forType: .string) == "dummy password")
+  }
+
+  @MainActor @Test func explicitPasteRejectsAChangedFrontmostApp() throws {
+    let pasteboard = NSPasteboard.withUniqueName()
+    defer { pasteboard.releaseGlobally() }
+    try #require(pasteboard.setString("existing text", forType: .string))
+    let changeCount = pasteboard.changeCount
+    let target = TextInserter.PasteTarget(processID: .max, window: nil, element: nil)
+
+    #expect(!TextInserter.paste("sample transcript", into: target, using: pasteboard))
+    #expect(pasteboard.changeCount == changeCount)
+    #expect(pasteboard.string(forType: .string) == "existing text")
+    #expect(!TextInserter.completeInsertion("sample", mode: .paste, directResult: .failed, target: nil))
   }
 
   @Test func automaticIsDefaultAndExplicitPreferencesArePreserved() {

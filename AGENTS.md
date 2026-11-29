@@ -16,7 +16,7 @@
 - `make reset-permissions` - Reset the app's Accessibility grant (never runs implicitly)
 - `swift build` - Build all targets
 - `swift build -c release` - Release build all targets
-- No test suite currently exists
+- `swift run kbdcmd-tests` - Run the Core regression suite
 
 ## Architecture
 

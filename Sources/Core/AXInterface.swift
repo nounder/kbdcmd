@@ -932,14 +932,13 @@ class AXInterface {
       let result = AXUIElementPerformAction(element.axElement, action as CFString)
       
       if result == .success {
-        print("Successfully clicked: \(TerminalText.escapeControls(element.title)) using action: \(action)")
+        debugLog("Click hint succeeded using \(action)")
         return true
-      } else {
-        debugLog("Failed to click element: \(TerminalText.escapeControls(element.title)) with action: \(action), error: \(result.rawValue)")
       }
+      debugLog("Click hint failed using \(action), error: \(result.rawValue)")
     }
-    
-    print("Failed to click element: \(TerminalText.escapeControls(element.title)) - no supported actions succeeded")
+
+    debugLog("No supported click hint action succeeded")
     return false
   }
 }

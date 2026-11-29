@@ -1,7 +1,36 @@
 // swift-tools-version: 6.0
 // The swift-tools-version declares the minimum version of Swift required to build this package.
 
+import Foundation
 import PackageDescription
+
+func testingFrameworkDirectory() -> String? {
+  let selection = Process()
+  selection.executableURL = URL(fileURLWithPath: "/usr/bin/xcode-select")
+  selection.arguments = ["--print-path"]
+  selection.standardError = FileHandle.nullDevice
+  let output = Pipe()
+  selection.standardOutput = output
+  do {
+    try selection.run()
+  } catch {
+    return nil
+  }
+  let data = output.fileHandleForReading.readDataToEndOfFile()
+  selection.waitUntilExit()
+  guard selection.terminationStatus == 0 else { return nil }
+
+  let path = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+  let developerDirectory = URL(fileURLWithPath: path, isDirectory: true)
+  return ["Platforms/MacOSX.platform/Developer/Library/Frameworks", "Library/Developer/Frameworks"]
+    .map { developerDirectory.appendingPathComponent($0) }
+    .first { FileManager.default.fileExists(atPath: $0.appendingPathComponent("Testing.framework").path) }?
+    .path
+}
+
+let testingFramework = testingFrameworkDirectory()
+let testingSearchFlags = testingFramework.map { ["-F", $0] } ?? []
+let testingRuntimeFlags = testingFramework.map { ["-Xlinker", "-rpath", "-Xlinker", $0] } ?? []
 
 let package = Package(
   name: "kbdcmd",
@@ -42,18 +71,8 @@ let package = Package(
       name: "kbdcmd-tests",
       dependencies: ["Core"],
       path: "Tests/CoreTests",
-      swiftSettings: [
-        .unsafeFlags([
-          "-F", "/Library/Developer/CommandLineTools/Library/Developer/Frameworks",
-        ])
-      ],
-      linkerSettings: [
-        .unsafeFlags([
-          "-F", "/Library/Developer/CommandLineTools/Library/Developer/Frameworks",
-          "-Xlinker", "-rpath",
-          "-Xlinker", "/Library/Developer/CommandLineTools/Library/Developer/Frameworks",
-        ])
-      ]
+      swiftSettings: [.unsafeFlags(testingSearchFlags)],
+      linkerSettings: [.unsafeFlags(testingSearchFlags + testingRuntimeFlags)]
     ),
   ],
   swiftLanguageModes: [.v5]

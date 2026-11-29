@@ -313,13 +313,14 @@ public final class DictationController {
     previewTask?.cancel()
     previewTask = nil
     invalidateStartCue()
-    overlay.setPhase(.transcribing)
     let insertMode = DictationSettings.insertMode
+    let pasteProcessID = insertMode == .paste ? TextInserter.frontmostProcessID : nil
+    overlay.setPhase(.transcribing)
     capture.stop { [weak self] samples in
       guard let self, case .transcribing = self.machine.state else { return }
       self.systemAudioMuter.restore()
       DictationFeedbackSound.shared.playStop()
-      self.transcribe(samples, toggle: toggle, insertMode: insertMode)
+      self.transcribe(samples, toggle: toggle, insertMode: insertMode, pasteProcessID: pasteProcessID)
     }
   }
 
@@ -345,7 +346,9 @@ public final class DictationController {
     return systemAudioMuter.mute()
   }
 
-  private func transcribe(_ samples: [Float], toggle: Bool, insertMode: DictationSettings.InsertMode) {
+  private func transcribe(
+    _ samples: [Float], toggle: Bool, insertMode: DictationSettings.InsertMode, pasteProcessID: pid_t?
+  ) {
     guard samples.count >= Self.minSpeechSamples else {
       overlay.hide()
       dispatch(.sessionCompleted)
@@ -356,6 +359,7 @@ public final class DictationController {
       do {
         // Remember the target before inference. Accessibility calls run off the event tap.
         let target = insertMode == .paste ? nil : TextInserter.focusedElement()
+        let pasteTarget = TextInserter.PasteTarget.capture(for: pasteProcessID)
         try await self.ensureModelsReady()
         let text =
           toggle
@@ -365,7 +369,9 @@ public final class DictationController {
         let directResult = TextInserter.insertDirectly(text, into: target)
         await MainActor.run {
           guard !Task.isCancelled else { return }
-          if TextInserter.completeInsertion(text, mode: insertMode, directResult: directResult, target: target) {
+          if TextInserter.completeInsertion(
+            text, mode: insertMode, directResult: directResult, target: target, pasteTarget: pasteTarget
+          ) {
             self.overlay.hide()
           } else {
             self.overlay.showInsertionFailure(transcript: text)

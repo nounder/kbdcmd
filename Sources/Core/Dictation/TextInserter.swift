@@ -20,14 +20,44 @@ public enum TextInserter {
     }
   }
 
+  struct PasteTarget {
+    let processID: pid_t
+    let window: AXUIElement?
+    let element: AXUIElement?
+
+    static func capture(for processID: pid_t?) -> Self? {
+      guard let processID, processID == frontmostProcessID else { return nil }
+      let app = AXUIElementCreateApplication(processID)
+      let window = app.get(Ax.focusedWindowAttr)
+      let element = focusedElement()
+      guard processID == frontmostProcessID else { return nil }
+      return Self(processID: processID, window: window, element: element)
+    }
+
+    func isStillFocused() -> Bool {
+      guard processID == frontmostProcessID else { return false }
+      if let window {
+        let app = AXUIElementCreateApplication(processID)
+        guard let focusedWindow = app.get(Ax.focusedWindowAttr), CFEqual(window, focusedWindow) else {
+          return false
+        }
+      }
+      if let element, !isFocused(element) { return false }
+      return processID == frontmostProcessID
+    }
+  }
+
+  static var frontmostProcessID: pid_t? { NSWorkspace.shared.frontmostApplication?.processIdentifier }
+
   // Clipboard paste must run on the main thread for layout-dependent key emission.
   public static func insert(
     _ text: String, mode: DictationSettings.InsertMode = DictationSettings.insertMode
   ) {
     guard !text.isEmpty else { return }
     let target = mode == .paste ? nil : focusedElement()
+    let pasteTarget = mode == .paste ? PasteTarget.capture(for: frontmostProcessID) : nil
     let directResult = insertDirectly(text, into: target)
-    _ = completeInsertion(text, mode: mode, directResult: directResult, target: target)
+    _ = completeInsertion(text, mode: mode, directResult: directResult, target: target, pasteTarget: pasteTarget)
   }
 
   static func focusedElement() -> AXUIElement? {
@@ -55,13 +85,24 @@ public enum TextInserter {
 
   static func completeInsertion(
     _ text: String, mode: DictationSettings.InsertMode,
-    directResult: DirectInsertionResult, target: AXUIElement?
+    directResult: DirectInsertionResult, target: AXUIElement?, pasteTarget: PasteTarget? = nil
   ) -> Bool {
     guard !text.isEmpty else { return true }
-    if mode == .paste { return paste(text) }
+    if mode == .paste {
+      guard let pasteTarget else { return false }
+      return paste(text, into: pasteTarget)
+    }
     if directResult == .inserted { return true }
     guard mode == .automatic, directResult == .unsupported, let target else { return false }
-    return paste(text, into: target)
+
+    guard let role = target.get(Ax.roleAttr),
+      [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole].contains(role),
+      target.get(Ax.subroleAttr) != kAXSecureTextFieldSubrole,
+      target.get(Ax.enabledAttr) != false
+    else { return false }
+    var processID: pid_t = 0
+    guard AXUIElementGetPid(target, &processID) == .success, processID > 0 else { return false }
+    return paste(text, into: PasteTarget(processID: processID, window: nil, element: target))
   }
 
   private static func isFocused(_ target: AXUIElement) -> Bool {
@@ -74,28 +115,13 @@ public enum TextInserter {
   }
 
   static func paste(
-    _ text: String, into target: AXUIElement? = nil, using pasteboard: NSPasteboard = .general
+    _ text: String, into target: PasteTarget, using pasteboard: NSPasteboard = .general
   ) -> Bool {
-    var processID: pid_t?
-    if let target {
-      guard let role = target.get(Ax.roleAttr),
-        [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole].contains(role),
-        target.get(Ax.subroleAttr) != kAXSecureTextFieldSubrole,
-        target.get(Ax.enabledAttr) != false
-      else { return false }
-      var pid: pid_t = 0
-      guard AXUIElementGetPid(target, &pid) == .success, pid > 0 else { return false }
-      processID = pid
-    }
     let originalChangeCount = pasteboard.changeCount
     let items = pasteboard.pasteboardItems ?? []
-    guard !hasProtectedClipboardContents(items) else { return false }
+    guard !hasProtectedClipboardContents(items), target.processID == frontmostProcessID else { return false }
     let saved = snapshot(items)
-    if let target {
-      guard isFocused(target), NSWorkspace.shared.frontmostApplication?.processIdentifier == processID
-      else { return false }
-    }
-    guard pasteboard.changeCount == originalChangeCount else { return false }
+    guard target.isStillFocused(), pasteboard.changeCount == originalChangeCount else { return false }
 
     let clearedChangeCount = pasteboard.clearContents()
     let item = NSPasteboardItem()
@@ -108,7 +134,7 @@ public enum TextInserter {
     let ourChangeCount = pasteboard.changeCount
 
     do {
-      try KeyEmitter.emit(Keystroke(.char("v"), .cmd), to: processID)
+      try KeyEmitter.emit(Keystroke(.char("v"), .cmd), to: target.processID)
     } catch {
       restore(saved, to: pasteboard, ifChangeCountIs: ourChangeCount)
       return false
