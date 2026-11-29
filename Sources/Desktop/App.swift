@@ -186,7 +186,8 @@ private struct MenuBarContent: View {
     case .downloading(0): return "Downloading"
     case .downloading(let percent): return "Downloading (\(percent)%)"
     case .notLoaded: return "Unloaded"
-    case .loading: return "Loading"
+    case .checkingFiles: return "Checking files"
+    case .loading: return "Preparing"
     case .loaded: return "Loaded"
     }
   }

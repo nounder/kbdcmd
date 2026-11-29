@@ -534,7 +534,7 @@ struct SettingsView: View {
   private var canSetModelUnloadDelay: Bool {
     switch modelStatus.state {
     case .notDownloaded, .preparingDownload, .downloading: return false
-    case .notLoaded, .loading, .loaded: return true
+    case .notLoaded, .checkingFiles, .loading, .loaded: return true
     }
   }
 
@@ -586,7 +586,7 @@ struct SettingsView: View {
         Button("Delete files…", role: .destructive) {
           showDeleteConfirmation = true
         }
-        .disabled(modelStatus.isInUse || modelStatus.state == .loading)
+        .disabled(modelStatus.isInUse || modelStatus.state.isLoading)
         .help("Remove the downloaded model to free disk space")
       }
     }
@@ -615,8 +615,10 @@ struct SettingsView: View {
         Button("Load") { load() }
           .disabled(!settings.dictationEnabled)
       }
+    case .checkingFiles:
+      modelProgress("Checking model files…")
     case .loading:
-      modelProgress("Loading into memory…")
+      modelProgress("Preparing model…")
     case .loaded:
       HStack(spacing: 6) {
         Circle().fill(.green).frame(width: 8, height: 8)

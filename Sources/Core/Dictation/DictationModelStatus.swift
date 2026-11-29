@@ -10,6 +10,7 @@ public final class DictationModelStatus: ObservableObject, @unchecked Sendable {
     case preparingDownload
     case downloading(Int)
     case notLoaded
+    case checkingFiles
     case loading
     case loaded
 
@@ -19,6 +20,8 @@ public final class DictationModelStatus: ObservableObject, @unchecked Sendable {
       default: return false
       }
     }
+
+    public var isLoading: Bool { self == .checkingFiles || self == .loading }
   }
 
   @Published public private(set) var state: State = .notDownloaded
@@ -32,7 +35,7 @@ public final class DictationModelStatus: ObservableObject, @unchecked Sendable {
   public func refresh() {
     onMain {
       switch self.state {
-      case .preparingDownload, .downloading, .loading, .loaded:
+      case .preparingDownload, .downloading, .checkingFiles, .loading, .loaded:
         return
       case .notDownloaded, .notLoaded:
         self.state =
