@@ -6,7 +6,7 @@ import InputMethodKit
 public class KeyListener {
   public static let shared = KeyListener()
 
-  private var eventTap: CFMachPort?
+  private var eventTap: KeyboardEventTap?
   private var sequenceBuffer: [KeyPress] = []
   private var lastKeyPressTime: Date = Date()
   private var overlayShowTimer: Timer?
@@ -137,13 +137,20 @@ public class KeyListener {
     return cache
   }
 
-  init() {
+  func startListening() -> Bool {
+    guard eventTap == nil else { return true }
+    guard AXIsProcessTrusted() else { return false }
     debugLog("KeyListener initializing...")
     // Build initial key code cache
     keyCodeToKey = buildKeyCodeCache()
     debugLog("Initial key code cache built")
 
     setupListeners()
+    guard eventTap != nil else {
+      stopListening()
+      return false
+    }
+    return true
   }
 
   private func setupListeners() {
@@ -222,15 +229,30 @@ public class KeyListener {
         place: .headInsertEventTap,
         options: .defaultTap,
         eventsOfInterest: CGEventMask(eventMask),
-        callback: { (proxy, type, event, refcon) -> Unmanaged<CGEvent>? in
-          if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            KeyListener.shared.reenableEventTap(reason: type)
-            return Unmanaged.passUnretained(event)
+        callback: { _, type, event, _ in
+          let passthrough = Unmanaged.passUnretained(event)
+          guard let tap = KeyListener.shared.eventTap, tap.isActive else { return passthrough }
+
+          if type == .tapDisabledByTimeout {
+            tap.resumeAfterTimeout()
+            return passthrough
+          }
+          // Respect an explicit request to disable the tap.
+          if type == .tapDisabledByUserInput { return passthrough }
+
+          if type == .keyDown {
+            let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
+            if EmergencyQuitShortcut.matches(
+              keyCode: keyCode, flags: event.flags,
+              slashIsDown: keyCode == kVK_ANSI_Q && EmergencyQuitShortcut.slashIsDown
+            ) {
+              DispatchQueue.main.async { tap.requestShutdown() }
+              return nil
+            }
           }
 
-          let handled = KeyListener.handleEvent(proxy: proxy, type: type, event: event)
-
-          return handled ? nil : Unmanaged.passUnretained(event)
+          let handled = KeyListener.handleEvent(type: type, event: event)
+          return handled && tap.isActive ? nil : passthrough
         },
         userInfo: nil
       )
@@ -239,24 +261,23 @@ public class KeyListener {
       return
     }
 
-    self.eventTap = eventTap
-    let runLoopSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, eventTap, 0)
-    CFRunLoopAddSource(CFRunLoopGetCurrent(), runLoopSource, .commonModes)
-    CGEvent.tapEnable(tap: eventTap, enable: true)
+    guard let tap = KeyboardEventTap(port: eventTap) else {
+      CFMachPortInvalidate(eventTap)
+      print("ERROR: Failed to schedule keyboard event tap")
+      return
+    }
+    self.eventTap = tap
 
     Ax.setGlobalMessagingTimeout(0.5)
 
     debugLog("KeyListener initialized, event tap enabled")
   }
 
-  fileprivate func reenableEventTap(reason: CGEventType) {
-    guard let eventTap = eventTap else { return }
-    CGEvent.tapEnable(tap: eventTap, enable: true)
-    let cause = reason == .tapDisabledByTimeout ? "timeout" : "user input"
-    debugLog("Event tap was disabled by \(cause), re-enabled")
-  }
-
-  deinit {
+  func stopListening() {
+    eventTap?.stop()
+    eventTap = nil
+    cancelOverlayShow()
+    sequenceBuffer.removeAll()
     DistributedNotificationCenter.default().removeObserver(self)
     hidKeyHandle = nil
     hidDeviceHandle = nil
@@ -269,7 +290,7 @@ public class KeyListener {
     debugLog("Key code cache rebuilt")
   }
 
-  static func handleEvent(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent) -> Bool {
+  private static func handleEvent(type: CGEventType, event: CGEvent) -> Bool {
     let dictation = DictationController.shared
     if dictation.isEditingTranscribeShortcut && (type == .keyDown || type == .keyUp || type == .flagsChanged) {
       // Finish tracking any key claimed before editing, then let the recorder receive events.
@@ -280,20 +301,6 @@ public class KeyListener {
         _ = dictation.handleFnFlagChange(isDown: event.flags.contains(.maskSecondaryFn))
       }
       return false
-    }
-
-    // Failsafe: rcmd+option+esc terminates the process immediately
-    // This ensures users can always kill the app if something goes wrong
-    if type == .keyDown {
-      let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
-      if keyCode == Key.Named.escape.rawValue
-        && event.flags.contains(.maskCmdRight)
-        && event.flags.contains(.maskAlternate)
-      {
-        debugLog("Failsafe triggered: rcmd+option+esc - terminating process")
-        terminateProcess()
-        return true
-      }
     }
 
     if dictation.interceptTranscribeShortcut(type: type, event: event) {
@@ -491,7 +498,8 @@ public class KeyListener {
     switch result {
     case .complete(let action, let sequence, let consume):
       sequenceBuffer.removeAll()
-      DispatchQueue.main.async {
+      DispatchQueue.main.async { [weak self] in
+        guard self?.eventTap?.isActive == true else { return }
         action(sequence)
       }
       // Return consume flag: if consume=true, prevent event from reaching app
@@ -592,25 +600,7 @@ public class KeyListener {
   }
 
   public func start() {
-    CFRunLoopRun()
-  }
-
-  /// Terminates the process using the appropriate API
-  /// Uses NSApplication.terminate for GUI apps, exit() for CLI
-  private static func terminateProcess() {
-    DispatchQueue.main.async {
-      #if canImport(AppKit)
-        if NSApp != nil {
-          // Desktop app - use proper AppKit termination
-          NSApplication.shared.terminate(nil)
-        } else {
-          // CLI daemon - use exit
-          exit(0)
-        }
-      #else
-        exit(0)
-      #endif
-    }
+    if startListening() { CFRunLoopRun() }
   }
 
   private static func detectCapsLockRemapping(from flags: UInt64) -> KeyboardModifierAction {

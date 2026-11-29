@@ -1,12 +1,26 @@
 import Foundation
 
 public enum DaemonRuntime {
-  public static func start() {
+  private static var running = false
+
+  @discardableResult
+  public static func start() -> Bool {
+    if running { return true }
+    guard KeyListener.shared.startListening() else { return false }
+    running = true
     registerDefaultKeybindings()
-    _ = KeyListener.shared
     if DictationSettings.enabled {
       DictationController.shared.activate()
     }
+    return true
+  }
+
+  public static func stop() {
+    guard running else { return }
+    running = false
+    KeyListener.shared.stopListening()
+    DictationController.shared.deactivate()
+    OverlayManager.shared.hideActive()
   }
 
   private static func registerDefaultKeybindings() {

@@ -15,8 +15,9 @@ struct DaemonCommand: ParsableCommand {
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
 
+    guard DaemonRuntime.start() else { throw ExitCode.failure }
+    defer { DaemonRuntime.stop() }
     print("kbdcmd daemon started")
-    DaemonRuntime.start()
     app.run()
   }
 }

@@ -29,6 +29,8 @@ For a CLI-only setup, run `make build-cli` and then `./install-service.sh` to st
 
 holding <kbd>right command</kbd> will show all running applications with their key assigned.
 
+If Kbdcmd stops responding, hold <kbd>right command</kbd> and <kbd>/</kbd>, then press and briefly hold <kbd>Q</kbd> to release the keyboard and quit Kbdcmd.
+
 Open **Settings…** from the Kbdcmd menu bar icon. Under **General**, turn on **Launch at login** to start Kbdcmd automatically when you sign in. If macOS asks for approval, go to **System Settings → General → Login Items**. This section also lets you include minimized windows and windows from other Spaces when cycling.
 
 ## Dictation

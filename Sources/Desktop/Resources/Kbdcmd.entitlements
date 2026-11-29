@@ -5,8 +5,5 @@
 	<!-- Hardened runtime refuses to even prompt for the microphone without this. -->
 	<key>com.apple.security.device.audio-input</key>
 	<true/>
-	<!-- Sending synthetic events and driving other apps over Apple events. -->
-	<key>com.apple.security.automation.apple-events</key>
-	<true/>
 </dict>
 </plist>
