@@ -173,26 +173,47 @@ struct StepRow: View {
   }
 }
 
+private struct MenuBarContent: View {
+  @ObservedObject private var modelStatus = DictationModelStatus.shared
+  let onRestart: () -> Void
+
+  private var modelDescription: String {
+    switch modelStatus.state {
+    case .notDownloaded: return "Not downloaded"
+    case .preparingDownload: return "Preparing download"
+    case .downloading(0): return "Downloading"
+    case .downloading(let percent): return "Downloading (\(percent)%)"
+    case .notLoaded: return "Unloaded"
+    case .loading: return "Loading"
+    case .loaded: return "Loaded"
+    }
+  }
+
+  var body: some View {
+    Text("Kbdcmd v0.3.0")
+    Divider()
+    Text("Model: \(modelDescription)")
+    Divider()
+    SettingsLink {
+      Text("Settings…")
+    }
+    .keyboardShortcut(",")
+    Divider()
+    Button("Restart", action: onRestart)
+      .keyboardShortcut("r")
+    Divider()
+    Button("Quit") { NSApplication.shared.terminate(nil) }
+      .keyboardShortcut("q")
+  }
+}
+
 @main
 struct KbdcmdApp: App {
   @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
 
   var body: some Scene {
     MenuBarExtra("Kbdcmd", systemImage: "keyboard") {
-      Text("Kbdcmd v0.2.0")
-      Divider()
-      Text("Status: Running")
-      Divider()
-      SettingsLink {
-        Text("Settings…")
-      }
-      .keyboardShortcut(",")
-      Divider()
-      Button("Restart") { restartApplication() }
-        .keyboardShortcut("r")
-      Divider()
-      Button("Quit") { NSApplication.shared.terminate(nil) }
-        .keyboardShortcut("q")
+      MenuBarContent(onRestart: restartApplication)
     }
 
     Settings {

@@ -1,0 +1,34 @@
+import CoreGraphics
+import Testing
+
+@testable import Core
+
+struct TranscribeShortcutTests {
+  private let space: UInt16 = 49
+
+  @Test func matchesOnlyConfiguredModifiersAndKey() throws {
+    let shortcut = try #require(TranscribeShortcut(keyCode: space, flags: .maskAlternate, keyName: "Space"))
+    #expect(shortcut.matches(keyCode: space, flags: [.maskAlternate, .maskAlphaShift, .maskOptionLeft]))
+    #expect(!shortcut.matches(keyCode: space, flags: [.maskAlternate, .maskShift]))
+    #expect(!shortcut.matches(keyCode: space, flags: []))
+    #expect(!shortcut.matches(keyCode: 48, flags: .maskAlternate))
+  }
+
+  @Test func modifierReleaseFinishesTheGestureAndStillConsumesTheKeyUp() throws {
+    let shortcut = try #require(TranscribeShortcut(keyCode: space, flags: .maskAlternate, keyName: "Space"))
+    var input = TranscribeShortcutInput()
+    #expect(input.keyDown(space, flags: .maskAlternate, isRepeat: true, shortcut: shortcut) == .ignored)
+    #expect(input.keyDown(space, flags: .maskAlternate, isRepeat: false, shortcut: shortcut) == .pressed)
+    #expect(input.keyDown(space, flags: .maskAlternate, isRepeat: true, shortcut: shortcut) == .repeatPress)
+    let releasedOnModifierChange = input.modifiersChanged([])
+    let releasedAgain = input.modifiersChanged([])
+    #expect(releasedOnModifierChange)
+    #expect(!releasedAgain)
+    #expect(input.keyDown(space, flags: [], isRepeat: true, shortcut: shortcut) == .repeatPress)
+    #expect(input.keyUp(space) == .alreadyReleased)
+    #expect(input.keyDown(space, flags: .maskAlternate, isRepeat: false, shortcut: shortcut) == .pressed)
+    #expect(input.keyUp(space) == .released)
+    let releasedAfterKeyUp = input.modifiersChanged([])
+    #expect(!releasedAfterKeyUp)
+  }
+}

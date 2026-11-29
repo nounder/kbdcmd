@@ -1,0 +1,99 @@
+import Foundation
+import Testing
+
+@testable import Core
+
+struct ParakeetModelCacheTests {
+  private let artifact = ModelArtifact(
+    path: "Encoder.mlmodelc/weights/weight.bin", byteSize: 3,
+    sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+
+  @Test func rejectsSameSizeCorruption() throws {
+    try withTemporaryDirectory { cache in
+      let file = try writeArtifact(in: cache)
+      try ParakeetModelCache.verify(at: cache, files: [artifact])
+
+      try Data("abd".utf8).write(to: file)
+      #expect(throws: DictationError.self) {
+        try ParakeetModelCache.verify(at: cache, files: [artifact])
+      }
+      let copy = cache.appendingPathComponent("staged.bin")
+      #expect(!ParakeetModelCache.copyVerified(artifact, from: cache, into: copy))
+      #expect(!FileManager.default.fileExists(atPath: copy.path))
+    }
+  }
+
+  @Test func rejectsUnexpectedFilesInCompiledModel() throws {
+    try withTemporaryDirectory { cache in
+      let file = try writeArtifact(in: cache)
+      let extra = file.deletingLastPathComponent().appendingPathComponent("extra.bin")
+      try Data().write(to: extra)
+      #expect(throws: DictationError.self) {
+        try ParakeetModelCache.verify(at: cache, files: [artifact])
+      }
+    }
+  }
+
+  @Test func rejectsLinkedFilesAndFoldersEvenWhenBytesMatch() throws {
+    try withTemporaryDirectory { directory in
+      let fileManager = FileManager.default
+      let cache = directory.appendingPathComponent("cache")
+      let outside = directory.appendingPathComponent("elsewhere")
+      let source = try writeArtifact(in: outside)
+      let file = try artifact.location(in: cache)
+      let weights = file.deletingLastPathComponent()
+
+      try fileManager.createDirectory(at: weights, withIntermediateDirectories: true)
+      try fileManager.createSymbolicLink(at: file, withDestinationURL: source)
+      #expect(throws: DictationError.self) {
+        try ParakeetModelCache.verify(at: cache, files: [artifact])
+      }
+
+      try fileManager.removeItem(at: weights)
+      try fileManager.createSymbolicLink(at: weights, withDestinationURL: source.deletingLastPathComponent())
+      #expect(throws: DictationError.self) {
+        try ParakeetModelCache.verify(at: cache, files: [artifact])
+      }
+    }
+  }
+
+  @Test func rejectsPathsOutsideTheCache() throws {
+    let root = FileManager.default.temporaryDirectory
+    for path in ["../weights.bin", "/weights.bin", "Encoder.mlmodelc/../weights.bin"] {
+      let invalid = ModelArtifact(path: path, byteSize: artifact.byteSize, sha256: artifact.sha256)
+      #expect(throws: DictationError.self) { try invalid.location(in: root) }
+    }
+  }
+
+  @Test func publishesReplacementWithoutOverwritingTheExistingDirectory() throws {
+    try withTemporaryDirectory { directory in
+      let cache = directory.appendingPathComponent("cache")
+      let staging = directory.appendingPathComponent("staging")
+      let original = try writeArtifact(in: cache)
+      try Data("old".utf8).write(to: original)
+      _ = try writeArtifact(in: staging)
+
+      try ParakeetModelCache.publish(staging, at: cache)
+      try ParakeetModelCache.verify(at: cache, files: [artifact])
+      let swappedOut = try artifact.location(in: staging)
+      #expect(try Data(contentsOf: swappedOut) == Data("old".utf8))
+    }
+  }
+
+  private func writeArtifact(in directory: URL) throws -> URL {
+    let file = try artifact.location(in: directory)
+    try FileManager.default.createDirectory(
+      at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try Data("abc".utf8).write(to: file)
+    return file
+  }
+
+  private func withTemporaryDirectory(_ body: (URL) throws -> Void) throws {
+    let fileManager = FileManager.default
+    let directory = fileManager.temporaryDirectory.resolvingSymlinksInPath()
+      .appendingPathComponent(UUID().uuidString)
+    try fileManager.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try? fileManager.removeItem(at: directory) }
+    try body(directory)
+  }
+}

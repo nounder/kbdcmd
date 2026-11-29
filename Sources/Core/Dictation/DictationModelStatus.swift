@@ -7,13 +7,22 @@ public final class DictationModelStatus: ObservableObject, @unchecked Sendable {
 
   public enum State: Equatable {
     case notDownloaded
+    case preparingDownload
     case downloading(Int)
     case notLoaded
     case loading
     case loaded
+
+    public var isDownloading: Bool {
+      switch self {
+      case .preparingDownload, .downloading: return true
+      default: return false
+      }
+    }
   }
 
   @Published public private(set) var state: State = .notDownloaded
+  @Published public private(set) var isInUse = false
 
   private init() {
     refresh()
@@ -23,7 +32,7 @@ public final class DictationModelStatus: ObservableObject, @unchecked Sendable {
   public func refresh() {
     onMain {
       switch self.state {
-      case .downloading, .loading, .loaded:
+      case .preparingDownload, .downloading, .loading, .loaded:
         return
       case .notDownloaded, .notLoaded:
         self.state =
@@ -35,6 +44,10 @@ public final class DictationModelStatus: ObservableObject, @unchecked Sendable {
 
   func set(_ newState: State) {
     onMain { self.state = newState }
+  }
+
+  func setInUse(_ inUse: Bool) {
+    onMain { self.isInUse = inUse }
   }
 
   private func onMain(_ work: @escaping () -> Void) {

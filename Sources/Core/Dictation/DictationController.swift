@@ -15,6 +15,12 @@ public final class DictationController {
 
   private var machine = FnStateMachine()
   private var fnWasDown = false
+  private var fnModifierDown = false
+  private var shortcutInput = TranscribeShortcutInput()
+  public var transcribeShortcut = DictationSettings.transcribeShortcut {
+    didSet { DictationSettings.transcribeShortcut = transcribeShortcut }
+  }
+  public var isEditingTranscribeShortcut = false
   private var holdTimer: DispatchWorkItem?
   private var tapTimer: DispatchWorkItem?
   private var maxSessionTimer: DispatchWorkItem?
@@ -46,7 +52,10 @@ public final class DictationController {
   // The model stays resident once loaded; load it at launch when already
   // downloaded so the first dictation is instant.
   public func activate() {
-    warnAboutGlobeSettingIfNeeded()
+    if transcribeShortcut == .fn {
+      warnAboutGlobeSettingIfNeeded()
+    }
+    guard DictationSettings.modelUnloadDelay != .immediately else { return }
     let precision = DictationSettings.encoderPrecision
     if ModelDownloader.modelsPresent(precision: precision) {
       Task {
@@ -70,17 +79,53 @@ public final class DictationController {
     systemAudioMuter.restore()
     overlay.hide()
     fnWasDown = false
+    fnModifierDown = false
+    shortcutInput = TranscribeShortcutInput()
     machine = FnStateMachine(config: machine.config)
+    Task { await ParakeetTranscriber.shared.setSessionActive(false) }
   }
 
   public func handleFnFlagChange(isDown: Bool) -> Bool {
-    guard isEnabled else { return false }
     guard isDown != fnWasDown else { return false }
-    fnWasDown = isDown
     if isDown {
-      warmModelSoon()
+      guard isEnabled, !isEditingTranscribeShortcut, transcribeShortcut == .fn else { return false }
     }
+    fnWasDown = isDown
     return dispatch(isDown ? .fnDown : .fnUp)
+  }
+
+  func interceptTranscribeShortcut(type: CGEventType, event: CGEvent) -> Bool {
+    let code = UInt16(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode))
+    var flags = event.flags
+    if type == .flagsChanged && TranscribeShortcut.isFnKey(code) {
+      fnModifierDown = flags.contains(.maskSecondaryFn)
+    }
+    if fnModifierDown { flags.insert(.maskSecondaryFn) } else { flags.remove(.maskSecondaryFn) }
+
+    switch type {
+    case .keyDown:
+      // Dictation can emit Command-V and typed text. Never trigger on our own events.
+      guard event.getIntegerValueField(.eventSourceUnixProcessID) != Int64(getpid()) else { return false }
+      let shortcut = transcribeShortcut != .fn && !isEditingTranscribeShortcut && isEnabled
+        ? transcribeShortcut : nil
+      let result = shortcutInput.keyDown(
+        code, flags: flags,
+        isRepeat: event.getIntegerValueField(.keyboardEventAutorepeat) != 0,
+        shortcut: shortcut
+      )
+      if result == .pressed { dispatch(.fnDown) }
+      return result != .ignored
+    case .keyUp:
+      guard event.getIntegerValueField(.eventSourceUnixProcessID) != Int64(getpid()) else { return false }
+      let result = shortcutInput.keyUp(code)
+      if result == .released { dispatch(.fnUp) }
+      return result != .ignored
+    case .flagsChanged:
+      if shortcutInput.modifiersChanged(flags) { dispatch(.fnUp) }
+      return false
+    default:
+      return false
+    }
   }
 
   public func handleKeyDown(keyCode: Int64) -> Bool {
@@ -88,6 +133,7 @@ public final class DictationController {
   }
 
   public func handleOtherModifierChange() {
+    guard transcribeShortcut == .fn else { return }
     _ = dispatch(.otherModifierChanged)
   }
 
@@ -95,9 +141,15 @@ public final class DictationController {
   private func dispatch(_ event: FnStateMachine.Event) -> Bool {
     machine.config.holdEnabled = DictationSettings.holdEnabled
     machine.config.doubleTapEnabled = DictationSettings.doubleTapEnabled
+    machine.config.shortcutBehavior = DictationSettings.shortcutBehavior
+    machine.config.cancelKeyCode = DictationSettings.cancelShortcut.rawValue
 
     let stateBefore = machine.state
-    let output = machine.handle(event, at: ProcessInfo.processInfo.systemUptime)
+    let starting = event == .fnDown && stateBefore == .idle
+    let output = machine.handle(
+      event, at: ProcessInfo.processInfo.systemUptime,
+      modelAvailable: !starting || modelIsAvailable
+    )
     if machine.state != stateBefore {
       log.info(
         "\(String(describing: event), privacy: .public) -> \(String(describing: self.machine.state), privacy: .public), effects: \(String(describing: output.effects), privacy: .public)"
@@ -106,13 +158,25 @@ public final class DictationController {
     for effect in output.effects {
       perform(effect)
     }
+    if case .idle = machine.state {
+      Task { await ParakeetTranscriber.shared.setSessionActive(false) }
+    }
     return output.consumeEvent
   }
 
   private func perform(_ effect: FnStateMachine.Effect) {
     switch effect {
     case .startCapture:
+      warmModelSoon()
       startCaptureSoon()
+    case .showModelUnavailable:
+      if DictationModelStatus.shared.state.isDownloading {
+        overlay.showErrorAndHide("Model download in progress. Try again when it finishes.")
+      } else if modelIsAvailable {
+        overlay.showErrorAndHide("Model ready. Use your shortcut again to dictate.")
+      } else {
+        overlay.showErrorAndHide(modelSetupMessage)
+      }
     case .discardCapture:
       if capture.isRunning {
         capture.stop()
@@ -208,11 +272,15 @@ public final class DictationController {
 
   private func warmModelSoon() {
     let precision = DictationSettings.encoderPrecision
-    if ModelDownloader.modelsPresent(precision: precision) {
-      Task {
-        try? await ParakeetTranscriber.shared.prepare(precision: precision)
-      }
+    Task {
+      await ParakeetTranscriber.shared.setSessionActive(true)
+      try? await ParakeetTranscriber.shared.prepare(precision: precision)
     }
+  }
+
+  private var modelIsAvailable: Bool {
+    !DictationModelStatus.shared.state.isDownloading &&
+      ModelDownloader.modelsPresent(precision: DictationSettings.encoderPrecision)
   }
 
   private func beginToggleSession() {
@@ -299,18 +367,6 @@ public final class DictationController {
     if await ParakeetTranscriber.shared.isPrepared {
       return
     }
-    if !ModelDownloader.modelsPresent(precision: precision) {
-      let overlay = self.overlay
-      try await ModelDownloader.shared.download(precision: precision) { fraction, _ in
-        let percent = Int(fraction * 100)
-        DispatchQueue.main.async {
-          overlay.setPhase(.downloading(percent))
-        }
-      }
-      await MainActor.run {
-        overlay.setPhase(.transcribing)
-      }
-    }
     try await ParakeetTranscriber.shared.prepare(precision: precision)
   }
 
@@ -367,18 +423,26 @@ public final class DictationController {
     systemAudioMuter.restore()
     overlay.showErrorAndHide(message)
     machine = FnStateMachine(config: machine.config)
+    Task { await ParakeetTranscriber.shared.setSessionActive(false) }
   }
 
   private func shortMessage(for error: Error) -> String {
     if let dictationError = error as? DictationError {
       switch dictationError {
-      case .modelsMissing: return "Model not available — run `kbdcmd dictation download`"
+      case .modelsMissing, .modelIntegrityFailed: return modelSetupMessage
       case .downloadFailed: return "Model download failed"
       case .invalidAudio(let detail): return detail
       case .processingFailed: return "Transcription failed"
       }
     }
     return error.localizedDescription
+  }
+
+  private var modelSetupMessage: String {
+    if Bundle.main.bundleIdentifier == "org.libred.kbdcmd" {
+      return "Download the dictation model in Kbdcmd Settings."
+    }
+    return "Run kbdcmd dictation download to set up dictation."
   }
 
   private func warnAboutGlobeSettingIfNeeded() {

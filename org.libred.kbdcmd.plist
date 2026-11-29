@@ -17,9 +17,5 @@
       <key>SuccessfulExit</key>
       <false/>
     </dict>
-    <key>StandardOutPath</key>
-    <string>/tmp/kbdcmd.stdout.log</string>
-    <key>StandardErrorPath</key>
-    <string>/tmp/kbdcmd.stderr.log</string>
 </dict>
 </plist>

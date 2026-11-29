@@ -1,8 +1,9 @@
 import Accelerate
 import AVFoundation
+import AudioToolbox
 import Foundation
 
-// Captures the default input device, converts to 16 kHz mono Float32, and
+// Captures the selected (or default) input device, converts to 16 kHz mono Float32, and
 // accumulates samples.
 //
 // All engine work happens on a private serial queue: a cold AVAudioEngine
@@ -101,6 +102,21 @@ final class AudioCapture {
   private func buildEngineOnQueue() throws {
     let engine = AVAudioEngine()
     let input = engine.inputNode
+    if let uid = DictationSettings.microphoneUID {
+      guard let deviceID = MicrophoneDevices.audioID(for: uid) else {
+        throw DictationError.invalidAudio("Selected microphone is unavailable — choose another in Settings")
+      }
+      guard let audioUnit = input.audioUnit else {
+        throw DictationError.invalidAudio("Could not configure the selected microphone")
+      }
+      var selectedID = deviceID
+      let status = AudioUnitSetProperty(
+        audioUnit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
+        &selectedID, UInt32(MemoryLayout<AudioDeviceID>.size))
+      guard status == noErr else {
+        throw DictationError.invalidAudio("Could not use the selected microphone (\(status))")
+      }
+    }
     let inputFormat = input.outputFormat(forBus: 0)
     guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
       throw DictationError.invalidAudio("no input device available")

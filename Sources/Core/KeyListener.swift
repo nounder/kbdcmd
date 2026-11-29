@@ -166,7 +166,6 @@ public class KeyListener {
       // Always track physical state - we may not know the remapping yet
       if self.isPhysicalCapsLockPressed != pressed {
         self.isPhysicalCapsLockPressed = pressed
-        debugLog("Physical CapsLock state = \(pressed) from device: \(event.device.product)")
 
         // If we're pressing Caps Lock but remapping is unknown, try to detect it
         if pressed && self.capsLockRemapping == nil {
@@ -271,6 +270,18 @@ public class KeyListener {
   }
 
   static func handleEvent(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent) -> Bool {
+    let dictation = DictationController.shared
+    if dictation.isEditingTranscribeShortcut && (type == .keyDown || type == .keyUp || type == .flagsChanged) {
+      // Finish tracking any key claimed before editing, then let the recorder receive events.
+      if dictation.interceptTranscribeShortcut(type: type, event: event) { return true }
+      if type == .flagsChanged && TranscribeShortcut.isFnKey(
+        UInt16(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode))
+      ) {
+        _ = dictation.handleFnFlagChange(isDown: event.flags.contains(.maskSecondaryFn))
+      }
+      return false
+    }
+
     // Failsafe: rcmd+option+esc terminates the process immediately
     // This ensures users can always kill the app if something goes wrong
     if type == .keyDown {
@@ -285,6 +296,16 @@ public class KeyListener {
       }
     }
 
+    if dictation.interceptTranscribeShortcut(type: type, event: event) {
+      if type == .keyDown {
+        Self.shared.cancelOverlayShow()
+        if OverlayManager.shared.isWindowSwitcherVisible {
+          OverlayManager.shared.hideActive()
+        }
+      }
+      return true
+    }
+
     // Delegate overlay event handling to OverlayManager
     if OverlayManager.shared.interceptEvent(type: type, event: event) {
       return true
@@ -292,18 +313,8 @@ public class KeyListener {
 
     let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
 
-    if type == .keyDown || type == .keyUp || type == .flagsChanged {
-      if type == .flagsChanged {
-        debugLog(
-          "flagsChanged event - keyCode=\(keyCode), flags=\(event.flags.rawValue), maskAlphaShift=\(event.flags.contains(.maskAlphaShift))"
-        )
-      }
-      debugLog(
-        "Event type=\(type.rawValue), keyCode=\(keyCode), flags=\(event.flags.rawValue)")
-    }
-
     if type == .flagsChanged {
-      if keyCode == 63 {
+      if TranscribeShortcut.isFnKey(UInt16(truncatingIfNeeded: keyCode)) {
         let isDown = event.flags.contains(.maskSecondaryFn)
         if DictationController.shared.handleFnFlagChange(isDown: isDown) {
           return true
@@ -375,8 +386,6 @@ public class KeyListener {
           && !eventFlags.contains(.maskAlphaShift)
         {
           eventFlags.insert(.maskAlphaShift)
-          debugLog(
-            "Injecting .maskAlphaShift for keyCode=\(keyCode) (Caps Lock mapped to No Action)")
         }
       }
       // else: Caps Lock is mapped to a modifier - CG events already have correct flags, don't inject
@@ -454,10 +463,6 @@ public class KeyListener {
           // Disable physical state tracking for other remappings (rely on CG flags)
           Self.shared.isPhysicalCapsLockPressed = nil
         }
-
-        debugLog(
-          "CapsLock press - flags: 0x\(String(currentFlags, radix: 16)), remapping: \(capsLockRemappingDescription(detectedRemapping))"
-        )
 
         // Log when remapping changes (only if we had a previous remapping)
         if let prevRemapping = previousRemapping, detectedRemapping != prevRemapping {

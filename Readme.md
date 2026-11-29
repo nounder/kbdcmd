@@ -7,13 +7,17 @@ Command your Mac by jumping between windows and buttons like a ninja.
 
 ## Installation
 
+Build from source on macOS 15 or later with Xcode or the Xcode Command Line Tools that provide Swift 6.
+
 ```sh
-# this will install and open the app
-# you will need Xcode installed
 make setup
 ```
 
-After you enable Permissions, as prompted on startup, open "Kbdcmd" app Applications directory or Spotlight .
+`make setup` builds, installs, and opens `/Applications/Kbdcmd.app`. Grant Accessibility access when prompted so Kbdcmd can listen for shortcuts and control windows. To update a local build, run `make setup` again. The installer quits the running copy before replacing it and opens the new copy.
+
+For repeated local builds, run `make signing-cert` once before `make setup` to give Kbdcmd a stable signing identity. With ad hoc signing, macOS may ask you to grant Accessibility and Microphone access again after an update. See [macOS permissions troubleshooting](doc/TCC.md) if access appears enabled but Kbdcmd still asks for it.
+
+For a CLI-only setup, run `make build-cli` and then `./install-service.sh` to start the daemon at login. Run `./uninstall-service.sh` to stop it and remove its startup registration. You can still run `kbdcmd` commands after uninstalling the service.
 
 ## Usage
 
@@ -25,26 +29,52 @@ After you enable Permissions, as prompted on startup, open "Kbdcmd" app Applicat
 
 holding <kbd>right command</kbd> will show all running applications with their key assigned.
 
+Open **Settings…** from the Kbdcmd menu bar icon. Under **General**, turn on **Launch at login** to start Kbdcmd automatically when you sign in. If macOS asks for approval, go to **System Settings → General → Login Items**. This section also lets you include minimized windows and windows from other Spaces when cycling.
+
 ## Dictation
 
-Local, offline speech-to-text powered by NVIDIA's Parakeet TDT v3 model (25 languages) running on the Apple Neural Engine via CoreML. No third-party frameworks; model weights are downloaded once (~500 MB) from Hugging Face.
+Kbdcmd uses NVIDIA Parakeet TDT v3 for offline dictation. The model automatically recognizes 25 languages, including English and Polish, and runs locally through Core ML after download.
 
-- **Hold <kbd>fn</kbd>** and speak — release to transcribe and paste into the focused app. A small waveform dot shows while recording.
-- **Double-tap <kbd>fn</kbd>** for a hands-free session with live transcription in the overlay — press <kbd>fn</kbd> again to insert, <kbd>esc</kbd> to discard.
+### First recording
 
-Setup:
+1. Open **Kbdcmd → Settings… → Dictation** and make sure **Enable dictation** is on.
+2. Click **Download** in the **NVIDIA Parakeet TDT v3** row. The download is about 500 MB. Settings shows transfer progress and then indicates when the model is loading into memory.
+3. Focus a text field and hold <kbd>fn</kbd> while speaking. Release it to insert the transcript. macOS asks for Microphone access on first use.
+
+If you try the shortcut before downloading the model, Kbdcmd points you to Settings without starting a recording. For the default <kbd>fn</kbd> shortcut, set **System Settings → Keyboard → Press 🌐 key to → Do Nothing** to avoid opening the emoji picker or Apple Dictation.
+
+### Shortcut and recording settings
+
+Click the current key in **Transcribe shortcut** to record a modifier plus a key, such as <kbd>⌥ Option</kbd> + <kbd>Space</kbd>. Press <kbd>esc</kbd> to cancel the edit or use the reset button to restore <kbd>fn</kbd>. The same shortcut works with all three modes.
+
+- **Auto** (default). Hold the shortcut and release to transcribe, or press it twice to record without holding it. Press it again to finish.
+- **Hold**. Hold the shortcut while speaking and release to transcribe. A quick tap does nothing.
+- **Toggle**. Press the shortcut once to start recording and again to stop and transcribe.
+
+The **Cancel shortcut** discards a recording without inserting text. It defaults to <kbd>esc</kbd> and can also be set to <kbd>F12</kbd> or <kbd>Delete</kbd>. Choose a **Microphone** or leave it on **Default** to follow macOS Sound settings. **Mute system audio** temporarily mutes playback during recording.
+
+**Format numbers, dates, and times** uses English rules, such as turning “ten thirty a m” into “10:30 AM”. Under **Custom vocabulary**, add one hotword per line for names, acronyms, or phrases that dictation often mishears. Increasing **Recognition strength** makes those phrases more likely to appear, including when you say something similar.
+
+### Model files and memory
+
+The Kbdcmd menu bar menu shows the model status. The **NVIDIA Parakeet TDT v3** row in Settings shows the same status and the available actions:
+
+- **Load** puts a downloaded model into memory. Starting dictation also loads it when needed.
+- **Unload** frees memory and keeps the downloaded files. The **Unload model** picker controls automatic unloading after inactivity and defaults to five minutes.
+- **Delete files…** frees disk space. Use **Download** when you want the model again.
+
+Downloads come from a pinned model revision. Kbdcmd checks file integrity before loading the model and can reuse existing files that pass verification. If verification fails, use **Download** to repair the cache.
+
+When dictation is enabled, Kbdcmd preloads the downloaded model at app launch unless **Unload model** is set to **Immediately**. Turning dictation off disables **Load** and the automatic unload picker. You can still download or delete the files and manually unload a loaded model. If dictation is off when a download finishes, the files are saved and the model stays unloaded.
+
+### Command line
+
+Build and install the CLI with `make build-cli`. If `~/bin` is outside your `PATH`, use `~/bin/kbdcmd` in these commands:
 
 ```sh
-# download the model up front (otherwise it downloads on first use)
 kbdcmd dictation download
-
-# test the pipeline on an audio file
+kbdcmd dictation status
 kbdcmd dictation transcribe recording.wav
 ```
 
-Recommended: set System Settings → Keyboard → "Press 🌐 key to" → **Do Nothing**, so the emoji picker or Apple Dictation don't fight over the key. Microphone permission is requested on first use; dictation works best from the Kbdcmd app (the bare CLI daemon can't reliably prompt for mic access). Fn combos (<kbd>fn</kbd>+arrows etc.) pass through untouched.
-
-The model loads once (at app launch when already downloaded) and stays in memory. Settings (menu bar → Settings) has the dictation on/off switch and the model download; `kbdcmd dictation status` shows the model cache state.
-
-
-
+For live dictation, use the menu bar app so macOS can prompt for microphone access.

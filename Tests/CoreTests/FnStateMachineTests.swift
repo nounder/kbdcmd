@@ -5,6 +5,24 @@ import Testing
 struct FnStateMachineTests {
   var machine = FnStateMachine()
 
+  @Test mutating func fnWithoutModelShowsSetupOnlyAfterRelease() {
+    let press = machine.handle(.fnDown, at: 0, modelAvailable: false)
+    #expect(press.effects.isEmpty)
+    #expect(!press.consumeEvent)
+    #expect(send(.holdTimerFired, at: 1).effects.isEmpty)
+    #expect(send(.fnUp, at: 2).effects == [.showModelUnavailable])
+    #expect(machine.state == .idle)
+    #expect(send(.fnDown, at: 3).effects.contains(.startCapture))
+  }
+
+  @Test mutating func fnComboWithoutModelDoesNotShowSetup() {
+    _ = machine.handle(.fnDown, at: 0, modelAvailable: false)
+    let shortcut = send(.keyDown(keyCode: 123), at: 0.1)
+    #expect(!shortcut.consumeEvent)
+    #expect(send(.fnUp, at: 0.2).effects.isEmpty)
+    #expect(machine.state == .idle)
+  }
+
   @discardableResult
   private mutating func send(
     _ event: FnStateMachine.Event, at time: Double
@@ -270,5 +288,50 @@ struct FnStateMachineTests {
     let release = send(.fnUp, at: 4.0)
     #expect(release.effects == [.finishHoldSession])
     #expect(machine.state == .transcribing)
+  }
+
+  @Test mutating func holdModeIgnoresTapAndTranscribesLongPress() {
+    machine.config.shortcutBehavior = .hold
+    let tap = pressFn(downAt: 0, upAt: 0.1)
+    #expect(tap.effects.contains(.discardCapture))
+    #expect(machine.state == .idle)
+
+    _ = send(.fnDown, at: 1)
+    let cue = send(.holdTimerFired, at: 1.2)
+    #expect(cue.effects.contains(.showHoldOverlay))
+    let release = send(.fnUp, at: 2)
+    #expect(release.effects == [.finishHoldSession])
+  }
+
+  @Test mutating func toggleModeStartsOnFirstReleaseAndStopsOnNextPress() {
+    machine.config.shortcutBehavior = .toggle
+    let first = pressFn(downAt: 0, upAt: 0.1)
+    #expect(first.effects.contains(.beginToggleSession))
+    #expect(machine.state == .toggleActive(startedAt: 0.1))
+    let stop = send(.fnDown, at: 1)
+    #expect(stop.effects.contains(.finishToggleSession))
+  }
+
+  @Test mutating func selectedCancelKeyDiscardsToggleRecording() {
+    machine.config.shortcutBehavior = .toggle
+    machine.config.cancelKeyCode = 111
+    _ = pressFn(downAt: 0, upAt: 0.1)
+    let escape = send(.keyDown(keyCode: 53), at: 0.5)
+    #expect(!escape.consumeEvent)
+    let cancel = send(.keyDown(keyCode: 111), at: 0.6)
+    #expect(cancel.consumeEvent)
+    #expect(cancel.effects.contains(.cancelToggleSession))
+    #expect(machine.state == .idle)
+  }
+
+  @Test mutating func cancelKeyDiscardsHoldRecording() {
+    machine.config.shortcutBehavior = .hold
+    _ = send(.fnDown, at: 0)
+    _ = send(.holdTimerFired, at: 0.2)
+    let cancel = send(.keyDown(keyCode: 53), at: 1)
+    #expect(cancel.consumeEvent)
+    #expect(cancel.effects.contains(.discardCapture))
+    #expect(cancel.effects.contains(.hideOverlay))
+    #expect(machine.state == .idle)
   }
 }
