@@ -525,8 +525,8 @@ private struct WatchNotification {
 
     for fieldName in fields {
       let value = field(fieldName) ?? ""
-      let escaped = escape(truncate(value, max: truncateLength))
-      parts.append("\(fieldName)=\"\(escaped)\"")
+      let field = TerminalText.quoteField(truncate(value, max: truncateLength))
+      parts.append("\(fieldName)=\(field)")
     }
 
     return parts.joined(separator: "\t")
@@ -550,13 +550,6 @@ private struct WatchNotification {
       return "{}"
     }
     return json
-  }
-
-  private func escape(_ string: String) -> String {
-    let quoted = string
-      .replacingOccurrences(of: "\\", with: "\\\\")
-      .replacingOccurrences(of: "\"", with: "\\\"")
-    return TerminalText.escapeControls(quoted)
   }
 
   private func truncate(_ string: String, max: Int) -> String {

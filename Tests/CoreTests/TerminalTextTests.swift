@@ -15,4 +15,9 @@ struct TerminalTextTests {
   @Test func interactiveOutputPreservesLinesAndTabs() {
     #expect(TerminalText.escapeControls("A\tB\nC\rD", preservingLayout: true) == "A\tB\nC\\rD")
   }
+
+  @Test func quotedFieldsEscapeDelimitersAndControlCharacters() {
+    let text = "Zażółć \"\u{0301}c:\\notes\"\r\n"
+    #expect(TerminalText.quoteField(text) == #""Zażółć \"́c:\\notes\"\r\n""#)
+  }
 }

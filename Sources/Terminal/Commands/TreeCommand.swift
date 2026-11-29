@@ -4,6 +4,19 @@ import ArgumentParser
 import Core
 import Foundation
 
+private func isTreeName(_ name: String) -> Bool {
+  let bytes = name.utf8
+  guard let first = bytes.first, (65...90).contains(first) || (97...122).contains(first) else {
+    return false
+  }
+  return bytes.dropFirst().allSatisfy { byte in
+    switch byte {
+    case 45, 48...57, 65...90, 97...122: return true
+    default: return false
+    }
+  }
+}
+
 private final class AXRegistry {
   private var actionsCache: [ObjectIdentifier: [String]] = [:]
   private var boundsCache: [ObjectIdentifier: CGRect?] = [:]
@@ -23,7 +36,7 @@ private final class AXRegistry {
     }
     let result = actionNames
       .compactMap { $0.split(whereSeparator: { $0.isWhitespace }).first.map(String.init) }
-      .filter { $0.hasPrefix("AX") }
+      .filter { $0.hasPrefix("AX") && isTreeName($0) }
     actionsCache[key] = result
     return result
   }
@@ -296,26 +309,23 @@ struct TreeCommand: AsyncParsableCommand {
       let title = registry.getAttr(element, kAXTitleAttribute) as? String
       let value = registry.getAttr(element, kAXValueAttribute) as? String
       let description = registry.getAttr(element, kAXDescriptionAttribute) as? String
-      let rawRoleDescription = registry.getAttr(element, kAXRoleDescriptionAttribute) as? String
+      let roleDescription = (registry.getAttr(element, kAXRoleDescriptionAttribute) as? String)
+        .flatMap { !$0.isEmpty && $0.lowercased() != "unknown" ? $0 : nil }
       let label = registry.getAttr(element, "AXLabel") as? String
       let elementBounds = bounds ? registry.getBounds(element) : nil
       let selected = (registry.getAttr(element, kAXSelectedAttribute) as? Bool) ?? false
 
       let role: String
       let showRoleDescription: Bool
-      if roleTag, let customTag = tagMap[rawRole] {
-        role = customTag
-        showRoleDescription = false
-      } else if roleTag, let rd = rawRoleDescription, !rd.isEmpty, rd.lowercased() != "unknown" {
-        role = simplifyRole(hyphenize(rd))
+      if roleTag, let tag = tagMap[rawRole] ?? roleDescription.map({ simplifyRole(hyphenize($0)) }),
+        isTreeName(tag)
+      {
+        role = tag
         showRoleDescription = false
       } else {
-        if roleTag && rawRole == "Unknown" {
-          role = "AXUnknown"
-        } else {
-          role = rawRole
-        }
-        showRoleDescription = rawRoleDescription != nil && !rawRoleDescription!.isEmpty && rawRoleDescription!.lowercased() != "unknown"
+        let fallbackRole = roleTag && rawRole == "Unknown" ? "AXUnknown" : rawRole
+        role = isTreeName(fallbackRole) ? fallbackRole : "AXUnknown"
+        showRoleDescription = roleDescription != nil
       }
 
       let actions: [String]
@@ -342,7 +352,7 @@ struct TreeCommand: AsyncParsableCommand {
         title: title,
         value: value,
         description: description,
-        roleDescription: showRoleDescription ? rawRoleDescription : nil,
+        roleDescription: showRoleDescription ? roleDescription : nil,
         label: label,
         bounds: elementBounds,
         actions: actions,
@@ -395,8 +405,8 @@ struct TreeCommand: AsyncParsableCommand {
     func flushPendingTexts() {
       if !pendingTexts.isEmpty {
         let indent = String(repeating: "  ", count: pendingDepth)
-        let text = TerminalText.escapeControls(pendingTexts.joined(separator: " "))
-        print("\(indent)\"\(text)\"")
+        let text = TerminalText.quoteField(pendingTexts.joined(separator: " "))
+        print("\(indent)\(text)")
         pendingTexts.removeAll()
       }
     }
@@ -459,23 +469,23 @@ struct TreeCommand: AsyncParsableCommand {
       }
 
       if let text = textPart {
-        parts.append("\"\(truncate(text))\"")
+        parts.append(TerminalText.quoteField(truncate(text)))
       }
 
       if showValue, let v = value {
-        parts.append("value=\"\(truncate(v))\"")
+        parts.append("value=\(TerminalText.quoteField(truncate(v)))")
       }
 
       if showDescription, let d = description {
-        parts.append("description=\"\(truncate(d))\"")
+        parts.append("description=\(TerminalText.quoteField(truncate(d)))")
       }
 
       if let rd = node.roleDescription {
-        parts.append("roleDescription=\"\(truncate(rd))\"")
+        parts.append("roleDescription=\(TerminalText.quoteField(truncate(rd)))")
       }
 
       if showLabel, let l = label {
-        parts.append("label=\"\(truncate(l))\"")
+        parts.append("label=\(TerminalText.quoteField(truncate(l)))")
       }
 
       if id {
@@ -495,7 +505,7 @@ struct TreeCommand: AsyncParsableCommand {
         parts.append("@\(Int(b.origin.x)),\(Int(b.origin.y)),\(Int(b.width)),\(Int(b.height))")
       }
 
-      print("\(indent)\(TerminalText.escapeControls(parts.joined(separator: " ")))")
+      print("\(indent)\(parts.joined(separator: " "))")
     }
 
     flushPendingTexts()
@@ -558,7 +568,7 @@ struct TreeCommand: AsyncParsableCommand {
         attrs += "action:\(actionName)"
       }
 
-      let role = TerminalText.escapeControls(escapeAttribute(node.role))
+      let role = node.role
       let attrStr = attrs.isEmpty ? "" : " \(TerminalText.escapeControls(attrs))"
       if node.hasChildren {
         print("\(indent)<\(role)\(attrStr)>")
@@ -594,11 +604,11 @@ struct TreeCommand: AsyncParsableCommand {
   private func escapeAttribute(_ string: String) -> String {
     var result = ""
     result.reserveCapacity(string.count)
-    for char in string {
-      switch char {
+    for scalar in string.unicodeScalars {
+      switch scalar {
       case "<": result += "&lt;"
       case "\"": result += "&quot;"
-      default: result.append(char)
+      default: result.unicodeScalars.append(scalar)
       }
     }
     return result

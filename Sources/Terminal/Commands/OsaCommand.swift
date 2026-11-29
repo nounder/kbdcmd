@@ -287,15 +287,13 @@ struct OsaCommand: ParsableCommand {
     let errorData = errorPipe.fileHandleForReading.readDataToEndOfFile()
 
     if let outputString = String(data: outputData, encoding: .utf8), !outputString.isEmpty {
-      let output = isatty(STDOUT_FILENO) == 1
-        ? TerminalText.escapeControls(outputString, preservingLayout: true) : outputString
+      let output = TerminalText.escapeForTerminal(outputString, fileDescriptor: STDOUT_FILENO)
       print(output, terminator: "")
     }
 
     if process.terminationStatus != 0 {
       if let errorString = String(data: errorData, encoding: .utf8), !errorString.isEmpty {
-        let diagnostic = isatty(STDERR_FILENO) == 1
-          ? TerminalText.escapeControls(errorString, preservingLayout: true) : errorString
+        let diagnostic = TerminalText.escapeForTerminal(errorString, fileDescriptor: STDERR_FILENO)
         throw ValidationError("JXA execution failed: \(diagnostic)")
       } else {
         throw ValidationError("JXA execution failed with exit code \(process.terminationStatus)")

@@ -1,4 +1,6 @@
 import ArgumentParser
+import Core
+import Darwin
 import Foundation
 
 struct ShortcutCommand: ParsableCommand {
@@ -43,15 +45,17 @@ struct ShortcutCommand: ParsableCommand {
     let errorData = errorPipe.fileHandleForReading.readDataToEndOfFile()
 
     if let outputString = String(data: outputData, encoding: .utf8), !outputString.isEmpty {
-      print(outputString, terminator: "")
+      print(TerminalText.escapeForTerminal(outputString, fileDescriptor: STDOUT_FILENO), terminator: "")
     }
 
     if process.terminationStatus != 0 {
+      let diagnostic: String
       if let errorString = String(data: errorData, encoding: .utf8), !errorString.isEmpty {
-        throw ValidationError("Shortcut failed: \(errorString)")
+        diagnostic = "Shortcut failed: \(errorString)"
       } else {
-        throw ValidationError("Shortcut '\(name)' failed with exit code \(process.terminationStatus)")
+        diagnostic = "Shortcut '\(name)' failed with exit code \(process.terminationStatus)"
       }
+      throw ValidationError(TerminalText.escapeForTerminal(diagnostic, fileDescriptor: STDERR_FILENO))
     }
   }
 }

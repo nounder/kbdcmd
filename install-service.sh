@@ -2,6 +2,7 @@
 set -eu
 umask 077
 
+SCRIPT_DIR=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd)
 SERVICE_FILE=org.libred.kbdcmd.plist
 LABEL=org.libred.kbdcmd
 DST_DIR=$HOME/Library/LaunchAgents
@@ -24,7 +25,7 @@ chmod 600 "$STDOUT_LOG" "$STDERR_LOG"
 
 STAGED_PLIST=$(mktemp "$DST_DIR/.$SERVICE_FILE.XXXXXX")
 trap 'rm -f "$STAGED_PLIST"' EXIT
-cat "$SERVICE_FILE" > "$STAGED_PLIST"
+cat "$SCRIPT_DIR/$SERVICE_FILE" > "$STAGED_PLIST"
 plutil -insert StandardOutPath -string "$STDOUT_LOG" "$STAGED_PLIST"
 plutil -insert StandardErrorPath -string "$STDERR_LOG" "$STAGED_PLIST"
 chmod 644 "$STAGED_PLIST"
