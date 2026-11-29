@@ -1,6 +1,7 @@
 import AppKit
 import ArgumentParser
 import Core
+import Darwin
 import Foundation
 
 struct OsaCommand: ParsableCommand {
@@ -286,12 +287,16 @@ struct OsaCommand: ParsableCommand {
     let errorData = errorPipe.fileHandleForReading.readDataToEndOfFile()
 
     if let outputString = String(data: outputData, encoding: .utf8), !outputString.isEmpty {
-      print(outputString, terminator: "")
+      let output = isatty(STDOUT_FILENO) == 1
+        ? TerminalText.escapeControls(outputString, preservingLayout: true) : outputString
+      print(output, terminator: "")
     }
 
     if process.terminationStatus != 0 {
       if let errorString = String(data: errorData, encoding: .utf8), !errorString.isEmpty {
-        throw ValidationError("JXA execution failed: \(errorString)")
+        let diagnostic = isatty(STDERR_FILENO) == 1
+          ? TerminalText.escapeControls(errorString, preservingLayout: true) : errorString
+        throw ValidationError("JXA execution failed: \(diagnostic)")
       } else {
         throw ValidationError("JXA execution failed with exit code \(process.terminationStatus)")
       }

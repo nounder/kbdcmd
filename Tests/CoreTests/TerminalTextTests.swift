@@ -11,4 +11,8 @@ struct TerminalTextTests {
     let text = #"Zażółć 👩🏽‍💻 日本語 \x1B "quoted""#
     #expect(TerminalText.escapeControls(text) == text)
   }
+
+  @Test func interactiveOutputPreservesLinesAndTabs() {
+    #expect(TerminalText.escapeControls("A\tB\nC\rD", preservingLayout: true) == "A\tB\nC\\rD")
+  }
 }

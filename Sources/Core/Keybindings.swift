@@ -148,21 +148,12 @@ public class Keybindings {
       | CGEventFlags.maskAlphaShift.rawValue
   }()
 
-  private let configDirectory: URL
-  private let keysFileURL: URL
+  private let storage: KeybindingsFileStorage
 
   init(
     configDirectory: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/kbdcmd")
   ) {
-    self.configDirectory = configDirectory
-    keysFileURL = configDirectory.appendingPathComponent("keys.json")
-
-    // Create config directory if it doesn't exist
-    try? FileManager.default.createDirectory(
-      at: configDirectory,
-      withIntermediateDirectories: true,
-      attributes: nil
-    )
+    storage = KeybindingsFileStorage(directory: configDirectory)
 
     // Load saved keybindings
     loadKeybindings()
@@ -356,9 +347,7 @@ public class Keybindings {
 
     // Register the keybinding with right command
     register([KeyPress(key: .character(upperLetter), flags: .maskCmdRight)], feature: .appSwitching) { _ in
-      print("Keybinding triggered for app: \(appPath)")
-      let ignoreMinimized = !UserDefaults.standard.bool(forKey: "includeMinimizedWindows")
-      _ = try? ApplicationManager.openOrFocus(appPath, ignoreMinimized: ignoreMinimized)
+      Self.openBoundApp(appPath)
     }
 
     // Save to disk
@@ -591,12 +580,8 @@ public class Keybindings {
   // MARK: - Persistence
 
   private func loadKeybindings() {
-    guard FileManager.default.fileExists(atPath: keysFileURL.path) else {
-      return
-    }
-
     do {
-      let data = try Data(contentsOf: keysFileURL)
+      guard let data = try storage.read() else { return }
       let file = try JSONDecoder().decode(KeybindingsFile.self, from: data)
 
       // Check version compatibility (currently only version 1 exists)
@@ -607,8 +592,10 @@ public class Keybindings {
 
       // Restore keybindings
       for item in file.items {
-        guard let letter = item.letter.first else { continue }
-        let upperLetter = Character(String(letter).uppercased())
+        let uppercase = item.letter.uppercased()
+        guard Self.isAbsoluteAppPath(item.appPath),
+          item.letter.count == 1, uppercase.count == 1, let upperLetter = uppercase.first
+        else { continue }
         
         if let windowId = item.windowId {
           // This is a window keybinding
@@ -637,8 +624,7 @@ public class Keybindings {
 
           // Register the keybinding
           register([KeyPress(key: .character(upperLetter), flags: .maskCmdRight)], feature: .appSwitching) { _ in
-            let ignoreMinimized = !UserDefaults.standard.bool(forKey: "includeMinimizedWindows")
-            _ = try? ApplicationManager.openOrFocus(item.appPath, ignoreMinimized: ignoreMinimized)
+            Self.openBoundApp(item.appPath)
           }
         }
       }
@@ -666,13 +652,34 @@ public class Keybindings {
       let encoder = JSONEncoder()
       encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
       let data = try encoder.encode(file)
-      try data.write(to: keysFileURL, options: .atomic)
+      try storage.write(data)
     } catch {
       print("Failed to save keybindings: \(error)")
     }
   }
 
   // MARK: - Helpers
+
+  private static func isAbsoluteAppPath(_ path: String) -> Bool {
+    path.hasPrefix("/") && path.hasSuffix(".app") && !path.utf8.contains(0)
+  }
+
+  static func boundAppURL(_ path: String) -> URL? {
+    guard isAbsoluteAppPath(path) else { return nil }
+    let url = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+    guard url.pathExtension == "app", let bundle = Bundle(url: url),
+      bundle.bundleIdentifier?.isEmpty == false, let executable = bundle.executableURL,
+      (try? executable.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+      FileManager.default.isExecutableFile(atPath: executable.path)
+    else { return nil }
+    return url
+  }
+
+  private static func openBoundApp(_ path: String) {
+    guard let url = boundAppURL(path) else { return }
+    let ignoreMinimized = !UserDefaults.standard.bool(forKey: "includeMinimizedWindows")
+    _ = try? ApplicationManager.openOrFocus(url.path, ignoreMinimized: ignoreMinimized)
+  }
 
   private func expandEitherInSequence(_ sequence: [KeyPress]) -> [[KeyPress]] {
     var hasEither = false

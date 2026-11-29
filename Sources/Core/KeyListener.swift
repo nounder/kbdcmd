@@ -218,13 +218,13 @@ public class KeyListener {
         self.isPhysicalCapsLockPressed = nil
         self.capsLockRemapping = nil
         debugLog(
-          "Keyboard connected (\(device.product)), resetting physical CapsLock state and remapping detection"
+          "Keyboard connected (\(TerminalText.escapeControls(device.product))), resetting physical CapsLock state and remapping detection"
         )
       case .deviceDisconnected(let device):
         self.isPhysicalCapsLockPressed = nil
         self.capsLockRemapping = nil
         debugLog(
-          "Keyboard disconnected (\(device.product)), resetting physical CapsLock state and remapping detection"
+          "Keyboard disconnected (\(TerminalText.escapeControls(device.product))), resetting physical CapsLock state and remapping detection"
         )
       default:
         break

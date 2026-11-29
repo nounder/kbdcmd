@@ -73,7 +73,9 @@ public enum TextInserter {
     items.contains { $0.types.contains(concealedType) || $0.types.contains(transientType) }
   }
 
-  private static func paste(_ text: String, into target: AXUIElement? = nil) -> Bool {
+  static func paste(
+    _ text: String, into target: AXUIElement? = nil, using pasteboard: NSPasteboard = .general
+  ) -> Bool {
     var processID: pid_t?
     if let target {
       guard let role = target.get(Ax.roleAttr),
@@ -85,16 +87,15 @@ public enum TextInserter {
       guard AXUIElementGetPid(target, &pid) == .success, pid > 0 else { return false }
       processID = pid
     }
-    let pasteboard = NSPasteboard.general
     let originalChangeCount = pasteboard.changeCount
     let items = pasteboard.pasteboardItems ?? []
-    if target != nil && hasProtectedClipboardContents(items) { return false }
+    guard !hasProtectedClipboardContents(items) else { return false }
     let saved = snapshot(items)
     if let target {
-      guard isFocused(target), NSWorkspace.shared.frontmostApplication?.processIdentifier == processID,
-        pasteboard.changeCount == originalChangeCount
+      guard isFocused(target), NSWorkspace.shared.frontmostApplication?.processIdentifier == processID
       else { return false }
     }
+    guard pasteboard.changeCount == originalChangeCount else { return false }
 
     let clearedChangeCount = pasteboard.clearContents()
     let item = NSPasteboardItem()

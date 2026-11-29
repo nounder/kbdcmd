@@ -195,7 +195,8 @@ struct PerformCommand: AsyncParsableCommand {
       if availableActions.isEmpty {
         throw ValidationError("No element found at (\(Int(x)),\(Int(y)))")
       } else {
-        throw ValidationError("Action '\(actionName)' not available. Available: \(availableActions.joined(separator: ", "))")
+        let actions = availableActions.map { TerminalText.escapeControls($0) }.joined(separator: ", ")
+        throw ValidationError("Action '\(actionName)' not available. Available: \(actions)")
       }
     }
 
@@ -561,11 +562,10 @@ struct PerformCommand: AsyncParsableCommand {
           shouldCheck = bounds.contains(point)
         }
 
-        if debug {
-          let role = getRole(element) ?? "unknown"
-          if shouldCheck {
-            print("  [\(role)] bounds=\(Int(bounds.origin.x)),\(Int(bounds.origin.y)),\(Int(bounds.width)),\(Int(bounds.height)) actions=\(actions) MATCH")
-          }
+        if debug && shouldCheck {
+          let role = TerminalText.escapeControls(getRole(element) ?? "unknown")
+          let displayActions = actions.map { TerminalText.escapeControls($0) }
+          print("  [\(role)] bounds=\(Int(bounds.origin.x)),\(Int(bounds.origin.y)),\(Int(bounds.width)),\(Int(bounds.height)) actions=\(displayActions) MATCH")
         }
 
         if shouldCheck {

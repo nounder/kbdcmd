@@ -387,11 +387,11 @@ struct KeyboardCommand: ParsableCommand {
 
   private func formatDeviceInfo(_ info: DeviceInfo) -> String {
     return """
-      [Keyboard] \(info.product)
-        - Vendor: \(info.vendor) (ID: \(info.vendorID))
+      [Keyboard] \(TerminalText.escapeControls(info.product))
+        - Vendor: \(TerminalText.escapeControls(info.vendor)) (ID: \(info.vendorID))
         - Product ID: \(info.productID)
-        - Location: \(info.locationID)
-        - Transport: \(info.transport)
+        - Location: \(TerminalText.escapeControls(info.locationID))
+        - Transport: \(TerminalText.escapeControls(info.transport))
       """
   }
 
@@ -432,11 +432,11 @@ struct KeyboardCommand: ParsableCommand {
 
     return """
       [\(timestamp)] [\(changeTypeStr)]
-        Product: \(event.device.product)
-        Vendor: \(event.device.vendor) (ID: \(event.device.vendorID))
+        Product: \(TerminalText.escapeControls(event.device.product))
+        Vendor: \(TerminalText.escapeControls(event.device.vendor)) (ID: \(event.device.vendorID))
         Product ID: \(event.device.productID)
-        Location: \(event.device.locationID)
-        Transport: \(event.device.transport)
+        Location: \(TerminalText.escapeControls(event.device.locationID))
+        Transport: \(TerminalText.escapeControls(event.device.transport))
       """
   }
 
@@ -500,8 +500,8 @@ struct KeyboardCommand: ParsableCommand {
         Element Type: \(elementTypeName)
         Element Cookie: \(event.elementCookie)
         Timestamp: \(event.hidTimestamp)
-        Source: \(event.source.product) [\(event.source.vendor)]
-        Location: \(event.source.locationID)
+        Source: \(TerminalText.escapeControls(event.source.product)) [\(TerminalText.escapeControls(event.source.vendor))]
+        Location: \(TerminalText.escapeControls(event.source.locationID))
       """
 
     // Add range information if available
@@ -590,7 +590,7 @@ struct KeyboardCommand: ParsableCommand {
         Flags: 0x\(String(event.flags.rawValue, radix: 16))
         Modifiers: \(modifiersStr)
         Timestamp: \(event.cgTimestamp)
-        Source PID: \(event.sourcePID) [\(event.processName)]
+        Source PID: \(event.sourcePID) [\(TerminalText.escapeControls(event.processName))]
         State ID: \(event.eventSourceStateID)
       """
   }
@@ -642,9 +642,9 @@ struct KeyboardCommand: ParsableCommand {
     let timeString = ISO8601DateFormatter().string(from: event.timestamp)
     return """
       [\(timeString)] [INPUT_SOURCE_CHANGED]
-        Source ID: \(event.sourceID)
-        Name: \(event.localizedName)
-        Languages: \(event.languages)
+        Source ID: \(TerminalText.escapeControls(event.sourceID))
+        Name: \(TerminalText.escapeControls(event.localizedName))
+        Languages: \(TerminalText.escapeControls(event.languages))
       """
   }
 

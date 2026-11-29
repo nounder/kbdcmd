@@ -29,6 +29,20 @@ struct TextInserterTests {
     }
   }
 
+  @MainActor @Test func explicitPastePreservesProtectedClipboard() throws {
+    let pasteboard = NSPasteboard.withUniqueName()
+    defer { pasteboard.releaseGlobally() }
+    let item = NSPasteboardItem()
+    item.setString("dummy password", forType: .string)
+    item.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+    try #require(pasteboard.writeObjects([item]))
+    let changeCount = pasteboard.changeCount
+
+    #expect(!TextInserter.paste("sample transcript", using: pasteboard))
+    #expect(pasteboard.changeCount == changeCount)
+    #expect(pasteboard.string(forType: .string) == "dummy password")
+  }
+
   @Test func automaticIsDefaultAndExplicitPreferencesArePreserved() {
     let defaults = UserDefaults.standard
     let key = "dictation.insertMode"
