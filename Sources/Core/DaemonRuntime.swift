@@ -8,7 +8,7 @@ public enum DaemonRuntime {
     if running { return true }
     guard KeyListener.shared.startListening() else { return false }
     running = true
-    registerDefaultKeybindings()
+    registerDefaultKeybindings(in: .shared)
     if DictationSettings.enabled {
       DictationController.shared.activate()
     }
@@ -23,17 +23,16 @@ public enum DaemonRuntime {
     OverlayManager.shared.hideActive()
   }
 
-  private static func registerDefaultKeybindings() {
-    let kb = Keybindings.shared
-
-    kb.register([KeyPress(key: .character("`"), flags: .maskCmdRight)]) { _ in
+  static func registerDefaultKeybindings(in kb: Keybindings) {
+    kb.register([KeyPress(key: .character("`"), flags: .maskCmdRight)], feature: .appSwitching) { _ in
       if let appPath = WindowManager.main.getFrontmostAppPath() {
         KeybindingAssignmentOverlay.shared.show(for: appPath)
       }
     }
 
     kb.register(
-      [KeyPress(key: .character("`"), flags: [.maskCmdRight, .maskShiftLeft, .maskShiftRight])]
+      [KeyPress(key: .character("`"), flags: [.maskCmdRight, .maskShiftLeft, .maskShiftRight])],
+      feature: .appSwitching
     ) { _ in
       if let windowId = WindowManager.main.getFrontmostWindow() {
         let windowTitle = WindowManager.main.getWindowTitle(windowId: windowId) ?? "Window"
@@ -41,7 +40,7 @@ public enum DaemonRuntime {
       }
     }
 
-    kb.register([KeyPress(key: .character("/"), flags: .maskCmdRight)]) { _ in
+    kb.register([KeyPress(key: .character("/"), flags: .maskCmdRight)], feature: .clickHints) { _ in
       OverlayManager.shared.showHintOverlay()
     }
 
@@ -58,7 +57,7 @@ public enum DaemonRuntime {
       KeyPress(key: .character("d")),
       KeyPress(key: .character("f")),
     ]
-    kb.register(seqTdf) { seq in
+    kb.register(seqTdf, feature: .dateSnippets) { seq in
       let df = DateFormatter()
       df.dateFormat = "yyyy-MM-dd"
       Snippets.expandSnippet(for: seq, insert: df.string(from: Date()))
@@ -69,7 +68,7 @@ public enum DaemonRuntime {
       KeyPress(key: .character("d")),
       KeyPress(key: .character("s")),
     ]
-    kb.register(seqTds) { seq in
+    kb.register(seqTds, feature: .dateSnippets) { seq in
       let df = DateFormatter()
       df.dateFormat = "yyMMdd"
       Snippets.expandSnippet(for: seq, insert: df.string(from: Date()))

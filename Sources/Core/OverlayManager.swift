@@ -33,22 +33,18 @@ public class OverlayManager {
 
     /// Shows the hint overlay for accessibility elements
     public func showHintOverlay() {
-        // Hide any existing overlay first
+        guard ShortcutFeature.clickHints.isEnabled else { return }
         hideActive()
+        showHintLoading()
+        guard case .hint(let loadingWindow) = activeOverlay else { return }
 
-        // Show loading indicator immediately
-        DispatchQueue.main.async { [weak self] in
-            guard let self = self else { return }
-            self.showHintLoading()
-        }
-
-        // Collect elements in background
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            guard let self = self else { return }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self, weak loadingWindow] in
             let elements = AXInterface.collectClickableElements()
 
             DispatchQueue.main.async {
-                guard self.activeOverlay != nil else { return }
+                guard let self, let loadingWindow,
+                    case .hint(let window) = self.activeOverlay, window === loadingWindow
+                else { return }
                 self.updateHintOverlayWithElements(elements)
             }
         }
@@ -56,6 +52,7 @@ public class OverlayManager {
 
     /// Shows the keybinding assignment overlay for an app
     public func showKeybindingAssignmentOverlay(for appPath: String) {
+        guard ShortcutFeature.appSwitching.isEnabled else { return }
         hideActive()
 
         // Cancel any pending window switcher overlay timer
@@ -81,6 +78,7 @@ public class OverlayManager {
     /// Shows the keybinding assignment overlay for a window
     public func showKeybindingAssignmentOverlay(forWindow windowId: CGWindowID, windowTitle: String)
     {
+        guard ShortcutFeature.appSwitching.isEnabled else { return }
         hideActive()
 
         // Cancel any pending window switcher overlay timer
@@ -104,6 +102,7 @@ public class OverlayManager {
 
     /// Shows the window switcher overlay
     public func showWindowSwitcherOverlay() {
+        guard ShortcutFeature.appSwitching.isEnabled else { return }
         guard activeOverlay == nil else {
             // Already showing, bring to front
             if case .windowSwitcher(let window) = activeOverlay {
@@ -156,6 +155,15 @@ public class OverlayManager {
     }
 
     // MARK: - Hide Methods
+
+    func hideOverlay(for feature: ShortcutFeature) {
+        switch (feature, activeOverlay) {
+        case (.appSwitching, .windowSwitcher), (.appSwitching, .keybindingAssignment), (.clickHints, .hint):
+            hideActive()
+        default:
+            break
+        }
+    }
 
     /// Hides the currently active overlay
     public func hideActive() {

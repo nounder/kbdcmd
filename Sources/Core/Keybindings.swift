@@ -90,7 +90,17 @@ private class SequenceNode {
   var action: (([KeyPress]) -> Void)?
   var sequence: [KeyPress]?
   var consume: Bool = false  // By default, don't consume the event (let it pass through)
+  var feature: ShortcutFeature?
   var children: [KeyInSequence: SequenceNode] = [:]
+
+  func canRun(allowDateSnippets: Bool) -> Bool {
+    action != nil && feature?.isEnabled != false && (feature != .dateSnippets || allowDateSnippets)
+  }
+
+  func hasEnabledAction(allowDateSnippets: Bool) -> Bool {
+    canRun(allowDateSnippets: allowDateSnippets)
+      || children.values.contains { $0.hasEnabledAction(allowDateSnippets: allowDateSnippets) }
+  }
 }
 
 // MARK: - Action Types
@@ -141,10 +151,10 @@ public class Keybindings {
   private let configDirectory: URL
   private let keysFileURL: URL
 
-  init() {
-    // Setup config directory: $HOME/.config/kbdcmd
-    let homeDirectory = FileManager.default.homeDirectoryForCurrentUser
-    configDirectory = homeDirectory.appendingPathComponent(".config/kbdcmd")
+  init(
+    configDirectory: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/kbdcmd")
+  ) {
+    self.configDirectory = configDirectory
     keysFileURL = configDirectory.appendingPathComponent("keys.json")
 
     // Create config directory if it doesn't exist
@@ -180,7 +190,8 @@ public class Keybindings {
   // MARK: - Registration
 
   public func register<S: Sequence>(
-    _ sequence: S, consume: Bool = true, action: @escaping ([KeyPress]) -> Void
+    _ sequence: S, consume: Bool = true, feature: ShortcutFeature? = nil,
+    action: @escaping ([KeyPress]) -> Void
   )
   where S.Element == KeyPress {
 
@@ -212,8 +223,12 @@ public class Keybindings {
         node = node.children[element]!
       }
       node.sequence = expanded
-      node.action = action
+      node.action = { keys in
+        guard feature?.isEnabled != false else { return }
+        action(keys)
+      }
       node.consume = consume
+      node.feature = feature
     }
   }
 
@@ -230,6 +245,9 @@ public class Keybindings {
 
     let bufferArray = Array(buffer)
     guard !bufferArray.isEmpty else { return .noMatch }
+    let allowDateSnippets = bufferArray.allSatisfy { press in
+      press.flags.isDisjoint(with: [.maskCommand, .maskControl, .maskAlternate, .maskCmdRight])
+    }
 
     // Find all matching paths where registered modifiers are subset of pressed modifiers
     var candidates:
@@ -240,6 +258,7 @@ public class Keybindings {
       at: sequenceRoot,
       buffer: bufferArray,
       index: 0,
+      allowDateSnippets: allowDateSnippets,
       candidates: &candidates,
       hasPartialMatch: &hasPartialMatch
     )
@@ -260,6 +279,7 @@ public class Keybindings {
     at node: SequenceNode,
     buffer: [KeyPress],
     index: Int,
+    allowDateSnippets: Bool,
     candidates: inout [(
       action: ([KeyPress]) -> Void, sequence: [KeyPress], flags: UInt64, consume: Bool
     )],
@@ -267,12 +287,14 @@ public class Keybindings {
   ) {
     // Base case: we've matched all keys in the buffer
     if index >= buffer.count {
-      if let action = node.action, let sequence = node.sequence {
+      if let action = node.action, let sequence = node.sequence,
+        node.canRun(allowDateSnippets: allowDateSnippets)
+      {
         // Extract flags from first key press (only first key can have modifiers)
         let flags = sequence.first?.flags.rawValue ?? 0
         candidates.append((action: action, sequence: sequence, flags: flags, consume: node.consume))
       }
-      if !node.children.isEmpty {
+      if node.children.values.contains(where: { $0.hasEnabledAction(allowDateSnippets: allowDateSnippets) }) {
         hasPartialMatch = true
       }
       return
@@ -293,6 +315,7 @@ public class Keybindings {
           at: childNode,
           buffer: buffer,
           index: index + 1,
+          allowDateSnippets: allowDateSnippets,
           candidates: &candidates,
           hasPartialMatch: &hasPartialMatch
         )
@@ -332,7 +355,7 @@ public class Keybindings {
     keybindings[upperLetter] = .appActivation(appPath: appPath)
 
     // Register the keybinding with right command
-    register([KeyPress(key: .character(upperLetter), flags: .maskCmdRight)]) { _ in
+    register([KeyPress(key: .character(upperLetter), flags: .maskCmdRight)], feature: .appSwitching) { _ in
       print("Keybinding triggered for app: \(appPath)")
       let ignoreMinimized = !UserDefaults.standard.bool(forKey: "includeMinimizedWindows")
       _ = try? ApplicationManager.openOrFocus(appPath, ignoreMinimized: ignoreMinimized)
@@ -388,7 +411,7 @@ public class Keybindings {
     debugLog("Stored keybinding: \(upperLetter) -> window \(windowId) in app \(appPath)")
 
     // Register the keybinding with right command
-    register([KeyPress(key: .character(upperLetter), flags: .maskCmdRight)]) { [weak self] _ in
+    register([KeyPress(key: .character(upperLetter), flags: .maskCmdRight)], feature: .appSwitching) { [weak self] _ in
       guard let self = self else { return }
       debugLog("Keybinding '\(upperLetter)' triggered for window \(windowId)")
       if !WindowManager.main.activateWindow(windowId: windowId, includeMinimized: includeMinimized)
@@ -594,7 +617,7 @@ public class Keybindings {
             keybindings[upperLetter] = .windowActivation(windowId: windowId, appPath: item.appPath, includeMinimized: true)
 
             // Register the keybinding
-            register([KeyPress(key: .character(upperLetter), flags: .maskCmdRight)]) { [weak self] _ in
+            register([KeyPress(key: .character(upperLetter), flags: .maskCmdRight)], feature: .appSwitching) { [weak self] _ in
               guard let self = self else { return }
               if !WindowManager.main.activateWindow(windowId: windowId, includeMinimized: true) {
                 // Window doesn't exist anymore, remove keybinding
@@ -613,7 +636,7 @@ public class Keybindings {
           keybindings[upperLetter] = .appActivation(appPath: item.appPath)
 
           // Register the keybinding
-          register([KeyPress(key: .character(upperLetter), flags: .maskCmdRight)]) { _ in
+          register([KeyPress(key: .character(upperLetter), flags: .maskCmdRight)], feature: .appSwitching) { _ in
             let ignoreMinimized = !UserDefaults.standard.bool(forKey: "includeMinimizedWindows")
             _ = try? ApplicationManager.openOrFocus(item.appPath, ignoreMinimized: ignoreMinimized)
           }

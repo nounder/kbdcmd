@@ -74,8 +74,20 @@ class SettingsStore: ObservableObject {
     }
   }
 
+  @Published var appSwitchingEnabled = ShortcutFeature.appSwitching.isEnabled {
+    didSet { ShortcutFeature.appSwitching.isEnabled = appSwitchingEnabled }
+  }
+
   @Published var capsLockShortcutsEnabled: Bool {
     didSet { KeyListener.shared.capsLockShortcutsEnabled = capsLockShortcutsEnabled }
+  }
+
+  @Published var clickHintsEnabled = ShortcutFeature.clickHints.isEnabled {
+    didSet { ShortcutFeature.clickHints.isEnabled = clickHintsEnabled }
+  }
+
+  @Published var dateSnippetsEnabled = ShortcutFeature.dateSnippets.isEnabled {
+    didSet { ShortcutFeature.dateSnippets.isEnabled = dateSnippetsEnabled }
   }
 
   @Published var dictationEnabled: Bool {
@@ -194,11 +206,31 @@ struct SettingsView: View {
           toggleRow("Include minimized windows", detail: "Show minimized windows when cycling.", isOn: $settings.includeMinimizedWindows)
           rowDivider
           toggleRow("Include windows from other Spaces", detail: "Show windows on other desktops when cycling.", isOn: $settings.includeOtherSpacesWindows)
+        }
+
+        settingsGroup("Features") {
+          toggleRow(
+            "App switching",
+            detail: "Use Right Command and an assigned key to switch apps or cycle their windows.",
+            isOn: $settings.appSwitchingEnabled
+          )
           rowDivider
           toggleRow(
             "Caps Lock shortcuts",
             detail: "Use Caps Lock to move and resize windows or scroll.",
             isOn: $settings.capsLockShortcutsEnabled
+          )
+          rowDivider
+          toggleRow(
+            "Click hints",
+            detail: "Press Right Command + / to show keyboard labels for clickable items.",
+            isOn: $settings.clickHintsEnabled
+          )
+          rowDivider
+          toggleRow(
+            "Date snippets",
+            detail: "Type tdf for YYYY-MM-DD or tds for YYMMDD.",
+            isOn: $settings.dateSnippetsEnabled
           )
         }
 

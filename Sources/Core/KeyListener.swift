@@ -362,7 +362,7 @@ public class KeyListener {
         DictationController.shared.handleOtherModifierChange()
       }
 
-      if keyCode == Key.Named.rightCommand.rawValue {
+      if keyCode == Key.Named.rightCommand.rawValue && ShortcutFeature.appSwitching.isEnabled {
         if event.flags.contains(.maskCmdRight) {
           // Right Command pressed - start timer to show overlay after 400ms
           Self.shared.scheduleOverlayShow()
@@ -415,14 +415,9 @@ public class KeyListener {
         Self.shared.cancelOverlayShow()
       }
 
-      _ = Self.shared.processKeyPress(key, flags: Self.shared.keybindingFlags(for: event.flags))
-
-      // always consume when rcmd is active.
-      // we're keeping this modifier for ourselves :3
-
-      if event.flags.contains(.maskCmdRight) {
-        return true
-      }
+      let consume = Self.shared.processKeyPress(key, flags: Self.shared.keybindingFlags(for: event.flags))
+      // App switching reserves Right Command. Otherwise only consume a bound Right Command shortcut.
+      return event.flags.contains(.maskCmdRight) && (consume || ShortcutFeature.appSwitching.isEnabled)
     }
 
     return false
@@ -451,6 +446,13 @@ public class KeyListener {
   public func cancelOverlayShow() {
     overlayShowTimer?.invalidate()
     overlayShowTimer = nil
+  }
+
+  func shortcutFeatureDidChange(_ feature: ShortcutFeature, isEnabled: Bool) {
+    sequenceBuffer.removeAll()
+    guard !isEnabled else { return }
+    if feature == .appSwitching { cancelOverlayShow() }
+    OverlayManager.shared.hideOverlay(for: feature)
   }
 
   private static func handleCapsLockDetection(currentFlags: UInt64) {
