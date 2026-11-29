@@ -177,7 +177,11 @@ public final class DictationController {
       } else {
         overlay.showErrorAndHide(modelSetupMessage)
       }
+    case .showRecordingTimedOut:
+      overlay.showErrorAndHide("Recording discarded after reaching the time limit.")
     case .discardCapture:
+      previewTask?.cancel()
+      previewTask = nil
       if capture.isRunning {
         capture.stop()
       }
@@ -245,16 +249,22 @@ public final class DictationController {
     return work
   }
 
+  private var canStartCapture: Bool {
+    machine.isEngaged && machine.state != .awaitingModelSetup && !capture.isRunning
+  }
+
   private func startCaptureIfPermitted() {
+    guard canStartCapture else { return }
     switch MicPermission.status {
     case .granted:
       capture.start()
     case .undetermined:
       MicPermission.request { [weak self] granted in
+        guard let self, self.canStartCapture else { return }
         if granted {
-          self?.startCaptureIfPermitted()
+          self.startCaptureIfPermitted()
         } else {
-          self?.fail("Microphone access denied")
+          self.fail("Microphone access denied")
         }
       }
     case .denied:
@@ -265,8 +275,7 @@ public final class DictationController {
 
   private func startCaptureSoon() {
     DispatchQueue.main.async { [weak self] in
-      guard let self, self.machine.isEngaged, !self.capture.isRunning else { return }
-      self.startCaptureIfPermitted()
+      self?.startCaptureIfPermitted()
     }
   }
 

@@ -53,6 +53,8 @@ Click the current key in **Transcribe shortcut** to record a modifier plus a key
 - **Hold**. Hold the shortcut while speaking and release to transcribe. A quick tap does nothing.
 - **Toggle**. Press the shortcut once to start recording and again to stop and transcribe.
 
+Recordings have a five-minute limit. Kbdcmd discards the recording if you reach the limit while holding the shortcut. Hands-free recordings transcribe at the limit.
+
 The **Cancel shortcut** discards a recording without inserting text. It defaults to <kbd>esc</kbd> and can also be set to <kbd>F12</kbd> or <kbd>Delete</kbd>. Choose a **Microphone** or leave it on **Default** to follow macOS Sound settings. **Mute system audio** temporarily mutes playback during recording.
 
 **Format numbers, dates, and times** uses English rules, such as turning “ten thirty a m” into “10:30 AM”. Under **Custom vocabulary**, add one hotword per line for names, acronyms, or phrases that dictation often mishears. Increasing **Recognition strength** makes those phrases more likely to appear, including when you say something similar.

@@ -114,6 +114,7 @@ struct FnStateMachineTests {
 
     let timeout = send(.tapTimerFired, at: 1.2)
     #expect(timeout.effects.contains(.discardCapture))
+    #expect(timeout.effects.contains(.cancelMaxSessionTimer))
     #expect(machine.state == .idle)
   }
 
@@ -146,11 +147,43 @@ struct FnStateMachineTests {
 
     let release = send(.fnUp, at: 2.5)
     #expect(release.consumeEvent)
-    #expect(release.effects == [.finishHoldSession])
+    #expect(release.effects == [.cancelMaxSessionTimer, .finishHoldSession])
     #expect(machine.state == .transcribing)
 
     _ = send(.sessionCompleted, at: 3.0)
     #expect(machine.state == .idle)
+  }
+
+  @Test(arguments: DictationSettings.ShortcutBehavior.allCases)
+  mutating func missingShortcutReleaseStopsCaptureAtTheDeadline(
+    _ behavior: DictationSettings.ShortcutBehavior
+  ) {
+    machine.config.shortcutBehavior = behavior
+    let down = send(.fnDown, at: 0)
+    #expect(down.effects.contains(.armMaxSessionTimer(machine.config.maxSessionDuration)))
+    _ = send(.holdTimerFired, at: machine.config.holdIndicatorDelay)
+
+    let timeout = send(.maxSessionTimerFired, at: machine.config.maxSessionDuration)
+    #expect(timeout.effects.contains(.discardCapture))
+    #expect(timeout.effects.contains(.showRecordingTimedOut))
+    #expect(machine.state == .idle)
+
+    let lateRelease = send(.fnUp, at: machine.config.maxSessionDuration + 1)
+    #expect(lateRelease.effects.isEmpty)
+    #expect(machine.state == .idle)
+  }
+
+  @Test mutating func deadlineAlsoStopsCaptureBeforeHoldFeedback() {
+    _ = send(.fnDown, at: 0)
+    #expect(machine.state == .pending(downAt: 0))
+
+    let timeout = send(.maxSessionTimerFired, at: machine.config.maxSessionDuration)
+    #expect(timeout.effects.contains(.discardCapture))
+    #expect(timeout.effects.contains(.cancelHoldTimer))
+    #expect(machine.state == .idle)
+
+    let lateFeedback = send(.holdTimerFired, at: machine.config.maxSessionDuration + 1)
+    #expect(lateFeedback.effects.isEmpty)
   }
 
   @Test mutating func toggleEndsOnFnPressAfterDebounce() {
@@ -286,7 +319,7 @@ struct FnStateMachineTests {
     _ = send(.fnDown, at: 2.0)
     _ = send(.holdTimerFired, at: 2.3)
     let release = send(.fnUp, at: 4.0)
-    #expect(release.effects == [.finishHoldSession])
+    #expect(release.effects == [.cancelMaxSessionTimer, .finishHoldSession])
     #expect(machine.state == .transcribing)
   }
 
@@ -300,7 +333,7 @@ struct FnStateMachineTests {
     let cue = send(.holdTimerFired, at: 1.2)
     #expect(cue.effects.contains(.showHoldOverlay))
     let release = send(.fnUp, at: 2)
-    #expect(release.effects == [.finishHoldSession])
+    #expect(release.effects == [.cancelMaxSessionTimer, .finishHoldSession])
   }
 
   @Test mutating func toggleModeStartsOnFirstReleaseAndStopsOnNextPress() {
@@ -331,6 +364,7 @@ struct FnStateMachineTests {
     let cancel = send(.keyDown(keyCode: 53), at: 1)
     #expect(cancel.consumeEvent)
     #expect(cancel.effects.contains(.discardCapture))
+    #expect(cancel.effects.contains(.cancelMaxSessionTimer))
     #expect(cancel.effects.contains(.hideOverlay))
     #expect(machine.state == .idle)
   }
