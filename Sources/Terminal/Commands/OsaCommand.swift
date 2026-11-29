@@ -10,7 +10,7 @@ struct OsaCommand: ParsableCommand {
     discussion: """
       Executes JXA commands on applications or runs JXA code from stdin.
       Use an installed application name or an explicit path to an .app bundle.
-      Prefix a trusted argument or named value with $ to evaluate it as a JXA expression.
+      Arguments are passed as literal strings, including values that start with $.
 
       Examples:
         kbdcmd osa Spotify                          # List available commands/properties
@@ -197,12 +197,13 @@ struct OsaCommand: ParsableCommand {
     var namedArgs: [String] = []
 
     for param in params {
+      // Keep dollar-prefixed arguments positional even if they contain an equals sign.
       if !param.hasPrefix("$"), let eqIdx = param.firstIndex(of: "="), eqIdx != param.startIndex {
         let key = String(param[..<eqIdx])
         let value = String(param[param.index(after: eqIdx)...])
-        namedArgs.append("[\(try jsonLiteral(key))]: \(try argumentExpression(value))")
+        namedArgs.append("[\(try jsonLiteral(key))]: \(try jsonLiteral(value))")
       } else {
-        positionalArgs.append(try argumentExpression(param))
+        positionalArgs.append(try jsonLiteral(param))
       }
     }
 
@@ -230,14 +231,6 @@ struct OsaCommand: ParsableCommand {
 
     let expression = "(function(){ var app = Application(\(try jsonLiteral(appPath))); return \(call); })()"
     return try wrapWithExtraction(expression, propsToExtract: propsToExtract)
-  }
-
-  private func argumentExpression(_ value: String) throws -> String {
-    // The $ prefix explicitly opts into evaluating JXA supplied by the caller.
-    if value.hasPrefix("$") {
-      return "(\(value.dropFirst()))"
-    }
-    return try jsonLiteral(value)
   }
 
   private func wrapWithExtraction(_ expression: String, propsToExtract: [String]) throws -> String {
