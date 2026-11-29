@@ -4,16 +4,32 @@ import Foundation
 public enum TextInserter {
   private static let transientType = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
 
-  // Must be called on the main thread: key emission resolves layout-dependent
-  // key codes through HIToolbox TSM, which asserts on the main queue.
-  public static func insert(_ text: String, mode: DictationSettings.InsertMode = DictationSettings.insertMode) {
+  // Clipboard paste must run on the main thread for layout-dependent key emission.
+  public static func insert(
+    _ text: String, mode: DictationSettings.InsertMode = DictationSettings.insertMode
+  ) {
     guard !text.isEmpty else { return }
     switch mode {
     case .paste:
       paste(text)
     case .type:
-      try? KeyEmitter.emit([.text(text)], delay: 0)
+      _ = insertDirectly(text, into: focusedElement())
     }
+  }
+
+  static func focusedElement() -> AXUIElement? {
+    AXUIElementCreateSystemWide().get(Ax.focusedUIElementAttr)
+  }
+
+  static func insertDirectly(_ text: String, into target: AXUIElement?) -> Bool {
+    guard let target, target.get(Ax.subroleAttr) != kAXSecureTextFieldSubrole else { return false }
+
+    var settable = DarwinBoolean(false)
+    guard AXUIElementIsAttributeSettable(target, Ax.selectedTextAttr.key as CFString, &settable) == .success,
+      settable.boolValue, let focused = focusedElement(), CFEqual(target, focused)
+    else { return false }
+
+    return target.set(Ax.selectedTextAttr, text)
   }
 
   private static func paste(_ text: String) {

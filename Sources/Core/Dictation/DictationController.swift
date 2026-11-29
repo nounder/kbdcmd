@@ -314,11 +314,12 @@ public final class DictationController {
     previewTask = nil
     invalidateStartCue()
     overlay.setPhase(.transcribing)
+    let insertMode = DictationSettings.insertMode
     capture.stop { [weak self] samples in
-      guard let self else { return }
+      guard let self, case .transcribing = self.machine.state else { return }
       self.systemAudioMuter.restore()
       DictationFeedbackSound.shared.playStop()
-      self.transcribe(samples, toggle: toggle)
+      self.transcribe(samples, toggle: toggle, insertMode: insertMode)
     }
   }
 
@@ -344,7 +345,7 @@ public final class DictationController {
     return systemAudioMuter.mute()
   }
 
-  private func transcribe(_ samples: [Float], toggle: Bool) {
+  private func transcribe(_ samples: [Float], toggle: Bool, insertMode: DictationSettings.InsertMode) {
     guard samples.count >= Self.minSpeechSamples else {
       overlay.hide()
       dispatch(.sessionCompleted)
@@ -353,22 +354,29 @@ public final class DictationController {
     transcribeTask = Task { [weak self] in
       guard let self else { return }
       do {
+        // Remember the target before inference. Accessibility calls run off the event tap.
+        let target = insertMode == .type ? TextInserter.focusedElement() : nil
         try await self.ensureModelsReady()
         let text =
           toggle
           ? try await ParakeetTranscriber.shared.finishPreviewSession(samples: samples)
           : try await ParakeetTranscriber.shared.transcribe(samples)
+        try Task.checkCancellation()
+        let needsCopy = insertMode == .type && !text.isEmpty
+          && !TextInserter.insertDirectly(text, into: target)
         await MainActor.run {
-          if text.isEmpty {
-            self.overlay.hide()
+          guard !Task.isCancelled else { return }
+          if needsCopy {
+            self.overlay.showInsertionFailure(transcript: text)
           } else {
-            TextInserter.insert(text)
+            if insertMode == .paste { TextInserter.insert(text, mode: .paste) }
             self.overlay.hide()
           }
           self.dispatch(.sessionCompleted)
         }
       } catch {
         await MainActor.run {
+          guard !Task.isCancelled else { return }
           self.overlay.showErrorAndHide(self.shortMessage(for: error))
           self.dispatch(.sessionCompleted)
         }

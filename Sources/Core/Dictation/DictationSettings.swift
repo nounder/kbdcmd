@@ -45,9 +45,18 @@ public enum DictationSettings {
     }
   }
 
-  public enum InsertMode: String {
+  public enum InsertMode: String, CaseIterable, Identifiable {
     case paste
     case type
+
+    public var id: String { rawValue }
+
+    public var label: String {
+      switch self {
+      case .paste: return "Clipboard paste"
+      case .type: return "Direct insertion"
+      }
+    }
   }
 
   private static var defaults: UserDefaults { .standard }

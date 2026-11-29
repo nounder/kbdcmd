@@ -106,6 +106,10 @@ class SettingsStore: ObservableObject {
     didSet { DictationSettings.cancelShortcut = cancelShortcut }
   }
 
+  @Published var dictationInsertMode = DictationSettings.insertMode {
+    didSet { DictationSettings.insertMode = dictationInsertMode }
+  }
+
   @Published var microphoneUID: String {
     didSet { DictationSettings.microphoneUID = microphoneUID.isEmpty ? nil : microphoneUID }
   }
@@ -256,6 +260,18 @@ struct SettingsView: View {
             Picker("Cancel shortcut", selection: $settings.cancelShortcut) {
               ForEach(DictationSettings.CancelShortcut.allCases) { shortcut in
                 Text(shortcut.label).tag(shortcut)
+              }
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .frame(width: 150)
+          }
+          .disabled(!settings.dictationEnabled)
+          rowDivider
+          settingRow("Insert text using", detail: insertionModeDescription) {
+            Picker("Insert text using", selection: $settings.dictationInsertMode) {
+              ForEach(DictationSettings.InsertMode.allCases) { mode in
+                Text(mode.label).tag(mode)
               }
             }
             .labelsHidden()
@@ -532,6 +548,13 @@ struct SettingsView: View {
       return "Hold the shortcut while speaking. Release it to transcribe. A quick tap does nothing."
     case .toggle:
       return "Press the shortcut once to start recording and again to stop and transcribe."
+    }
+  }
+
+  private var insertionModeDescription: String {
+    switch settings.dictationInsertMode {
+    case .paste: return "Use the clipboard to paste into the active app."
+    case .type: return "Keep the clipboard untouched. Copy the transcript if the field doesn’t support direct insertion."
     }
   }
 
