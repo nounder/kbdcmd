@@ -395,7 +395,8 @@ struct TreeCommand: AsyncParsableCommand {
     func flushPendingTexts() {
       if !pendingTexts.isEmpty {
         let indent = String(repeating: "  ", count: pendingDepth)
-        print("\(indent)\"\(pendingTexts.joined(separator: " "))\"")
+        let text = TerminalText.escapeControls(pendingTexts.joined(separator: " "))
+        print("\(indent)\"\(text)\"")
         pendingTexts.removeAll()
       }
     }
@@ -494,7 +495,7 @@ struct TreeCommand: AsyncParsableCommand {
         parts.append("@\(Int(b.origin.x)),\(Int(b.origin.y)),\(Int(b.width)),\(Int(b.height))")
       }
 
-      print("\(indent)\(parts.joined(separator: " "))")
+      print("\(indent)\(TerminalText.escapeControls(parts.joined(separator: " ")))")
     }
 
     flushPendingTexts()
@@ -506,7 +507,7 @@ struct TreeCommand: AsyncParsableCommand {
     for node in nodes {
       while let last = openTags.last, last.depth >= node.depth {
         openTags.removeLast()
-        print("\(String(repeating: "  ", count: last.depth))</\(escapeAttribute(last.role))>")
+        print("\(String(repeating: "  ", count: last.depth))</\(last.role)>")
       }
 
       let indent = String(repeating: "  ", count: node.depth)
@@ -514,7 +515,7 @@ struct TreeCommand: AsyncParsableCommand {
       if inlineText && node.rawRole == "AXStaticText" && node.actions.isEmpty {
         let textContent = node.value ?? node.title ?? ""
         if !textContent.isEmpty {
-          print("\(indent)\(escapeAttribute(textContent))")
+          print("\(indent)\(TerminalText.escapeControls(escapeAttribute(textContent)))")
         }
         continue
       }
@@ -557,18 +558,18 @@ struct TreeCommand: AsyncParsableCommand {
         attrs += "action:\(actionName)"
       }
 
-      let role = escapeAttribute(node.role)
-      let attrStr = attrs.isEmpty ? "" : " \(attrs)"
+      let role = TerminalText.escapeControls(escapeAttribute(node.role))
+      let attrStr = attrs.isEmpty ? "" : " \(TerminalText.escapeControls(attrs))"
       if node.hasChildren {
         print("\(indent)<\(role)\(attrStr)>")
-        openTags.append((role: node.role, depth: node.depth))
+        openTags.append((role: role, depth: node.depth))
       } else {
         print("\(indent)<\(role)\(attrStr) />")
       }
     }
 
     while let last = openTags.popLast() {
-      print("\(String(repeating: "  ", count: last.depth))</\(escapeAttribute(last.role))>")
+      print("\(String(repeating: "  ", count: last.depth))</\(last.role)>")
     }
   }
 

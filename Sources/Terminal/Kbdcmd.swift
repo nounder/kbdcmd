@@ -1,6 +1,5 @@
 import ArgumentParser
 import Core
-import Dispatch
 import Foundation
 
 @main
@@ -39,6 +38,10 @@ struct Kbdcmd: AsyncParsableCommand {
         return
       }
 
+      // Keep the main run loop alive so async commands can receive events from
+      // sources such as AXObserver, even if they register them after starting.
+      let runLoop = RunLoop.main
+      runLoop.add(Port(), forMode: .default)
       Task {
         do {
           try await asyncCommand.run()
@@ -47,7 +50,7 @@ struct Kbdcmd: AsyncParsableCommand {
           exit(withError: error)
         }
       }
-      dispatchMain()
+      runLoop.run()
     } catch {
       exit(withError: error)
     }

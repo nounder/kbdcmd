@@ -1,0 +1,14 @@
+import Core
+import Testing
+
+struct TerminalTextTests {
+  @Test func controlCharactersRenderAsVisibleEscapes() {
+    let text = "A\u{0}\tB\r\nC\nD\rE\u{1B}\u{7F}\u{85}\u{9B}\u{9F}"
+    #expect(TerminalText.escapeControls(text) == #"A\x00\tB\r\nC\nD\rE\x1B\x7F\x85\x9B\x9F"#)
+  }
+
+  @Test func printableUnicodeAndBackslashesArePreserved() {
+    let text = #"Zażółć 👩🏽‍💻 日本語 \x1B "quoted""#
+    #expect(TerminalText.escapeControls(text) == text)
+  }
+}

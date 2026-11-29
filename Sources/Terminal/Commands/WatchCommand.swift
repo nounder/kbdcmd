@@ -292,10 +292,11 @@ private final class NotificationWatcher {
     observers.append((pid: pid, observer: observer))
 
     if isLaunch {
+      let displayedName = TerminalText.escapeControls(appName)
       if verbose {
-        output("[\(timestamp())] Launch detected: \(appName) (pid: \(pid)) - \(elementCount) elements")
+        output("[\(timestamp())] Launch detected: \(displayedName) (pid: \(pid)) - \(elementCount) elements")
       } else {
-        output("[\(timestamp())] Launch detected: \(appName)")
+        output("[\(timestamp())] Launch detected: \(displayedName)")
       }
     }
   }
@@ -377,7 +378,7 @@ private final class NotificationWatcher {
         )
         if verbose {
           let appName = NSRunningApplication(processIdentifier: pid)?.localizedName ?? "Unknown"
-          output("[\(timestamp())] New window in \(appName) - registered \(elementCount) elements")
+          output("[\(timestamp())] New window in \(TerminalText.escapeControls(appName)) - registered \(elementCount) elements")
         }
       }
     }
@@ -552,12 +553,10 @@ private struct WatchNotification {
   }
 
   private func escape(_ string: String) -> String {
-    string
+    let quoted = string
       .replacingOccurrences(of: "\\", with: "\\\\")
-      .replacingOccurrences(of: "\r\n", with: "\\r\\n")
-      .replacingOccurrences(of: "\n", with: "\\n")
-      .replacingOccurrences(of: "\r", with: "\\r")
       .replacingOccurrences(of: "\"", with: "\\\"")
+    return TerminalText.escapeControls(quoted)
   }
 
   private func truncate(_ string: String, max: Int) -> String {
