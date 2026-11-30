@@ -82,6 +82,13 @@ This is the only way to refresh the csreq without using command-line tools.
 2. Find the app and click the minus (-) button to remove it
 3. Restart the app (it will prompt for permission again)
 
+### Revoke CLI access
+
+1. Run `./uninstall-service.sh` to stop the CLI daemon and remove its startup registration.
+2. Open **System Settings → Privacy & Security → Accessibility** and turn off or remove the entry for the `kbdcmd` executable at `~/bin/kbdcmd`. Leave **Kbdcmd.app** enabled if you still use the menu bar app. [Apple’s Accessibility permissions guide](https://support.apple.com/guide/mac-help/allow-accessibility-apps-to-access-your-mac-mh43185/mac)
+
+The `make reset-permissions` target resets Accessibility for the menu bar app using its bundle ID, `org.libred.kbdcmd`.
+
 ### For Developers: tccutil
 
 Reset permission for a specific bundle ID (forces fresh prompt on next launch):

@@ -151,8 +151,13 @@ public final class DictationController {
       modelAvailable: !starting || modelIsAvailable
     )
     if machine.state != stateBefore {
+      let eventDescription = if case .keyDown = event {
+        "keyDown"
+      } else {
+        String(describing: event)
+      }
       log.info(
-        "\(String(describing: event), privacy: .public) -> \(String(describing: self.machine.state), privacy: .public), effects: \(String(describing: output.effects), privacy: .public)"
+        "\(eventDescription, privacy: .public) -> \(String(describing: self.machine.state), privacy: .public), effects: \(String(describing: output.effects), privacy: .public)"
       )
     }
     for effect in output.effects {
@@ -177,7 +182,11 @@ public final class DictationController {
       } else {
         overlay.showErrorAndHide(modelSetupMessage)
       }
+    case .showRecordingTimedOut:
+      overlay.showErrorAndHide("Recording discarded after reaching the time limit.")
     case .discardCapture:
+      previewTask?.cancel()
+      previewTask = nil
       if capture.isRunning {
         capture.stop()
       }
@@ -245,16 +254,22 @@ public final class DictationController {
     return work
   }
 
+  private var canStartCapture: Bool {
+    machine.isEngaged && machine.state != .awaitingModelSetup && !capture.isRunning
+  }
+
   private func startCaptureIfPermitted() {
+    guard canStartCapture else { return }
     switch MicPermission.status {
     case .granted:
       capture.start()
     case .undetermined:
       MicPermission.request { [weak self] granted in
+        guard let self, self.canStartCapture else { return }
         if granted {
-          self?.startCaptureIfPermitted()
+          self.startCaptureIfPermitted()
         } else {
-          self?.fail("Microphone access denied")
+          self.fail("Microphone access denied")
         }
       }
     case .denied:
@@ -265,8 +280,7 @@ public final class DictationController {
 
   private func startCaptureSoon() {
     DispatchQueue.main.async { [weak self] in
-      guard let self, self.machine.isEngaged, !self.capture.isRunning else { return }
-      self.startCaptureIfPermitted()
+      self?.startCaptureIfPermitted()
     }
   }
 
@@ -299,12 +313,14 @@ public final class DictationController {
     previewTask?.cancel()
     previewTask = nil
     invalidateStartCue()
+    let insertMode = DictationSettings.insertMode
+    let pasteProcessID = insertMode == .paste ? TextInserter.frontmostProcessID : nil
     overlay.setPhase(.transcribing)
     capture.stop { [weak self] samples in
-      guard let self else { return }
+      guard let self, case .transcribing = self.machine.state else { return }
       self.systemAudioMuter.restore()
       DictationFeedbackSound.shared.playStop()
-      self.transcribe(samples, toggle: toggle)
+      self.transcribe(samples, toggle: toggle, insertMode: insertMode, pasteProcessID: pasteProcessID)
     }
   }
 
@@ -330,7 +346,9 @@ public final class DictationController {
     return systemAudioMuter.mute()
   }
 
-  private func transcribe(_ samples: [Float], toggle: Bool) {
+  private func transcribe(
+    _ samples: [Float], toggle: Bool, insertMode: DictationSettings.InsertMode, pasteProcessID: pid_t?
+  ) {
     guard samples.count >= Self.minSpeechSamples else {
       overlay.hide()
       dispatch(.sessionCompleted)
@@ -339,22 +357,30 @@ public final class DictationController {
     transcribeTask = Task { [weak self] in
       guard let self else { return }
       do {
+        // Remember the target before inference. Accessibility calls run off the event tap.
+        let target = insertMode == .paste ? nil : TextInserter.focusedElement()
+        let pasteTarget = TextInserter.PasteTarget.capture(for: pasteProcessID)
         try await self.ensureModelsReady()
         let text =
           toggle
           ? try await ParakeetTranscriber.shared.finishPreviewSession(samples: samples)
           : try await ParakeetTranscriber.shared.transcribe(samples)
+        try Task.checkCancellation()
+        let directResult = TextInserter.insertDirectly(text, into: target)
         await MainActor.run {
-          if text.isEmpty {
+          guard !Task.isCancelled else { return }
+          if TextInserter.completeInsertion(
+            text, mode: insertMode, directResult: directResult, target: target, pasteTarget: pasteTarget
+          ) {
             self.overlay.hide()
           } else {
-            TextInserter.insert(text)
-            self.overlay.hide()
+            self.overlay.showInsertionFailure(transcript: text)
           }
           self.dispatch(.sessionCompleted)
         }
       } catch {
         await MainActor.run {
+          guard !Task.isCancelled else { return }
           self.overlay.showErrorAndHide(self.shortMessage(for: error))
           self.dispatch(.sessionCompleted)
         }

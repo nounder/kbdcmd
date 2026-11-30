@@ -8,8 +8,15 @@ signing-cert:
 
 build-cli:
 	swift build -c release --product kbdcmd
-	mkdir -p $${HOME}/bin
-	cp .build/release/kbdcmd $${HOME}/bin/kbdcmd
+	mkdir -p "$$HOME/bin"
+	@set -eu; \
+		staged=$$(mktemp "$$HOME/bin/.kbdcmd.XXXXXX"); \
+		trap 'rm -f "$$staged"' EXIT; \
+		install -m 755 .build/release/kbdcmd "$$staged"; \
+		/usr/bin/codesign --force --sign - --identifier org.libred.kbdcmd.cli \
+			--options runtime --timestamp=none --entitlements kbdcmd-cli.entitlements "$$staged"; \
+		/usr/bin/codesign --verify --strict "$$staged"; \
+		mv -f "$$staged" "$$HOME/bin/kbdcmd"
 
 install: build
 	./install.sh

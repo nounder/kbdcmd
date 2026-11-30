@@ -151,7 +151,7 @@ struct SnapshotCommand: ParsableCommand {
         let attributeFilter = parseAttributeFilter()
 
         print("=== Accessibility Tree Snapshot ===")
-        print("Scope: \(scopeDescription)")
+        print("Scope: \(TerminalText.escapeControls(scopeDescription))")
         print("Timestamp: \(formatDate(Date()))")
         print()
 
@@ -177,8 +177,8 @@ struct SnapshotCommand: ParsableCommand {
                 // Print node in real-time for text mode with full details
                 let depth = nodeId.components(separatedBy: "-").count - 1
                 let prefix = String(repeating: "  ", count: depth)
-                let role = extractStringValue(node.attributes["AXRole"]) ?? "Unknown"
-                let title = extractStringValue(node.attributes["AXTitle"])
+                let role = TerminalText.escapeControls(extractStringValue(node.attributes["AXRole"]) ?? "Unknown")
+                let title = extractStringValue(node.attributes["AXTitle"]).map(TerminalText.escapeControls)
 
                 // Print node header
                 print("\(prefix)[\(nodeId)] \(role)", terminator: "")
@@ -206,14 +206,14 @@ struct SnapshotCommand: ParsableCommand {
                     if !filteredAttrs.isEmpty {
                         print("\(prefix)  Attributes:")
                         for (key, value) in filteredAttrs.sorted(by: { $0.key < $1.key }) {
-                            print("\(prefix)    \(key): \(formatValue(value))")
+                            printAttribute(key, value: value, prefix: prefix)
                         }
                     }
                 } else if full {
                     if !node.attributes.isEmpty {
                         print("\(prefix)  Attributes:")
                         for (key, value) in node.attributes.sorted(by: { $0.key < $1.key }) {
-                            print("\(prefix)    \(key): \(formatValue(value))")
+                            printAttribute(key, value: value, prefix: prefix)
                         }
                     }
                 }
@@ -221,13 +221,13 @@ struct SnapshotCommand: ParsableCommand {
                 // Print actions if any
                 if !node.actions.isEmpty {
                     let actionNames = node.actions.map { $0.name }.joined(separator: ", ")
-                    print("\(prefix)  Actions: \(actionNames)")
+                    print("\(prefix)  Actions: \(TerminalText.escapeControls(actionNames))")
                 }
 
                 // Print parameterized attributes if any
                 if parameterized && !node.parameterizedAttributes.isEmpty {
                     let paramNames = node.parameterizedAttributes.joined(separator: ", ")
-                    print("\(prefix)  Parameterized: \(paramNames)")
+                    print("\(prefix)  Parameterized: \(TerminalText.escapeControls(paramNames))")
                 }
 
                 fflush(stdout)
@@ -279,7 +279,7 @@ struct SnapshotCommand: ParsableCommand {
 
     private func printTextOutput(snapshot: AXSnapshot, attributeFilter: Set<String>?) {
         print("=== Accessibility Tree Snapshot ===")
-        print("Application: \(getAppName(snapshot.root))")
+        print("Application: \(TerminalText.escapeControls(getAppName(snapshot.root)))")
         print("Timestamp: \(formatDate(snapshot.metadata.timestamp))")
         print("Node Count: \(snapshot.metadata.nodeCount)")
         print("Duration: \(formatDuration(snapshot.metadata.totalDuration))")
@@ -300,8 +300,8 @@ struct SnapshotCommand: ParsableCommand {
         timingMap: [String: NodeTiming]?
     ) {
         let prefix = String(repeating: "  ", count: indent)
-        let role = extractStringValue(node.attributes["AXRole"]) ?? "Unknown"
-        let title = extractStringValue(node.attributes["AXTitle"])
+        let role = TerminalText.escapeControls(extractStringValue(node.attributes["AXRole"]) ?? "Unknown")
+        let title = extractStringValue(node.attributes["AXTitle"]).map(TerminalText.escapeControls)
 
         // Print node header
         print("\(prefix)[\(node.id)] \(role)", terminator: "")
@@ -338,7 +338,7 @@ struct SnapshotCommand: ParsableCommand {
             if !filteredAttrs.isEmpty {
                 print("\(prefix)  Attributes:")
                 for (key, value) in filteredAttrs.sorted(by: { $0.key < $1.key }) {
-                    print("\(prefix)    \(key): \(formatValue(value))")
+                    printAttribute(key, value: value, prefix: prefix)
                 }
             }
         } else if full {
@@ -346,7 +346,7 @@ struct SnapshotCommand: ParsableCommand {
             if !node.attributes.isEmpty {
                 print("\(prefix)  Attributes:")
                 for (key, value) in node.attributes.sorted(by: { $0.key < $1.key }) {
-                    print("\(prefix)    \(key): \(formatValue(value))")
+                    printAttribute(key, value: value, prefix: prefix)
                 }
             }
         }
@@ -354,13 +354,13 @@ struct SnapshotCommand: ParsableCommand {
         // Print actions if any
         if !node.actions.isEmpty {
             let actionNames = node.actions.map { $0.name }.joined(separator: ", ")
-            print("\(prefix)  Actions: \(actionNames)")
+            print("\(prefix)  Actions: \(TerminalText.escapeControls(actionNames))")
         }
 
         // Print parameterized attributes if any
         if parameterized && !node.parameterizedAttributes.isEmpty {
             let paramNames = node.parameterizedAttributes.joined(separator: ", ")
-            print("\(prefix)  Parameterized: \(paramNames)")
+            print("\(prefix)  Parameterized: \(TerminalText.escapeControls(paramNames))")
         }
 
         // Recursively print children
@@ -739,6 +739,11 @@ struct SnapshotCommand: ParsableCommand {
             return s
         }
         return nil
+    }
+
+    private func printAttribute(_ key: String, value: AXSnapshotValue, prefix: String) {
+        let attribute = TerminalText.escapeControls("\(key): \(formatValue(value))")
+        print("\(prefix)    \(attribute)")
     }
 
     private func formatValue(_ value: AXSnapshotValue) -> String {

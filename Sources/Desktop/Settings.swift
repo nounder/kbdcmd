@@ -74,6 +74,22 @@ class SettingsStore: ObservableObject {
     }
   }
 
+  @Published var appSwitchingEnabled = ShortcutFeature.appSwitching.isEnabled {
+    didSet { ShortcutFeature.appSwitching.isEnabled = appSwitchingEnabled }
+  }
+
+  @Published var capsLockShortcutsEnabled: Bool {
+    didSet { KeyListener.shared.capsLockShortcutsEnabled = capsLockShortcutsEnabled }
+  }
+
+  @Published var clickHintsEnabled = ShortcutFeature.clickHints.isEnabled {
+    didSet { ShortcutFeature.clickHints.isEnabled = clickHintsEnabled }
+  }
+
+  @Published var dateSnippetsEnabled = ShortcutFeature.dateSnippets.isEnabled {
+    didSet { ShortcutFeature.dateSnippets.isEnabled = dateSnippetsEnabled }
+  }
+
   @Published var dictationEnabled: Bool {
     didSet { DictationSettings.enabled = dictationEnabled }
   }
@@ -88,6 +104,10 @@ class SettingsStore: ObservableObject {
 
   @Published var cancelShortcut: DictationSettings.CancelShortcut {
     didSet { DictationSettings.cancelShortcut = cancelShortcut }
+  }
+
+  @Published var dictationInsertMode = DictationSettings.insertMode {
+    didSet { DictationSettings.insertMode = dictationInsertMode }
   }
 
   @Published var microphoneUID: String {
@@ -136,6 +156,7 @@ class SettingsStore: ObservableObject {
   private init() {
     self.includeMinimizedWindows = UserDefaults.standard.bool(forKey: "includeMinimizedWindows")
     self.includeOtherSpacesWindows = UserDefaults.standard.bool(forKey: "includeOtherSpacesWindows")
+    self.capsLockShortcutsEnabled = KeyListener.shared.capsLockShortcutsEnabled
     self.dictationEnabled = DictationSettings.enabled
     self.transcribeShortcut = DictationController.shared.transcribeShortcut
     self.shortcutBehavior = DictationSettings.shortcutBehavior
@@ -185,10 +206,44 @@ struct SettingsView: View {
               .padding(.horizontal, 16)
               .padding(.bottom, 10)
           }
+        }
+
+        settingsGroup("Features") {
+          toggleRow(
+            "Enable Caps Lock shortcuts",
+            detail: "Use Caps Lock to move and resize windows or scroll.",
+            isOn: $settings.capsLockShortcutsEnabled
+          )
+          rowDivider
+          toggleRow(
+            "Enable click hints",
+            detail: "Press Right Command + / to show keyboard labels for clickable items.",
+            isOn: $settings.clickHintsEnabled
+          )
+          rowDivider
+          toggleRow(
+            "Enable date snippets",
+            detail: "Type tdf for YYYY-MM-DD or tds for YYMMDD.",
+            isOn: $settings.dateSnippetsEnabled
+          )
+        }
+
+        settingsGroup("App switching") {
+          toggleRow(
+            "Enable app switching",
+            detail: "Use Right Command and an assigned key to switch apps or cycle their windows.",
+            isOn: $settings.appSwitchingEnabled
+          )
           rowDivider
           toggleRow("Include minimized windows", detail: "Show minimized windows when cycling.", isOn: $settings.includeMinimizedWindows)
+            .disabled(!settings.appSwitchingEnabled)
           rowDivider
-          toggleRow("Include windows from other Spaces", detail: "Show windows on other desktops when cycling.", isOn: $settings.includeOtherSpacesWindows)
+          toggleRow(
+            "Include windows from other Spaces",
+            detail: "Unavailable in this build.",
+            isOn: $settings.includeOtherSpacesWindows
+          )
+          .disabled(true)
         }
 
         settingsGroup("Dictation") {
@@ -213,6 +268,18 @@ struct SettingsView: View {
             Picker("Cancel shortcut", selection: $settings.cancelShortcut) {
               ForEach(DictationSettings.CancelShortcut.allCases) { shortcut in
                 Text(shortcut.label).tag(shortcut)
+              }
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .frame(width: 150)
+          }
+          .disabled(!settings.dictationEnabled)
+          rowDivider
+          settingRow("Insert text using", detail: insertionModeDescription) {
+            Picker("Insert text using", selection: $settings.dictationInsertMode) {
+              ForEach(DictationSettings.InsertMode.allCases) { mode in
+                Text(mode.label).tag(mode)
               }
             }
             .labelsHidden()
@@ -467,7 +534,7 @@ struct SettingsView: View {
   private var canSetModelUnloadDelay: Bool {
     switch modelStatus.state {
     case .notDownloaded, .preparingDownload, .downloading: return false
-    case .notLoaded, .loading, .loaded: return true
+    case .notLoaded, .checkingFiles, .loading, .loaded: return true
     }
   }
 
@@ -492,6 +559,14 @@ struct SettingsView: View {
     }
   }
 
+  private var insertionModeDescription: String {
+    switch settings.dictationInsertMode {
+    case .automatic: return "Try direct insertion first and use the clipboard when the field requires it."
+    case .paste: return "Use the clipboard to paste into the active app."
+    case .type: return "Keep the clipboard untouched. Copy the transcript if the field doesn’t support direct insertion."
+    }
+  }
+
   private var modelUnloadDescription: String {
     switch settings.modelUnloadDelay {
     case .never:
@@ -511,7 +586,7 @@ struct SettingsView: View {
         Button("Delete files…", role: .destructive) {
           showDeleteConfirmation = true
         }
-        .disabled(modelStatus.isInUse || modelStatus.state == .loading)
+        .disabled(modelStatus.isInUse || modelStatus.state.isLoading)
         .help("Remove the downloaded model to free disk space")
       }
     }
@@ -540,8 +615,10 @@ struct SettingsView: View {
         Button("Load") { load() }
           .disabled(!settings.dictationEnabled)
       }
+    case .checkingFiles:
+      modelProgress("Checking model files…")
     case .loading:
-      modelProgress("Loading into memory…")
+      modelProgress("Preparing model…")
     case .loaded:
       HStack(spacing: 6) {
         Circle().fill(.green).frame(width: 8, height: 8)

@@ -49,6 +49,7 @@ public struct FnStateMachine {
   public enum Effect: Equatable {
     case startCapture
     case showModelUnavailable
+    case showRecordingTimedOut
     case discardCapture
     case playStartCue
     case showHoldOverlay
@@ -109,6 +110,14 @@ public struct FnStateMachine {
       ignoreNextFnUp = false
       return .consume()
     }
+    if event == .maxSessionTimerFired {
+      switch state {
+      case .pending, .holdRecording, .awaitingSecondTap:
+        return .passThrough(discardRecording() + [.showRecordingTimedOut])
+      default:
+        break
+      }
+    }
 
     switch state {
     case .idle:
@@ -156,7 +165,10 @@ public struct FnStateMachine {
       return .passThrough()
     }
     state = .pending(downAt: now)
-    return .passThrough([.startCapture, .armHoldTimer(config.holdIndicatorDelay)])
+    return .passThrough([
+      .startCapture, .armHoldTimer(config.holdIndicatorDelay),
+      .armMaxSessionTimer(config.maxSessionDuration),
+    ])
   }
 
   private mutating func handlePending(
@@ -170,11 +182,9 @@ public struct FnStateMachine {
     case .fnUp:
       return registerTap(cuePlayed: false, at: now)
     case .keyDown(let keyCode) where keyCode == config.cancelKeyCode:
-      state = .idle
-      return .consume([.cancelHoldTimer, .discardCapture])
+      return .consume(discardRecording())
     case .keyDown, .otherModifierChanged:
-      state = .idle
-      return .passThrough([.cancelHoldTimer, .discardCapture])
+      return .passThrough(discardRecording())
     default:
       return .passThrough()
     }
@@ -186,8 +196,7 @@ public struct FnStateMachine {
     switch event {
     case .fnDown:
       guard config.doubleTapEnabled else {
-        state = .idle
-        return .passThrough([.cancelTapTimer, .discardCapture])
+        return .passThrough(discardRecording())
       }
       state = .toggleActive(startedAt: now)
       ignoreNextFnUp = true
@@ -201,12 +210,8 @@ public struct FnStateMachine {
         .armMaxSessionTimer(config.maxSessionDuration),
       ])
       return .consume(effects)
-    case .tapTimerFired:
-      state = .idle
-      return .passThrough([.discardCapture])
-    case .keyDown, .otherModifierChanged:
-      state = .idle
-      return .passThrough([.cancelTapTimer, .discardCapture])
+    case .tapTimerFired, .keyDown, .otherModifierChanged:
+      return .passThrough(discardRecording())
     default:
       return .passThrough()
     }
@@ -222,17 +227,14 @@ public struct FnStateMachine {
         return Output(effects: [.hideOverlay] + output.effects, consumeEvent: output.consumeEvent)
       }
       guard config.shortcutBehavior != .toggle && config.holdEnabled else {
-        state = .idle
-        return .passThrough([.discardCapture, .hideOverlay])
+        return .passThrough(discardRecording() + [.hideOverlay])
       }
       state = .transcribing
-      return .consume([.finishHoldSession])
+      return .consume([.cancelMaxSessionTimer, .finishHoldSession])
     case .keyDown(let keyCode) where keyCode == config.cancelKeyCode:
-      state = .idle
-      return .consume([.discardCapture, .hideOverlay])
+      return .consume(discardRecording() + [.hideOverlay])
     case .keyDown, .otherModifierChanged:
-      state = .idle
-      return .passThrough([.discardCapture, .hideOverlay])
+      return .passThrough(discardRecording() + [.hideOverlay])
     default:
       return .passThrough()
     }
@@ -268,6 +270,11 @@ public struct FnStateMachine {
     return .passThrough()
   }
 
+  private mutating func discardRecording() -> [Effect] {
+    state = .idle
+    return [.cancelHoldTimer, .cancelTapTimer, .cancelMaxSessionTimer, .discardCapture]
+  }
+
   // The mic keeps running through awaitingSecondTap so a toggle session
   // reuses it instead of re-activating the microphone; cuePlayed records
   // whether a slow first press already played the start cue.
@@ -278,13 +285,8 @@ public struct FnStateMachine {
       return .consume([.cancelHoldTimer, .playStartCue, .showToggleOverlay,
         .beginToggleSession, .armMaxSessionTimer(config.maxSessionDuration)])
     }
-    if config.shortcutBehavior == .hold {
-      state = .idle
-      return .passThrough([.cancelHoldTimer, .discardCapture])
-    }
-    guard config.doubleTapEnabled else {
-      state = .idle
-      return .passThrough([.cancelHoldTimer, .discardCapture])
+    guard config.shortcutBehavior != .hold, config.doubleTapEnabled else {
+      return .passThrough(discardRecording())
     }
     state = .awaitingSecondTap(cuePlayed: cuePlayed)
     return .passThrough([.cancelHoldTimer, .armTapTimer(config.doubleTapWindow)])

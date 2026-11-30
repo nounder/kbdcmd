@@ -100,7 +100,7 @@ class AXInterface {
         let chromeBounds = CGRect(
           x: position.x, y: position.y, width: size.width, height: size.height)
         chromeAreas.append(chromeBounds)
-        debugLog("Entered chrome element with role: \(role), bounds: \(chromeBounds)")
+        debugLog("Entered chrome element with role: \(TerminalText.escapeControls(role)), bounds: \(chromeBounds)")
       }
       return .chrome
     }
@@ -110,7 +110,7 @@ class AXInterface {
       let scrollViewport = getScrollContainerViewport(element, role, position, size)
     {
       scrollAreas.append(scrollViewport)
-      debugLog("Entered scroll container with role: \(role), viewport: \(scrollViewport)")
+      debugLog("Entered scroll container with role: \(TerminalText.escapeControls(role)), viewport: \(scrollViewport)")
       return .scrollContainer
     }
 
@@ -282,28 +282,28 @@ class AXInterface {
 
     // Debug logging for button detection
     if isButton {
-      debugLog("Found button element with role: \(role ?? "nil")")
+      debugLog("Found button element with role: \(TerminalText.escapeControls(role ?? "nil"))")
     }
     if isTab {
-      debugLog("Found tab button with role: \(role ?? "nil")")
+      debugLog("Found tab button with role: \(TerminalText.escapeControls(role ?? "nil"))")
     }
     if isTextField {
-      debugLog("Found text field element with role: \(role ?? "nil")")
+      debugLog("Found text field element with role: \(TerminalText.escapeControls(role ?? "nil"))")
     }
     if isCheckBox {
-      debugLog("Found checkbox element with role: \(role ?? "nil")")
+      debugLog("Found checkbox element with role: \(TerminalText.escapeControls(role ?? "nil"))")
     }
     if isTextArea {
-      debugLog("Found text area element with role: \(role ?? "nil")")
+      debugLog("Found text area element with role: \(TerminalText.escapeControls(role ?? "nil"))")
     }
     if isPopUpButton {
-      debugLog("Found pop-up button element with role: \(role ?? "nil")")
+      debugLog("Found pop-up button element with role: \(TerminalText.escapeControls(role ?? "nil"))")
     }
     if isMenuItem {
-      debugLog("Found menu item element with role: \(role ?? "nil")")
+      debugLog("Found menu item element with role: \(TerminalText.escapeControls(role ?? "nil"))")
     }
     if isClickableGroup {
-      debugLog("Found clickable group element with role: \(role ?? "nil")")
+      debugLog("Found clickable group element with role: \(TerminalText.escapeControls(role ?? "nil"))")
     }
 
     // Only process clickable elements
@@ -443,7 +443,7 @@ class AXInterface {
         elementType = "button"
       }
       debugLog(
-        "Processing \(elementType) '\(finalTitle)' at frame: \(frame), enabled: \(attributes.enabled ?? true)"
+        "Processing \(elementType) '\(TerminalText.escapeControls(finalTitle))' at frame: \(frame), enabled: \(attributes.enabled ?? true)"
       )
       if let scrollArea = currentScrollArea {
         debugLog("Current scroll area: \(scrollArea)")
@@ -479,7 +479,7 @@ class AXInterface {
         } else {
           elementType = "button"
         }
-        debugLog("Adding \(elementType) '\(finalTitle)' to clickable elements")
+        debugLog("Adding \(elementType) '\(TerminalText.escapeControls(finalTitle))' to clickable elements")
       }
 
       let clickable = ClickableElement(
@@ -512,7 +512,7 @@ class AXInterface {
       } else {
         elementType = "Button"
       }
-      debugLog("\(elementType) '\(finalTitle)' filtered out by visibility check")
+      debugLog("\(elementType) '\(TerminalText.escapeControls(finalTitle))' filtered out by visibility check")
     }
 
     // Recursively process all children
@@ -747,7 +747,7 @@ class AXInterface {
       // Calculate visible percentage
       let elementArea = frame.width * frame.height
       guard elementArea > 0 else {
-        debugLog("Filtering out '\(title)' - zero area element")
+        debugLog("Filtering out '\(TerminalText.escapeControls(title))' - zero area element")
         return false
       }
 
@@ -758,11 +758,11 @@ class AXInterface {
 
       if isVisible {
         debugLog(
-          "Including '\(title)' - element at \(frame) is \(Int(visibilityPercentage * 100))% visible in scroll area \(scrollArea)"
+          "Including '\(TerminalText.escapeControls(title))' - element at \(frame) is \(Int(visibilityPercentage * 100))% visible in scroll area \(scrollArea)"
         )
       } else {
         debugLog(
-          "Filtering out '\(title)' - element at \(frame) is only \(Int(visibilityPercentage * 100))% visible (< 50%) in scroll area \(scrollArea)"
+          "Filtering out '\(TerminalText.escapeControls(title))' - element at \(frame) is only \(Int(visibilityPercentage * 100))% visible (< 50%) in scroll area \(scrollArea)"
         )
       }
 
@@ -771,11 +771,11 @@ class AXInterface {
 
     // No scroll container - use screen bounds check
     if isOnScreen {
-      debugLog("Including '\(title)' - element at \(frame) is on screen")
+      debugLog("Including '\(TerminalText.escapeControls(title))' - element at \(frame) is on screen")
       return true
     }
 
-    debugLog("Filtering out '\(title)' - off screen at \(frame)")
+    debugLog("Filtering out '\(TerminalText.escapeControls(title))' - off screen at \(frame)")
     return false
   }
 
@@ -932,14 +932,13 @@ class AXInterface {
       let result = AXUIElementPerformAction(element.axElement, action as CFString)
       
       if result == .success {
-        print("Successfully clicked: \(element.title) using action: \(action)")
+        debugLog("Click hint succeeded using \(action)")
         return true
-      } else {
-        debugLog("Failed to click element: \(element.title) with action: \(action), error: \(result.rawValue)")
       }
+      debugLog("Click hint failed using \(action), error: \(result.rawValue)")
     }
-    
-    print("Failed to click element: \(element.title) - no supported actions succeeded")
+
+    debugLog("No supported click hint action succeeded")
     return false
   }
 }

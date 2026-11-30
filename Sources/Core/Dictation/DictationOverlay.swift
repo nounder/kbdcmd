@@ -6,6 +6,7 @@ final class DictationOverlayModel: ObservableObject {
     case listening
     case transcribing
     case error(String)
+    case insertionFailed(String)
   }
 
   @Published var phase: Phase = .listening
@@ -34,24 +35,23 @@ final class DictationOverlayController: @unchecked Sendable {
 
   let model = DictationOverlayModel()
   private var panel: NSPanel?
+  private var pendingTranscript: String?
 
   private init() {}
 
   func show() {
+    pendingTranscript = nil
     model.phase = .listening
     model.committedText = ""
     model.volatileText = ""
     model.sessionID &+= 1
     model.resetLevels()
 
-    if panel == nil {
-      panel = makePanel()
-    }
-    reposition()
-    panel?.orderFrontRegardless()
+    present()
   }
 
   func hide() {
+    pendingTranscript = nil
     panel?.orderOut(nil)
   }
 
@@ -60,17 +60,42 @@ final class DictationOverlayController: @unchecked Sendable {
   }
 
   func showErrorAndHide(_ message: String) {
-    if panel == nil {
-      panel = makePanel()
-    }
-    reposition()
-    panel?.orderFrontRegardless()
+    pendingTranscript = nil
     model.phase = .error(message)
+    present()
     DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
       if case .error = self?.model.phase {
         self?.hide()
       }
     }
+  }
+
+  func showInsertionFailure(transcript: String) {
+    pendingTranscript = transcript
+    model.committedText = ""
+    model.volatileText = ""
+    model.phase = .insertionFailed("Couldn’t confirm insertion. Check the field or copy the transcript.")
+    present(interactive: true)
+  }
+
+  private func copyPendingTranscript() {
+    guard let pendingTranscript else { return }
+    let pasteboard = NSPasteboard.general
+    pasteboard.clearContents()
+    guard pasteboard.setString(pendingTranscript, forType: .string) else {
+      model.phase = .insertionFailed("Couldn’t copy the transcript. Try again.")
+      return
+    }
+    hide()
+  }
+
+  private func present(interactive: Bool = false) {
+    if panel == nil {
+      panel = makePanel()
+    }
+    panel?.ignoresMouseEvents = !interactive
+    reposition()
+    panel?.orderFrontRegardless()
   }
 
   private func makePanel() -> NSPanel {
@@ -80,7 +105,11 @@ final class DictationOverlayController: @unchecked Sendable {
       backing: .buffered,
       defer: false
     )
-    panel.contentView = NSHostingView(rootView: DictationOverlayView(model: model))
+    panel.contentView = DictationOverlayHostingView(rootView: DictationOverlayView(
+      model: model,
+      onCopy: { [weak self] in self?.copyPendingTranscript() },
+      onDismiss: { [weak self] in self?.hide() }
+    ))
     panel.backgroundColor = .clear
     panel.isOpaque = false
     panel.hasShadow = false
@@ -109,15 +138,21 @@ final class DictationOverlayController: @unchecked Sendable {
   }
 }
 
+private final class DictationOverlayHostingView: NSHostingView<DictationOverlayView> {
+  override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
 struct DictationOverlayView: View {
   @ObservedObject var model: DictationOverlayModel
+  let onCopy: () -> Void
+  let onDismiss: () -> Void
   @ViewState private var textHeight: CGFloat = 0
 
   var body: some View {
     VStack {
       Spacer()
       content
-        .frame(width: Self.capsuleWidth, height: capsuleHeight)
+        .frame(width: capsuleWidth, height: capsuleHeight)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20))
         .overlay(
           RoundedRectangle(cornerRadius: 20)
@@ -137,8 +172,14 @@ struct DictationOverlayView: View {
   private static let verticalPadding: CGFloat = 9
   private static let waveformHeight: CGFloat = 22
 
+  private var capsuleWidth: CGFloat {
+    if case .insertionFailed = model.phase { return 330 }
+    return Self.capsuleWidth
+  }
+
   private var capsuleHeight: CGFloat {
-    transcriptHeight + Self.rowSpacing + Self.waveformHeight + Self.verticalPadding
+    if case .insertionFailed = model.phase { return 106 }
+    return transcriptHeight + Self.rowSpacing + Self.waveformHeight + Self.verticalPadding
   }
 
   @ViewBuilder
@@ -163,6 +204,22 @@ struct DictationOverlayView: View {
           .foregroundStyle(.primary)
           .lineLimit(2)
       }
+    case .insertionFailed(let message):
+      VStack(alignment: .leading, spacing: 8) {
+        Text("Transcript ready")
+          .font(.headline)
+        Text(message)
+          .font(.subheadline)
+          .foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+        HStack {
+          Spacer()
+          Button("Dismiss", action: onDismiss)
+          Button("Copy transcript", action: onCopy)
+            .buttonStyle(.borderedProminent)
+        }
+      }
+      .padding(.horizontal, 16)
     }
   }
 

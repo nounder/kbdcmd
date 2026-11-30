@@ -257,6 +257,10 @@ public enum Ax {
     key: kAXFocusedWindowAttribute,
     getter: tryGetWindow
   )
+  static let focusedUIElementAttr = ReadableAttrImpl<AXUIElement>(
+    key: kAXFocusedUIElementAttribute,
+    getter: castToAXUIElement
+  )
   //static let mainWindowAttr = ReadableAttrImpl<AXUIElement>(
   //    key: kAXMainWindowAttribute,
   //    getter: tryGetWindow

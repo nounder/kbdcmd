@@ -15,9 +15,15 @@ make setup
 
 `make setup` builds, installs, and opens `/Applications/Kbdcmd.app`. Grant Accessibility access when prompted so Kbdcmd can listen for shortcuts and control windows. To update a local build, run `make setup` again. The installer quits the running copy before replacing it and opens the new copy.
 
-For repeated local builds, run `make signing-cert` once before `make setup` to give Kbdcmd a stable signing identity. With ad hoc signing, macOS may ask you to grant Accessibility and Microphone access again after an update. See [macOS permissions troubleshooting](doc/TCC.md) if access appears enabled but Kbdcmd still asks for it.
+For repeated local builds, optionally run `make signing-cert` once before `make setup` to give Kbdcmd a stable signing identity. The script creates a local certificate trusted for code signing by your macOS user account. Approve the trust prompt when setting it up. If Keychain prompts when signing a build, choose **Allow** for that build. Avoid **Always Allow** so Keychain continues to ask before the signing key is used on future builds.
 
-For a CLI-only setup, run `make build-cli` and then `./install-service.sh` to start the daemon at login. Run `./uninstall-service.sh` to stop it and remove its startup registration. You can still run `kbdcmd` commands after uninstalling the service.
+If you created `kbdcmd-dev` with an older version of the script, rerunning it reuses the existing identity. To switch to the new settings, remove that identity from the login keychain and its certificate from the System keychain in Keychain Access, then run `make signing-cert` and `make setup` again. macOS may ask you to grant Accessibility and Microphone access again after changing the signing identity or updating an ad hoc build. See [macOS permissions troubleshooting](doc/TCC.md) if access appears enabled but Kbdcmd still asks for it.
+
+Use the menu bar app for **Launch at login**. For a CLI-only setup, run `make build-cli` and then `./install-service.sh` to start the daemon at login. Grant Accessibility access to `~/bin/kbdcmd` if you need this setup. The same executable also provides commands that can inspect and control other apps.
+
+If the daemon stops because it needs Accessibility access, grant it in System Settings and run `./install-service.sh` again to start it.
+
+Run `./uninstall-service.sh` to stop the daemon and remove its startup registration. You can still run `kbdcmd` commands after uninstalling the service. If you no longer need the executable to have Accessibility access, [revoke the CLI grant in System Settings](doc/TCC.md#revoke-cli-access).
 
 ## Usage
 
@@ -28,6 +34,8 @@ For a CLI-only setup, run `make build-cli` and then `./install-service.sh` to st
 <kbd>right command</kbd> + <kbd>[key]</kbd> to focus or cycle through the apps under a `[key]`.
 
 holding <kbd>right command</kbd> will show all running applications with their key assigned.
+
+If Kbdcmd stops responding, hold <kbd>right command</kbd> and <kbd>/</kbd>, then press and briefly hold <kbd>Q</kbd> to release the keyboard and quit Kbdcmd.
 
 Open **Settings…** from the Kbdcmd menu bar icon. Under **General**, turn on **Launch at login** to start Kbdcmd automatically when you sign in. If macOS asks for approval, go to **System Settings → General → Login Items**. This section also lets you include minimized windows and windows from other Spaces when cycling.
 
@@ -51,9 +59,17 @@ Click the current key in **Transcribe shortcut** to record a modifier plus a key
 - **Hold**. Hold the shortcut while speaking and release to transcribe. A quick tap does nothing.
 - **Toggle**. Press the shortcut once to start recording and again to stop and transcribe.
 
+Recordings have a five-minute limit. Kbdcmd discards the recording if you reach the limit while holding the shortcut. Hands-free recordings transcribe at the limit.
+
 The **Cancel shortcut** discards a recording without inserting text. It defaults to <kbd>esc</kbd> and can also be set to <kbd>F12</kbd> or <kbd>Delete</kbd>. Choose a **Microphone** or leave it on **Default** to follow macOS Sound settings. **Mute system audio** temporarily mutes playback during recording.
 
 **Format numbers, dates, and times** uses English rules, such as turning “ten thirty a m” into “10:30 AM”. Under **Custom vocabulary**, add one hotword per line for names, acronyms, or phrases that dictation often mishears. Increasing **Recognition strength** makes those phrases more likely to appear, including when you say something similar.
+
+### Text insertion
+
+Under **Insert text using**, **Automatic** tries direct insertion first and falls back to clipboard paste in compatible fields when direct insertion is unavailable. Choose **Direct insertion** to keep dictated text off the clipboard during insertion. If the field can't accept the text, the dictation overlay offers **Copy transcript** for manual paste.
+
+When **Automatic** falls back to paste or you use **Clipboard paste**, the transcript briefly goes on the general clipboard, where clipboard managers may keep a copy. Kbdcmd restores the previous contents after about 300 ms if the clipboard has stayed unchanged since it added the transcript. An app that reads the clipboard after the restore may paste the previous contents. If you switch apps during transcription in **Clipboard paste** mode, the overlay offers **Copy transcript**.
 
 ### Model files and memory
 

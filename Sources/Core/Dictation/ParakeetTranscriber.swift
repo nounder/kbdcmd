@@ -22,9 +22,11 @@ public actor ParakeetTranscriber {
       throw DictationError.modelsMissing(
         "run `kbdcmd dictation download` first (expected in \(directory.path))")
     }
-    DictationModelStatus.shared.set(.loading)
+    DictationModelStatus.shared.set(.checkingFiles)
     do {
-      models = try ParakeetModels.load(from: directory, precision: precision)
+      models = try ParakeetModels.load(from: directory, precision: precision) {
+        DictationModelStatus.shared.set(.loading)
+      }
       do {
         try setHotwords(DictationSettings.hotwords, boost: DictationSettings.hotwordBoost)
       } catch {

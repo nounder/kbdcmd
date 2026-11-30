@@ -1,20 +1,22 @@
 import ApplicationServices
 import Cocoa
+import Darwin
 import Foundation
 
-enum PermissionError: Error {
+public enum PermissionError: LocalizedError {
   case accessibilityNotGranted
+
+  public var errorDescription: String? {
+    "Accessibility access is required. Grant access to your terminal or executable in System Settings → Privacy & Security → Accessibility."
+  }
 }
 
 public struct Permissions {
+  public static var isInteractive: Bool { isatty(STDERR_FILENO) == 1 }
+
   public static func checkAccessibility() throws {
-    if !AXIsProcessTrusted() {
-      print("Error: This application doesn't have the required accessibility permissions.")
-      print(
-        "Please grant accessibility permissions to Terminal (or your development environment) in:"
-      )
-      print("System Preferences > Security & Privacy > Privacy > Accessibility")
-      openSystemPreferencesToAccessibility()
+    guard AXIsProcessTrusted() else {
+      if isInteractive { openSystemPreferencesToAccessibility() }
       throw PermissionError.accessibilityNotGranted
     }
     Ax.setGlobalMessagingTimeout(1.0)

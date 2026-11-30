@@ -1,0 +1,75 @@
+import CoreGraphics
+import Foundation
+import Testing
+
+@testable import Core
+
+struct ShortcutFeatureTests {
+  private enum Match {
+    case complete, partial, none
+  }
+
+  @MainActor @Test func togglesApplyToBuiltInShortcutsAndSavedAssignments() throws {
+    let features: [ShortcutFeature] = [.appSwitching, .clickHints, .dateSnippets]
+    let defaults = UserDefaults.standard
+    let savedPreferences = features.map { defaults.object(forKey: $0.rawValue) }
+    defer {
+      for (feature, savedPreference) in zip(features, savedPreferences) {
+        defaults.set(savedPreference, forKey: feature.rawValue)
+      }
+    }
+    for feature in features {
+      defaults.removeObject(forKey: feature.rawValue)
+      #expect(feature.isEnabled)
+    }
+
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let savedBindings = KeybindingsFile(
+      version: 1, items: [KeybindingItem(letter: "A", appPath: "/Applications/Example.app", windowId: nil)]
+    )
+    try JSONEncoder().encode(savedBindings).write(to: directory.appendingPathComponent("keys.json"))
+    let keybindings = Keybindings(configDirectory: directory)
+    DaemonRuntime.registerDefaultKeybindings(in: keybindings)
+
+    func match(_ shortcut: [KeyPress]) -> Match {
+      switch keybindings.matchSequence(shortcut) {
+      case .complete: return .complete
+      case .partial: return .partial
+      case .noMatch: return .none
+      }
+    }
+
+    let appShortcut = [KeyPress(key: .character("a"), flags: .maskCmdRight)]
+    let assignment = [KeyPress(key: .character("`"), flags: .maskCmdRight)]
+    let hints = [KeyPress(key: .character("/"), flags: .maskCmdRight)]
+    let dates = "tdf".map { KeyPress(key: .character($0)) }
+    let capsLock = [KeyPress(key: .named(.rightArrow), flags: .maskAlphaShift)]
+
+    for shortcut in [appShortcut, assignment, hints, dates, capsLock] {
+      #expect(match(shortcut) == .complete)
+    }
+    let datePrefix = Array(dates.prefix(1))
+    #expect(match(datePrefix) == .partial)
+
+    ShortcutFeature.appSwitching.isEnabled = false
+    #expect(defaults.object(forKey: ShortcutFeature.appSwitching.rawValue) as? Bool == false)
+    #expect(match(appShortcut) == .none)
+    #expect(match(assignment) == .none)
+    #expect(match(hints) == .complete)
+    #expect(match([KeyPress(key: .character("t"), flags: .maskCmdRight)]) == .none)
+
+    ShortcutFeature.clickHints.isEnabled = false
+    #expect(match(hints) == .none)
+
+    ShortcutFeature.dateSnippets.isEnabled = false
+    #expect(match(datePrefix) == .none)
+    #expect(match(dates) == .none)
+    #expect(match(capsLock) == .complete)
+
+    ShortcutFeature.appSwitching.isEnabled = true
+    #expect(match(appShortcut) == .complete)
+    #expect(match(hints) == .none)
+  }
+}

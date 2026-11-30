@@ -174,7 +174,9 @@ struct StepRow: View {
 }
 
 private struct MenuBarContent: View {
+  @Environment(\.openSettings) private var openSettings
   @ObservedObject private var modelStatus = DictationModelStatus.shared
+  let settingsWindow: SettingsWindowPresentation
   let onRestart: () -> Void
 
   private var modelDescription: String {
@@ -184,21 +186,20 @@ private struct MenuBarContent: View {
     case .downloading(0): return "Downloading"
     case .downloading(let percent): return "Downloading (\(percent)%)"
     case .notLoaded: return "Unloaded"
-    case .loading: return "Loading"
+    case .checkingFiles: return "Checking files"
+    case .loading: return "Preparing"
     case .loaded: return "Loaded"
     }
   }
 
   var body: some View {
-    Text("Kbdcmd v0.3.0")
-    Divider()
+    Text("Kbdcmd v0.4.0")
     Text("Model: \(modelDescription)")
     Divider()
-    SettingsLink {
-      Text("Settings…")
+    Button("Settings…") {
+      settingsWindow.show(using: openSettings)
     }
     .keyboardShortcut(",")
-    Divider()
     Button("Restart", action: onRestart)
       .keyboardShortcut("r")
     Divider()
@@ -210,14 +211,16 @@ private struct MenuBarContent: View {
 @main
 struct KbdcmdApp: App {
   @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
+  private let settingsWindow = SettingsWindowPresentation()
 
   var body: some Scene {
     MenuBarExtra("Kbdcmd", systemImage: "keyboard") {
-      MenuBarContent(onRestart: restartApplication)
+      MenuBarContent(settingsWindow: settingsWindow, onRestart: restartApplication)
     }
 
     Settings {
       SettingsView()
+        .background(SettingsWindowReader(presentation: settingsWindow))
     }
   }
 
@@ -258,8 +261,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     startDaemon()
   }
 
-  func applicationWillTerminate(_ notification: Notification) {
-    DictationController.shared.deactivate()
+  func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+    DaemonRuntime.stop()
+    return .terminateNow
   }
 
   private func terminatePreviousInstances() {
@@ -376,7 +380,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
   }
 
   private func startDaemon() {
-    DaemonRuntime.start()
+    guard DaemonRuntime.start() else { return }
     print("✓ Kbdcmd daemon started - listening for keyboard shortcuts!")
   }
 

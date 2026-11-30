@@ -1,6 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
+SCRIPT_DIR=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd)
 APP_PATH="/Applications/Kbdcmd.app"
 RUNNING_APP='^/Applications/Kbdcmd\.app/Contents/MacOS/Kbdcmd$'
 
@@ -23,6 +24,6 @@ fi
 # Stage the complete bundle before replacing the installed copy.
 STAGING_DIR=$(mktemp -d /Applications/.kbdcmd-install.XXXXXX)
 trap 'rm -rf "$STAGING_DIR"' EXIT
-ditto .build/Kbdcmd.app "$STAGING_DIR/Kbdcmd.app"
+ditto "$SCRIPT_DIR/.build/Kbdcmd.app" "$STAGING_DIR/Kbdcmd.app"
 rm -rf "$APP_PATH"
 mv "$STAGING_DIR/Kbdcmd.app" "$APP_PATH"

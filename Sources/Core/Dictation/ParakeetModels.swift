@@ -32,8 +32,11 @@ struct ParakeetModels {
   let joint: MLModel
   let tokenizer: ParakeetTokenizer
 
-  static func load(from directory: URL, precision: ParakeetEncoderPrecision) throws -> ParakeetModels {
+  static func load(
+    from directory: URL, precision: ParakeetEncoderPrecision, onVerified: () -> Void
+  ) throws -> ParakeetModels {
     try ParakeetModelCache.verify(at: directory, files: ParakeetModelManifest.files(for: precision))
+    onVerified()
 
     let preprocessorConfig = MLModelConfiguration()
     preprocessorConfig.computeUnits = .cpuOnly

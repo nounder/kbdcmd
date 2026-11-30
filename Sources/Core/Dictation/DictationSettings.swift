@@ -45,9 +45,20 @@ public enum DictationSettings {
     }
   }
 
-  public enum InsertMode: String {
+  public enum InsertMode: String, CaseIterable, Identifiable {
+    case automatic
     case paste
     case type
+
+    public var id: String { rawValue }
+
+    public var label: String {
+      switch self {
+      case .automatic: return "Automatic"
+      case .paste: return "Clipboard paste"
+      case .type: return "Direct insertion"
+      }
+    }
   }
 
   private static var defaults: UserDefaults { .standard }
@@ -105,7 +116,7 @@ public enum DictationSettings {
   }
 
   public static var insertMode: InsertMode {
-    get { InsertMode(rawValue: defaults.string(forKey: "dictation.insertMode") ?? "") ?? .paste }
+    get { InsertMode(rawValue: defaults.string(forKey: "dictation.insertMode") ?? "") ?? .automatic }
     set { defaults.set(newValue.rawValue, forKey: "dictation.insertMode") }
   }
 
