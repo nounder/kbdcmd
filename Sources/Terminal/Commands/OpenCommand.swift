@@ -15,41 +15,21 @@ struct OpenCommand: AsyncParsableCommand {
   func run() async throws {
     try Permissions.checkAccessibility()
 
-    let fileManager = FileManager.default
-
-    let resolvedPath: String
-    if appPath.contains("/") {
-      // Treat as a path - resolve relative paths and check existence
-      let fullPath =
-        appPath.hasPrefix("/")
-        ? appPath
-        : (fileManager.currentDirectoryPath as NSString).appendingPathComponent(appPath)
-
-      if !fileManager.fileExists(atPath: fullPath) {
-        print("No application at \(appPath)")
-        return
+    guard let appURL = ApplicationManager.resolveArgument(appPath) else {
+      let name = TerminalText.quoteField(appPath)
+      if appPath.contains("/") {
+        print("No valid application bundle at \(name)")
+      } else {
+        print("Could not find installed application \(name). For a local bundle, pass an explicit path such as ./MyApp.app.")
       }
-      resolvedPath = fullPath
-    } else if let path = ApplicationManager.resolve(appPath) {
-      resolvedPath = path
-    } else {
-      print("Could not find installed application '\(appPath)'. For a local bundle, pass an explicit path such as ./MyApp.app.")
       return
     }
-
-    // Validate it's an app bundle
-    guard resolvedPath.hasSuffix(".app") else {
-      print("Not an application bundle: \(appPath)")
-      return
-    }
-
-    let appURL = URL(fileURLWithPath: resolvedPath)
 
     // Check if app is already running
     if let bundle = Bundle(url: appURL),
       let bundleId = bundle.bundleIdentifier,
       let runningApp = NSWorkspace.shared.runningApplications.first(where: {
-        $0.bundleIdentifier == bundleId
+        $0.bundleIdentifier == bundleId && $0.bundleURL?.resolvingSymlinksInPath().path == appURL.path
       })
     {
       let axApp = AXUIElementCreateApplication(runningApp.processIdentifier)

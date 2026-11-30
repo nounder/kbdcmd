@@ -21,6 +21,7 @@ struct PerformCommand: AsyncParsableCommand {
         kbdcmd perform AXPress @100,200 --app Spotify     # AXPress in specific app's window
         kbdcmd perform AXShowMenu @100,200                # Show context menu
         kbdcmd perform type "Hello World"                 # Type text at current focus
+        kbdcmd perform type --literal -- "Exact text"    # Type literal text
         kbdcmd perform type "<ctrl-a>" "<ctrl-k>" "hello" # Chords and text with 50ms delay
         kbdcmd perform type "<cmd-c>" "<cmd-v>"           # Copy and paste
         kbdcmd perform key return                         # Press Enter/Return key
@@ -41,7 +42,7 @@ struct PerformCommand: AsyncParsableCommand {
   @Argument(parsing: .remaining, help: "Coordinates, text/chords for type, or key name")
   var operands: [String] = []
 
-  @Option(name: .shortAndLong, help: "Target specific app by name or bundle ID (focuses app first, AX actions only)")
+  @Option(name: .shortAndLong, help: "Focus and target an app by exact name or bundle ID")
   var app: String?
 
   @Option(name: .long, help: "Target specific window by title (AX actions only, auto-detected if omitted)")
@@ -71,46 +72,59 @@ struct PerformCommand: AsyncParsableCommand {
   @Flag(name: .long, help: "Clear input field before typing (select all + delete)")
   var clear: Bool = false
 
+  @Flag(name: .long, help: "Type the operands literally, without interpreting chords or waits")
+  var literal: Bool = false
+
   @Option(name: .long, help: "Perform menu item action by name (e.g., \"New Window\" or \"File > New Window\")")
   var menu: String?
 
   @MainActor
   func run() async throws {
-    try Permissions.checkAccessibility()
-
-    // Handle --menu option (standalone, doesn't require operation)
-    if let menuPath = menu {
-      try performMenuAction(menuPath)
-      return
-    }
-
     // Validate filter exclusivity
     let filterCount = [app != nil, title != nil, pid != nil, cgid != nil].filter { $0 }.count
     if filterCount > 1 {
       throw ValidationError("--app, --title, --pid, and --cgid are mutually exclusive")
     }
 
+    let op = operation.lowercased()
+    if literal && (op != "type" || menu != nil) {
+      throw ValidationError("--literal is available for the type operation.")
+    }
+    if menu != nil || ["type", "key", "click", "move"].contains(op) {
+      guard title == nil, pid == nil, cgid == nil else {
+        throw ValidationError("Use --app to target an application for menu, type, key, click, or move operations.")
+      }
+    }
+
+    try Permissions.checkAccessibility()
+
+    if let menuPath = menu {
+      let target = try await focusRequestedApp()
+      try performMenuAction(menuPath, in: target)
+      return
+    }
+
     guard !operation.isEmpty else {
       throw ValidationError("Operation required (click, move, type, key, or AX action)")
     }
-
-    let op = operation.lowercased()
 
     // Handle type operation
     if op == "type" {
       guard !operands.isEmpty else {
         throw ValidationError("Text argument required for type operation")
       }
+      let items = try KeystrokeParser.parseMultiple(operands, literal: literal)
       if wait > 0 {
         sleepSeconds(wait)
       }
+      let processID = try await focusRequestedApp()?.processIdentifier
       if clear {
-        try KeyEmitter.emit(cmd(.char("a")))
+        try KeyEmitter.emit(cmd(.char("a")), to: processID)
         usleep(20000)
-        try KeyEmitter.emit(Keystroke(.delete))
+        try KeyEmitter.emit(Keystroke(.delete), to: processID)
         usleep(50000)
       }
-      try performTyping(operands, delay: delay)
+      try KeyEmitter.emit(items, delay: delay, to: processID)
       return
     }
 
@@ -119,7 +133,7 @@ struct PerformCommand: AsyncParsableCommand {
       guard let keyName = operands.first else {
         throw ValidationError("Key name required for key operation")
       }
-      try performKeyPress(keyName)
+      try await performKeyPress(keyName)
       return
     }
 
@@ -128,7 +142,7 @@ struct PerformCommand: AsyncParsableCommand {
       guard let coords = operands.first else {
         throw ValidationError("Coordinates required for click operation")
       }
-      try performClick(coords)
+      try await performClick(coords)
       return
     }
 
@@ -137,7 +151,7 @@ struct PerformCommand: AsyncParsableCommand {
       guard let coords = operands.first else {
         throw ValidationError("Coordinates required for move operation")
       }
-      try performMove(coords)
+      try await performMove(coords)
       return
     }
 
@@ -153,11 +167,9 @@ struct PerformCommand: AsyncParsableCommand {
 
     // Get the target window
     let root: AXUIElement
-    if let appFilter = app {
-      // Ensure the app is focused first
-      try ensureAppFrontmost(appFilter)
-      guard let window = findWindowByApp(appFilter) else {
-        throw ValidationError("No window found for app '\(appFilter)'")
+    if let targetApp = try await focusRequestedApp() {
+      guard let window = WindowFinder.findWindowAndApp(pid: targetApp.processIdentifier)?.window else {
+        throw ValidationError("No window found for app \(TerminalText.quoteField(app ?? ""))")
       }
       root = window
     } else if let titleFilter = title {
@@ -190,7 +202,8 @@ struct PerformCommand: AsyncParsableCommand {
     if debug {
       print("Looking for action '\(actionName)' at (\(Int(x)),\(Int(y)))")
     }
-    let (element, availableActions) = findElementAtPoint(root: root, point: point, action: actionName, targetBounds: targetBounds, debug: debug)
+    let (element, availableActions) = try findElementAtPoint(
+      root: root, point: point, action: actionName, targetBounds: targetBounds, debug: debug)
     guard let element = element else {
       if availableActions.isEmpty {
         throw ValidationError("No element found at (\(Int(x)),\(Int(y)))")
@@ -221,30 +234,29 @@ struct PerformCommand: AsyncParsableCommand {
     }
   }
 
-  private func performTyping(_ inputs: [String], delay: Double) throws {
-    let items = try KeystrokeParser.parseMultiple(inputs)
-    try KeyEmitter.emit(items, delay: delay)
-  }
-
-  private func performKeyPress(_ keyName: String) throws {
+  @MainActor
+  private func performKeyPress(_ keyName: String) async throws {
     guard let key = KeystrokeParser.specialKey(named: keyName) else {
       let validKeys = KeystrokeParser.specialKeyNames.joined(separator: ", ")
       throw ValidationError("Unknown key '\(keyName)'. Valid keys: \(validKeys)")
     }
 
-    try KeyEmitter.emit(Keystroke(key))
+    let processID = try await focusRequestedApp()?.processIdentifier
+    try KeyEmitter.emit(Keystroke(key), to: processID)
 
     print("Pressed: \(keyName)")
   }
 
-  private func performClick(_ coords: String) throws {
+  @MainActor
+  private func performClick(_ coords: String) async throws {
     let (point, _) = try parseCoordinates(coords)
     let x = point.x
     let y = point.y
 
     // Ensure target app is frontmost if specified
-    if let appFilter = app {
-      try ensureAppFrontmost(appFilter)
+    let target = try await focusRequestedApp()
+    if let target {
+      try requireTarget(target, at: point)
     } else if let (window, runningApp) = findWindowAtPoint(point) {
       // Raise and activate the window at coordinates
       AXUIElementPerformAction(window, kAXRaiseAction as CFString)
@@ -259,7 +271,7 @@ struct PerformCommand: AsyncParsableCommand {
     // Move mouse to position first (some apps need this)
     if let moveEvent = CGEvent(mouseEventSource: source, mouseType: .mouseMoved,
                                 mouseCursorPosition: point, mouseButton: .left) {
-      moveEvent.post(tap: .cghidEventTap)
+      post(moveEvent, to: target)
       usleep(10000) // 10ms delay
     }
 
@@ -275,29 +287,32 @@ struct PerformCommand: AsyncParsableCommand {
       throw ValidationError("Failed to create mouse up event")
     }
 
-    mouseDown.post(tap: .cghidEventTap)
+    post(mouseDown, to: target)
     usleep(50000) // 50ms delay between down and up
-    mouseUp.post(tap: .cghidEventTap)
+    post(mouseUp, to: target)
 
     if double {
       usleep(50000) // 50ms delay before second click
-      mouseDown.post(tap: .cghidEventTap)
+      if let target { try requireTarget(target, at: point) }
+      post(mouseDown, to: target)
       usleep(50000)
-      mouseUp.post(tap: .cghidEventTap)
+      post(mouseUp, to: target)
       print("Double-clicked at (\(Int(x)),\(Int(y)))")
     } else {
       print("Clicked at (\(Int(x)),\(Int(y)))")
     }
   }
 
-  private func performMove(_ coords: String) throws {
+  @MainActor
+  private func performMove(_ coords: String) async throws {
     let (point, _) = try parseCoordinates(coords)
     let x = point.x
     let y = point.y
 
     // Ensure target app is frontmost if specified
-    if let appFilter = app {
-      try ensureAppFrontmost(appFilter)
+    let target = try await focusRequestedApp()
+    if let target {
+      try requireTarget(target, at: point)
     } else if let (window, runningApp) = findWindowAtPoint(point) {
       // Raise and activate the window at coordinates
       AXUIElementPerformAction(window, kAXRaiseAction as CFString)
@@ -312,33 +327,22 @@ struct PerformCommand: AsyncParsableCommand {
     if let source = CGEventSource(stateID: .hidSystemState),
        let moveEvent = CGEvent(mouseEventSource: source, mouseType: .mouseMoved,
                                 mouseCursorPosition: point, mouseButton: .left) {
-      moveEvent.post(tap: .cghidEventTap)
+      post(moveEvent, to: target)
     }
 
     print("Moved to (\(Int(x)),\(Int(y)))")
   }
 
-  private func performMenuAction(_ menuPath: String) throws {
+  private func performMenuAction(_ menuPath: String, in app: NSRunningApplication?) throws {
     // Parse menu path: "File > New Window" or just "New Window"
     let components = menuPath.split(separator: ">").map { $0.trimmingCharacters(in: .whitespaces) }
+    var budget = AXTree.Budget(limits: .init(
+      maxDepth: 24, maxNodes: 1_024, maxChildren: 256,
+      deadline: ContinuousClock.now.advanced(by: .seconds(2))))
 
     // Get the target app
-    let targetApp: NSRunningApplication
-    if let appFilter = app {
-      try ensureAppFrontmost(appFilter)
-      guard let foundApp = NSWorkspace.shared.runningApplications.first(where: { app in
-        guard let name = app.localizedName, app.activationPolicy == .regular else { return false }
-        return name.localizedCaseInsensitiveContains(appFilter) ||
-               (app.bundleIdentifier?.localizedCaseInsensitiveContains(appFilter) ?? false)
-      }) else {
-        throw ValidationError("No app found matching '\(appFilter)'")
-      }
-      targetApp = foundApp
-    } else {
-      guard let frontmost = NSWorkspace.shared.frontmostApplication else {
-        throw ValidationError("No frontmost application")
-      }
-      targetApp = frontmost
+    guard let targetApp = app ?? NSWorkspace.shared.frontmostApplication else {
+      throw ValidationError("No frontmost application")
     }
 
     let axApp = AXUIElementCreateApplication(targetApp.processIdentifier)
@@ -348,29 +352,30 @@ struct PerformCommand: AsyncParsableCommand {
     guard AXUIElementCopyAttributeValue(axApp, kAXMenuBarAttribute as CFString, &menuBarRef) == .success,
           let menuBar = menuBarRef,
           CFGetTypeID(menuBar) == AXUIElementGetTypeID() else {
-      throw ValidationError("Could not access menu bar for '\(targetApp.localizedName ?? "app")'")
+      throw ValidationError("Could not access menu bar for \(TerminalText.quoteField(targetApp.localizedName ?? "app"))")
     }
 
     let menuBarElement = menuBar as! AXUIElement
 
-    // Get menu bar items (top-level menus like File, Edit, etc.)
-    var menuBarItemsRef: AnyObject?
-    guard AXUIElementCopyAttributeValue(menuBarElement, kAXChildrenAttribute as CFString, &menuBarItemsRef) == .success,
-          let menuBarItems = menuBarItemsRef as? [AXUIElement] else {
-      throw ValidationError("Could not get menu bar items")
+    guard budget.visit(menuBarElement, depth: 0) else {
+      throw ValidationError("Accessibility menu search reached its limit.")
     }
+    let menuBarItems = budget.children(of: menuBarElement, depth: 0)
 
     // Find the menu item
     let menuItem: AXUIElement?
 
     if components.count == 1 {
       // Search all menus for the item
-      menuItem = findMenuItemByName(components[0], in: menuBarItems)
+      menuItem = findMenuItemByName(components[0], in: menuBarItems, budget: &budget)
     } else {
       // Navigate through the menu path
-      menuItem = findMenuItemByPath(components, in: menuBarItems)
+      menuItem = findMenuItemByPath(components[...], in: menuBarItems, depth: 1, budget: &budget)
     }
 
+    guard !budget.isIncomplete else {
+      throw ValidationError("Accessibility menu search reached its limit. Try a more specific menu path.")
+    }
     guard let item = menuItem else {
       throw ValidationError("Menu item '\(menuPath)' not found")
     }
@@ -391,114 +396,57 @@ struct PerformCommand: AsyncParsableCommand {
     print("Performed menu action: \(menuPath)")
   }
 
-  private func findMenuItemByName(_ name: String, in menuBarItems: [AXUIElement]) -> AXUIElement? {
-    // Skip the Apple menu (first item) and search through all menus
+  private func findMenuItemByName(
+    _ name: String, in menuBarItems: [AXUIElement], budget: inout AXTree.Budget
+  ) -> AXUIElement? {
     for menuBarItem in menuBarItems {
-      // Get the menu for this menu bar item
-      var menuRef: AnyObject?
-      guard AXUIElementCopyAttributeValue(menuBarItem, kAXChildrenAttribute as CFString, &menuRef) == .success,
-            let menus = menuRef as? [AXUIElement],
-            let menu = menus.first else {
-        continue
-      }
-
-      // Search this menu's items
-      if let found = searchMenuForItem(name, in: menu) {
+      guard !budget.isIncomplete else { return nil }
+      guard budget.visit(menuBarItem, depth: 1),
+        let menu = budget.children(of: menuBarItem, depth: 1, firstOnly: true).first
+      else { continue }
+      if let found = searchMenuForItem(name, in: menu, depth: 2, budget: &budget) {
         return found
       }
     }
     return nil
   }
 
-  private func searchMenuForItem(_ name: String, in menu: AXUIElement) -> AXUIElement? {
-    var childrenRef: AnyObject?
-    guard AXUIElementCopyAttributeValue(menu, kAXChildrenAttribute as CFString, &childrenRef) == .success,
-          let children = childrenRef as? [AXUIElement] else {
-      return nil
-    }
-
-    for child in children {
-      // Get the title
-      var titleRef: AnyObject?
-      if AXUIElementCopyAttributeValue(child, kAXTitleAttribute as CFString, &titleRef) == .success,
-         let title = titleRef as? String {
-        if title.localizedCaseInsensitiveCompare(name) == .orderedSame {
-          return child
-        }
+  private func searchMenuForItem(
+    _ name: String, in menu: AXUIElement, depth: Int, budget: inout AXTree.Budget
+  ) -> AXUIElement? {
+    guard !budget.isIncomplete, budget.visit(menu, depth: depth) else { return nil }
+    let items = budget.children(of: menu, depth: depth)
+    for item in items {
+      guard !budget.isIncomplete else { return nil }
+      guard budget.visit(item, depth: depth + 1) else { continue }
+      if item.get(Ax.titleAttr)?.localizedCaseInsensitiveCompare(name) == .orderedSame {
+        return item
       }
-
-      // Check for submenu
-      var submenuRef: AnyObject?
-      if AXUIElementCopyAttributeValue(child, kAXChildrenAttribute as CFString, &submenuRef) == .success,
-         let submenus = submenuRef as? [AXUIElement],
-         let submenu = submenus.first {
-        if let found = searchMenuForItem(name, in: submenu) {
-          return found
-        }
+      if let submenu = budget.children(of: item, depth: depth + 1, firstOnly: true).first,
+        let found = searchMenuForItem(name, in: submenu, depth: depth + 2, budget: &budget)
+      {
+        return found
       }
     }
     return nil
   }
 
-  private func findMenuItemByPath(_ components: [String], in menuBarItems: [AXUIElement]) -> AXUIElement? {
-    guard !components.isEmpty else { return nil }
+  private func findMenuItemByPath(
+    _ components: ArraySlice<String>, in items: [AXUIElement], depth: Int, budget: inout AXTree.Budget
+  ) -> AXUIElement? {
+    guard let name = components.first else { return nil }
+    for item in items {
+      guard !budget.isIncomplete else { return nil }
+      guard budget.visit(item, depth: depth),
+        item.get(Ax.titleAttr)?.localizedCaseInsensitiveCompare(name) == .orderedSame
+      else { continue }
+      if components.count == 1 { return item }
 
-    let menuName = components[0]
-
-    // Find the top-level menu
-    for menuBarItem in menuBarItems {
-      var titleRef: AnyObject?
-      if AXUIElementCopyAttributeValue(menuBarItem, kAXTitleAttribute as CFString, &titleRef) == .success,
-         let title = titleRef as? String,
-         title.localizedCaseInsensitiveCompare(menuName) == .orderedSame {
-
-        // Get the menu
-        var menuRef: AnyObject?
-        guard AXUIElementCopyAttributeValue(menuBarItem, kAXChildrenAttribute as CFString, &menuRef) == .success,
-              let menus = menuRef as? [AXUIElement],
-              let menu = menus.first else {
-          return nil
-        }
-
-        if components.count == 1 {
-          return menuBarItem
-        }
-
-        // Navigate the remaining path
-        return navigateMenuPath(Array(components.dropFirst()), in: menu)
-      }
-    }
-    return nil
-  }
-
-  private func navigateMenuPath(_ components: [String], in menu: AXUIElement) -> AXUIElement? {
-    guard !components.isEmpty else { return nil }
-
-    var childrenRef: AnyObject?
-    guard AXUIElementCopyAttributeValue(menu, kAXChildrenAttribute as CFString, &childrenRef) == .success,
-          let children = childrenRef as? [AXUIElement] else {
-      return nil
-    }
-
-    let targetName = components[0]
-
-    for child in children {
-      var titleRef: AnyObject?
-      if AXUIElementCopyAttributeValue(child, kAXTitleAttribute as CFString, &titleRef) == .success,
-         let title = titleRef as? String,
-         title.localizedCaseInsensitiveCompare(targetName) == .orderedSame {
-
-        if components.count == 1 {
-          return child
-        }
-
-        // Navigate into submenu
-        var submenuRef: AnyObject?
-        if AXUIElementCopyAttributeValue(child, kAXChildrenAttribute as CFString, &submenuRef) == .success,
-           let submenus = submenuRef as? [AXUIElement],
-           let submenu = submenus.first {
-          return navigateMenuPath(Array(components.dropFirst()), in: submenu)
-        }
+      if let menu = budget.children(of: item, depth: depth, firstOnly: true).first,
+        budget.visit(menu, depth: depth + 1)
+      {
+        let children = budget.children(of: menu, depth: depth + 1)
+        return findMenuItemByPath(components.dropFirst(), in: children, depth: depth + 2, budget: &budget)
       }
     }
     return nil
@@ -516,7 +464,9 @@ struct PerformCommand: AsyncParsableCommand {
     if parts.count == 2 {
       // Simple x,y format
       guard let x = Double(parts[0].trimmingCharacters(in: .whitespaces)),
-            let y = Double(parts[1].trimmingCharacters(in: .whitespaces)) else {
+            let y = Double(parts[1].trimmingCharacters(in: .whitespaces)),
+            Int(exactly: x.rounded(.towardZero)) != nil,
+            Int(exactly: y.rounded(.towardZero)) != nil else {
         throw ValidationError("Coordinates must be in format: x,y (e.g., 100,200)")
       }
       return (CGPoint(x: x, y: y), nil)
@@ -531,24 +481,31 @@ struct PerformCommand: AsyncParsableCommand {
       let centerX = x + width / 2
       let centerY = y + height / 2
       let targetBounds = CGRect(x: x, y: y, width: width, height: height)
+      guard targetBounds.integerBounds != nil, Int(exactly: centerX.rounded(.towardZero)) != nil,
+        Int(exactly: centerY.rounded(.towardZero)) != nil
+      else { throw ValidationError("Bounds must have finite coordinates and nonnegative dimensions.") }
       return (CGPoint(x: centerX, y: centerY), targetBounds)
     } else {
       throw ValidationError("Coordinates must be x,y or bounds x,y,width,height")
     }
   }
 
-  private func findElementAtPoint(root: AXUIElement, point: CGPoint, action: String, targetBounds: CGRect? = nil, debug: Bool = false) -> (element: AXUIElement?, availableActions: [String]) {
+  private func findElementAtPoint(
+    root: AXUIElement, point: CGPoint, action: String, targetBounds: CGRect? = nil, debug: Bool = false
+  ) throws -> (element: AXUIElement?, availableActions: [String]) {
     var bestMatch: AXUIElement? = nil
     var bestArea: CGFloat = CGFloat.infinity
     var bestMatchActions: [String] = []
 
-    var stack: [AXUIElement] = [root]
+    var budget = AXTree.Budget(limits: .init(
+      maxDepth: 96, maxNodes: 5_000, maxChildren: 1_024,
+      deadline: ContinuousClock.now.advanced(by: .seconds(3))))
+    var stack: [(AXUIElement, Int)] = [(root, 0)]
 
-    while let element = stack.popLast() {
+    while let (element, depth) = stack.popLast(), !budget.isIncomplete {
+      guard budget.visit(element, depth: depth) else { continue }
       // Get bounds first
-      if let bounds = getBounds(element) {
-        let actions = getActions(element)
-
+      if let bounds = getBounds(element), !budget.isIncomplete {
         // When targetBounds is provided, search by bounds matching (for off-screen elements)
         // Otherwise, use point containment
         let shouldCheck: Bool
@@ -562,13 +519,13 @@ struct PerformCommand: AsyncParsableCommand {
           shouldCheck = bounds.contains(point)
         }
 
-        if debug && shouldCheck {
-          let role = TerminalText.escapeControls(getRole(element) ?? "unknown")
-          let displayActions = actions.map { TerminalText.escapeControls($0) }
-          print("  [\(role)] bounds=\(Int(bounds.origin.x)),\(Int(bounds.origin.y)),\(Int(bounds.width)),\(Int(bounds.height)) actions=\(displayActions) MATCH")
-        }
-
         if shouldCheck {
+          let actions = getActions(element)
+          if debug {
+            let role = TerminalText.escapeControls(getRole(element) ?? "unknown")
+            let displayActions = actions.map { TerminalText.escapeControls($0) }
+            print("  [\(role)] bounds=\(Int(bounds.origin.x)),\(Int(bounds.origin.y)),\(Int(bounds.width)),\(Int(bounds.height)) actions=\(displayActions) MATCH")
+          }
           // Prefer smaller elements (more specific)
           let area = bounds.width * bounds.height
           if area < bestArea {
@@ -580,14 +537,16 @@ struct PerformCommand: AsyncParsableCommand {
 
         // When searching by bounds, traverse entire tree; otherwise only traverse if point is contained
         if targetBounds != nil || bounds.contains(point) {
-          let children = getChildren(element)
-          for child in children {
-            stack.append(child)
+          for child in budget.children(of: element, depth: depth) {
+            stack.append((child, depth + 1))
           }
         }
       }
     }
 
+    guard !budget.isIncomplete else {
+      throw ValidationError("Accessibility search reached its limit. Try a point in the target window.")
+    }
     if let match = bestMatch, bestMatchActions.contains(action) {
       return (match, bestMatchActions)
     }
@@ -600,10 +559,6 @@ struct PerformCommand: AsyncParsableCommand {
       return nil
     }
     return value as? String
-  }
-
-  private func findWindowByApp(_ appFilter: String) -> AXUIElement? {
-    return WindowFinder.findWindowAndApp(app: appFilter)?.window
   }
 
   private func findWindowByTitle(_ titleFilter: String) -> AXUIElement? {
@@ -666,14 +621,6 @@ struct PerformCommand: AsyncParsableCommand {
     return nil
   }
 
-  private func getChildren(_ element: AXUIElement) -> [AXUIElement] {
-    var value: AnyObject?
-    guard AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &value) == .success else {
-      return []
-    }
-    return (value as? [AXUIElement]) ?? []
-  }
-
   private func getActions(_ element: AXUIElement) -> [String] {
     var names: CFArray?
     guard AXUIElementCopyActionNames(element, &names) == .success,
@@ -704,28 +651,62 @@ struct PerformCommand: AsyncParsableCommand {
           AXValueGetValue(size as! AXValue, .cgSize, &sz) else {
       return nil
     }
-    return CGRect(origin: point, size: sz)
+    let rect = CGRect(origin: point, size: sz)
+    return rect.integerBounds == nil ? nil : rect
   }
 
-  private func ensureAppFrontmost(_ appName: String) throws {
-    // Check if app is already frontmost
-    if let frontmost = NSWorkspace.shared.frontmostApplication,
-       let frontmostName = frontmost.localizedName,
-       frontmostName.localizedCaseInsensitiveContains(appName) {
-      return
+  @MainActor
+  private func focusRequestedApp() async throws -> NSRunningApplication? {
+    guard let app else { return nil }
+    let workspace = NSWorkspace.shared
+    let target: NSRunningApplication
+    if let running = try WindowFinder.runningApplication(named: app) {
+      target = running
+    } else {
+      let url = ApplicationManager.resolveInstalledBundle(identifier: app)
+        ?? ApplicationManager.resolve(app).map { URL(fileURLWithPath: $0) }
+      guard let url else {
+        throw ValidationError("Could not find application \(TerminalText.quoteField(app)). Use its exact name or bundle ID.")
+      }
+      do {
+        target = try await workspace.openApplication(at: url, configuration: .init())
+      } catch {
+        let message = TerminalText.escapeControls(error.localizedDescription)
+        throw ValidationError("Could not open application \(TerminalText.quoteField(app)): \(message)")
+      }
+      guard target.bundleURL?.resolvingSymlinksInPath().path == url.path else {
+        throw ValidationError("The launched app did not match the resolved bundle for \(TerminalText.quoteField(app)).")
+      }
     }
 
-    // Resolve and focus the app
-    guard let appPath = ApplicationManager.resolve(appName) else {
-      throw ValidationError("Could not find application '\(appName)'")
+    if workspace.frontmostApplication?.processIdentifier != target.processIdentifier {
+      target.activate()
+      let deadline = ContinuousClock.now.advanced(by: .milliseconds(500))
+      while workspace.frontmostApplication?.processIdentifier != target.processIdentifier,
+        ContinuousClock.now < deadline, !target.isTerminated
+      {
+        try await Task.sleep(for: .milliseconds(25))
+      }
     }
-
-    let result = try ApplicationManager.openOrFocus(appPath)
-    if result == .invalidPath {
-      throw ValidationError("Invalid application path for '\(appName)'")
+    guard workspace.frontmostApplication?.processIdentifier == target.processIdentifier else {
+      throw ValidationError("Could not focus application \(TerminalText.quoteField(app))")
     }
+    return target
+  }
 
-    // Wait for activation
-    usleep(100000)
+  private func requireTarget(_ target: NSRunningApplication, at point: CGPoint) throws {
+    guard findWindowAtPoint(point)?.1.processIdentifier == target.processIdentifier,
+      NSWorkspace.shared.frontmostApplication?.processIdentifier == target.processIdentifier
+    else {
+      throw ValidationError("Coordinates are outside the focused application \(TerminalText.quoteField(app ?? ""))")
+    }
+  }
+
+  private func post(_ event: CGEvent, to target: NSRunningApplication?) {
+    if let target {
+      event.postToPid(target.processIdentifier)
+    } else {
+      event.post(tap: .cghidEventTap)
+    }
   }
 }

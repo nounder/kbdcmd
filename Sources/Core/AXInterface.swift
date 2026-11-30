@@ -41,7 +41,9 @@ class AXInterface {
   func collectClickableElements() -> [ClickableElement] {
     var clickableElements: [ClickableElement] = []
     var roleStats: [String: Int] = [:]
-    var elementCount = 0
+    var budget = AXTree.Budget(limits: .init(
+      maxDepth: 49, maxNodes: 2_000, maxChildren: 256,
+      deadline: ContinuousClock.now.advanced(by: .milliseconds(500))))
 
     // Support multiple monitors by checking all screen bounds
     let allScreenBounds = NSScreen.screens.map { $0.frame }
@@ -49,6 +51,7 @@ class AXInterface {
     // Get window frame for visibility checking
     let windowFrame: CGRect?
     if let windowPosition = root.get(Ax.topLeftCornerAttr),
+      budget.hasTimeRemaining,
       let windowSize = root.get(Ax.sizeAttr)
     {
       // Convert window position from top-left origin to bottom-left origin for NSWindow
@@ -67,7 +70,7 @@ class AXInterface {
       allScreenBounds: allScreenBounds,
       windowFrame: windowFrame,
       roleStats: &roleStats,
-      elementCount: &elementCount,
+      budget: &budget,
       clickableElements: &clickableElements,
       depth: 0
     )
@@ -208,17 +211,15 @@ class AXInterface {
     allScreenBounds: [CGRect],
     windowFrame: CGRect?,
     roleStats: inout [String: Int],
-    elementCount: inout Int,
+    budget: inout AXTree.Budget,
     clickableElements: inout [ClickableElement],
     depth: Int
   ) {
-    // Prevent infinite recursion in malformed accessibility trees
-    guard depth < 50 else { return }
-
-    elementCount += 1
+    guard budget.visit(element, depth: depth) else { return }
 
     // OPTIMIZATION: Check role first (cheapest attribute) before fetching others
     let role = element.get(Ax.roleAttr)
+    guard budget.hasTimeRemaining else { return }
 
     // Track role stats
     if let role = role {
@@ -227,6 +228,7 @@ class AXInterface {
 
     // OPTIMIZATION: Batch fetch common attributes for links, buttons, and scroll containers
     let attributes = getBatchAttributes(element: element)
+    guard budget.hasTimeRemaining else { return }
 
     // Enter element context - this updates our state stacks
     let elementType = enterElement(element, role, attributes.position, attributes.size)
@@ -244,7 +246,7 @@ class AXInterface {
         allScreenBounds: allScreenBounds,
         windowFrame: windowFrame,
         roleStats: &roleStats,
-        elementCount: &elementCount,
+        budget: &budget,
         clickableElements: &clickableElements,
         depth: depth
       )
@@ -259,7 +261,7 @@ class AXInterface {
         allScreenBounds: allScreenBounds,
         windowFrame: windowFrame,
         roleStats: &roleStats,
-        elementCount: &elementCount,
+        budget: &budget,
         clickableElements: &clickableElements,
         depth: depth
       )
@@ -318,7 +320,7 @@ class AXInterface {
         allScreenBounds: allScreenBounds,
         windowFrame: windowFrame,
         roleStats: &roleStats,
-        elementCount: &elementCount,
+        budget: &budget,
         clickableElements: &clickableElements,
         depth: depth
       )
@@ -362,7 +364,7 @@ class AXInterface {
         allScreenBounds: allScreenBounds,
         windowFrame: windowFrame,
         roleStats: &roleStats,
-        elementCount: &elementCount,
+        budget: &budget,
         clickableElements: &clickableElements,
         depth: depth
       )
@@ -521,7 +523,7 @@ class AXInterface {
       allScreenBounds: allScreenBounds,
       windowFrame: windowFrame,
       roleStats: &roleStats,
-      elementCount: &elementCount,
+      budget: &budget,
       clickableElements: &clickableElements,
       depth: depth
     )
@@ -786,48 +788,27 @@ class AXInterface {
     allScreenBounds: [CGRect],
     windowFrame: CGRect?,
     roleStats: inout [String: Int],
-    elementCount: inout Int,
+    budget: inout AXTree.Budget,
     clickableElements: inout [ClickableElement],
     depth: Int
   ) {
-    // Try to get optimized visible children first (used by tables, lists, and other containers)
-    // This can significantly reduce traversal time for large data sets
-    var childElements: [AXUIElement]?
-    
-    // Check for visible rows (tables, outlines, browsers)
-    if let visibleRows = element.get(Ax.visibleRowsAttr), !visibleRows.isEmpty {
-      debugLog("Using visible rows optimization - found \(visibleRows.count) visible rows")
-      childElements = visibleRows
+    // Prefer visible rows or children before falling back to all children.
+    var childElements = budget.children(of: element, depth: depth, attribute: kAXVisibleRowsAttribute)
+    if childElements.isEmpty {
+      childElements = budget.children(of: element, depth: depth, attribute: kAXVisibleChildrenAttribute)
     }
-    // Check for visible children (lists, scroll areas)
-    else if let visibleChildren = element.get(Ax.visibleChildrenAttr), !visibleChildren.isEmpty {
-      debugLog("Using visible children optimization - found \(visibleChildren.count) visible children")
-      childElements = visibleChildren
+    if childElements.isEmpty {
+      childElements = budget.children(of: element, depth: depth)
     }
-    
-    // Fall back to regular children if no visible attributes available
-    if childElements == nil {
-      var children: AnyObject?
-      guard
-        AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &children)
-          == .success,
-        let regularChildren = children as? [AXUIElement]
-      else {
-        return
-      }
-      childElements = regularChildren
-    }
-    
-    // Traverse the children (either optimized or regular)
-    guard let childElements = childElements else { return }
-    
+
     for child in childElements {
+      guard budget.canVisitMore else { break }
       traverseElement(
         child,
         allScreenBounds: allScreenBounds,
         windowFrame: windowFrame,
         roleStats: &roleStats,
-        elementCount: &elementCount,
+        budget: &budget,
         clickableElements: &clickableElements,
         depth: depth + 1
       )

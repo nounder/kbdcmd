@@ -124,31 +124,45 @@ private func parsePrecision(_ raw: String) throws -> ParakeetEncoderPrecision {
 private func loadSamples16kMono(path: String) throws -> [Float] {
   let url = URL(fileURLWithPath: path)
   let file = try AVAudioFile(forReading: url)
+  let inputFormat = file.processingFormat
+  let targetSampleRate = 16_000.0
+  guard inputFormat.sampleRate.isFinite, inputFormat.sampleRate > 0,
+    let frames = AVAudioFrameCount(exactly: file.length), frames > 0
+  else { throw DictationError.invalidAudio("invalid audio length or sample rate") }
+  let bytesPerFrame = inputFormat.streamDescription.pointee.mBytesPerFrame
+  guard bytesPerFrame > 0, UInt64(frames) * UInt64(bytesPerFrame) <= UInt32.max else {
+    throw DictationError.invalidAudio("audio length exceeds the supported read buffer size")
+  }
 
   guard
     let targetFormat = AVAudioFormat(
-      commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false)
+      commonFormat: .pcmFormatFloat32, sampleRate: targetSampleRate, channels: 1, interleaved: false)
   else {
     throw DictationError.invalidAudio("could not create target format")
   }
 
+  let ratio = targetSampleRate / inputFormat.sampleRate
+  let outputFrames = (Double(frames) * ratio).rounded(.up) + 1024
+  guard let capacity = AVAudioFrameCount(exactly: outputFrames),
+    UInt64(capacity) * UInt64(MemoryLayout<Float>.size) <= UInt32.max
+  else {
+    throw DictationError.invalidAudio("audio length exceeds the supported conversion buffer size")
+  }
   guard
     let inputBuffer = AVAudioPCMBuffer(
-      pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length))
+      pcmFormat: inputFormat, frameCapacity: frames)
   else {
     throw DictationError.invalidAudio("could not allocate read buffer")
   }
   try file.read(into: inputBuffer)
 
-  if file.processingFormat == targetFormat {
+  if inputFormat == targetFormat {
     return samplesFromBuffer(inputBuffer)
   }
 
-  guard let converter = AVAudioConverter(from: file.processingFormat, to: targetFormat) else {
-    throw DictationError.invalidAudio("unsupported audio format \(file.processingFormat)")
+  guard let converter = AVAudioConverter(from: inputFormat, to: targetFormat) else {
+    throw DictationError.invalidAudio("unsupported audio format \(inputFormat)")
   }
-  let ratio = 16000.0 / file.processingFormat.sampleRate
-  let capacity = AVAudioFrameCount(Double(inputBuffer.frameLength) * ratio) + 1024
   guard let outputBuffer = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: capacity) else {
     throw DictationError.invalidAudio("could not allocate conversion buffer")
   }

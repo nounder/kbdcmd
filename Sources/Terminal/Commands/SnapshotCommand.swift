@@ -150,13 +150,12 @@ struct SnapshotCommand: ParsableCommand {
         // Parse attribute filter
         let attributeFilter = parseAttributeFilter()
 
-        print("=== Accessibility Tree Snapshot ===")
-        print("Scope: \(TerminalText.escapeControls(scopeDescription))")
-        print("Timestamp: \(formatDate(Date()))")
-        print()
-
         // For text output, show nodes as they're captured in real-time
         if format == .text {
+            print("=== Accessibility Tree Snapshot ===")
+            print("Scope: \(TerminalText.escapeControls(scopeDescription))")
+            print("Timestamp: \(formatDate(Date()))")
+            print()
             print("=== Tree Structure ===")
         }
 
@@ -170,7 +169,9 @@ struct SnapshotCommand: ParsableCommand {
 
         var isFirstJsonNode = true
 
-        let _ = AXSnapshot.snapshot(root: rootElement) { nodeId, count, node in
+        let _ = AXSnapshot.snapshot(root: rootElement, onLimitReached: {
+            FileHandle.standardError.write(Data("Accessibility snapshot reached its capture limit. Output may be incomplete.\n".utf8))
+        }) { nodeId, count, node in
             nodeCount = count
 
             if format == .text {
@@ -178,20 +179,20 @@ struct SnapshotCommand: ParsableCommand {
                 let depth = nodeId.components(separatedBy: "-").count - 1
                 let prefix = String(repeating: "  ", count: depth)
                 let role = TerminalText.escapeControls(extractStringValue(node.attributes["AXRole"]) ?? "Unknown")
-                let title = extractStringValue(node.attributes["AXTitle"]).map(TerminalText.escapeControls)
+                let title = extractStringValue(node.attributes["AXTitle"])
 
                 // Print node header
                 print("\(prefix)[\(nodeId)] \(role)", terminator: "")
                 if let title = title, !title.isEmpty {
-                    print(" - \"\(title)\"")
+                    print(" - \(TerminalText.quoteField(title))")
                 } else {
                     print()
                 }
 
                 // Print geometry if available
-                if let bounds = node.bounds {
+                if let bounds = node.bounds?.integerBounds {
                     print(
-                        "\(prefix)  @ (\(Int(bounds.origin.x)), \(Int(bounds.origin.y))) \(Int(bounds.width))×\(Int(bounds.height))",
+                        "\(prefix)  @ (\(bounds.x), \(bounds.y)) \(bounds.width)×\(bounds.height)",
                         terminator: "")
                     if let z = node.zIndex {
                         print(" z:\(z)")
@@ -301,19 +302,19 @@ struct SnapshotCommand: ParsableCommand {
     ) {
         let prefix = String(repeating: "  ", count: indent)
         let role = TerminalText.escapeControls(extractStringValue(node.attributes["AXRole"]) ?? "Unknown")
-        let title = extractStringValue(node.attributes["AXTitle"]).map(TerminalText.escapeControls)
+        let title = extractStringValue(node.attributes["AXTitle"])
 
         // Print node header
         print("\(prefix)[\(node.id)] \(role)", terminator: "")
         if let title = title, !title.isEmpty {
-            print(" - \"\(title)\"", terminator: "")
+            print(" - \(TerminalText.quoteField(title))", terminator: "")
         }
         print()
 
         // Print geometry if available
-        if let bounds = node.bounds {
+        if let bounds = node.bounds?.integerBounds {
             print(
-                "\(prefix)  @ (\(Int(bounds.origin.x)), \(Int(bounds.origin.y))) \(Int(bounds.width))×\(Int(bounds.height))",
+                "\(prefix)  @ (\(bounds.x), \(bounds.y)) \(bounds.width)×\(bounds.height)",
                 terminator: "")
             if let z = node.zIndex {
                 print(" z:\(z)", terminator: "")
@@ -452,10 +453,7 @@ struct SnapshotCommand: ParsableCommand {
             let timingMap = buildTimingMap(snapshot.timings)
             let enrichedOutput = createEnrichedOutput(
                 snapshot: snapshot, timingMap: timingMap, attributeFilter: attributeFilter)
-            let jsonData = try encoder.encode(enrichedOutput)
-            if let jsonString = String(data: jsonData, encoding: .utf8) {
-                print(jsonString)
-            }
+            print(TerminalText.escapeJSON(try encoder.encode(enrichedOutput)))
         } else {
             // Standard output without timing
             let outputSnapshot: AXSnapshot
@@ -465,10 +463,7 @@ struct SnapshotCommand: ParsableCommand {
                 outputSnapshot = snapshot
             }
 
-            let jsonData = try encoder.encode(outputSnapshot)
-            if let jsonString = String(data: jsonData, encoding: .utf8) {
-                print(jsonString)
-            }
+            print(TerminalText.escapeJSON(try encoder.encode(outputSnapshot)))
         }
     }
 
@@ -715,13 +710,10 @@ struct SnapshotCommand: ParsableCommand {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
 
-        let jsonData = try encoder.encode(flatNode)
-        if let jsonString = String(data: jsonData, encoding: .utf8) {
-            // Indent each line by 2 spaces for array formatting
-            let indented = jsonString.split(separator: "\n").map { "  \($0)" }.joined(
-                separator: "\n")
-            print(indented, terminator: "")
-        }
+        let json = TerminalText.escapeJSON(try encoder.encode(flatNode))
+        // Indent each line by 2 spaces for array formatting
+        let indented = json.split(separator: "\n").map { "  \($0)" }.joined(separator: "\n")
+        print(indented, terminator: "")
     }
 
     // MARK: - Helper Functions
@@ -749,7 +741,7 @@ struct SnapshotCommand: ParsableCommand {
     private func formatValue(_ value: AXSnapshotValue) -> String {
         switch value {
         case .string(let s):
-            return "\"\(s)\""
+            return TerminalText.quoteField(s)
         case .number(let n):
             return "\(n)"
         case .bool(let b):

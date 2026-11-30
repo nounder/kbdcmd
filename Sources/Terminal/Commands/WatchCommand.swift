@@ -445,7 +445,8 @@ private final class NotificationWatcher {
           AXValueGetValue(sizeValue as! AXValue, .cgSize, &size) else {
       return nil
     }
-    return CGRect(origin: point, size: size)
+    let rect = CGRect(origin: point, size: size)
+    return rect.integerBounds == nil ? nil : rect
   }
 
   /// Returns the display index (0 = main) containing the given point.
@@ -510,14 +511,15 @@ private struct WatchNotification {
     case "title": return title
     case "label": return label
     case "value": return value
-    case "bounds": return bounds.map { formatBounds($0) }
+    case "bounds": return bounds.flatMap { formatBounds($0) }
     case "display": return display.map { String($0) }
     default: return nil
     }
   }
 
-  private func formatBounds(_ rect: CGRect) -> String {
-    "\(Int(rect.origin.x)),\(Int(rect.origin.y)),\(Int(rect.width)),\(Int(rect.height))"
+  private func formatBounds(_ rect: CGRect) -> String? {
+    guard let bounds = rect.integerBounds else { return nil }
+    return "\(bounds.x),\(bounds.y),\(bounds.width),\(bounds.height)"
   }
 
   func format(fields: [String], truncateLength: Int = 50) -> String {
@@ -536,8 +538,8 @@ private struct WatchNotification {
     var dict: [String: Any] = [:]
 
     for fieldName in fields {
-      if fieldName == "bounds", let b = bounds {
-        dict["bounds"] = [Int(b.origin.x), Int(b.origin.y), Int(b.width), Int(b.height)]
+      if fieldName == "bounds", let b = bounds?.integerBounds {
+        dict["bounds"] = [b.x, b.y, b.width, b.height]
       } else if fieldName == "display", let d = display {
         dict["display"] = d
       } else if let value = field(fieldName) {
@@ -545,11 +547,10 @@ private struct WatchNotification {
       }
     }
 
-    guard let data = try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys]),
-          let json = String(data: data, encoding: .utf8) else {
+    guard let data = try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys]) else {
       return "{}"
     }
-    return json
+    return TerminalText.escapeJSON(data)
   }
 
   private func truncate(_ string: String, max: Int) -> String {

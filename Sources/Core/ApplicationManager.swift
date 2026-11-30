@@ -9,67 +9,65 @@ public enum ApplicationOpenResult {
 }
 
 public struct ApplicationManager {
-  public static func resolve(_ appName: String) -> String? {
-    let fileManager = FileManager.default
-
-    let normalizedName = appName.hasSuffix(".app") ? appName : "\(appName).app"
-
-    let searchPaths = [
+  private static var installedDirectories: [URL] {
+    [
       "/Applications",
       "/System/Applications",
       "/System/Applications/Utilities",
-      fileManager.homeDirectoryForCurrentUser.appendingPathComponent("Applications").path,
-    ]
+      FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications").path,
+      "/System/Library/CoreServices",
+      "/System/Library/CoreServices/Applications",
+    ].map { URL(fileURLWithPath: $0, isDirectory: true).resolvingSymlinksInPath() }
+  }
 
-    for searchPath in searchPaths {
-      let appPath = (searchPath as NSString).appendingPathComponent(normalizedName)
+  public static func resolve(_ appName: String) -> String? {
+    guard !appName.isEmpty, !appName.contains("/") else { return nil }
+    let name = appName.lowercased().hasSuffix(".app") ? appName : "\(appName).app"
+    return installedDirectories.lazy.compactMap {
+      installedBundle(at: $0.appendingPathComponent(name))?.path
+    }.first
+  }
 
-      guard fileManager.fileExists(atPath: appPath) else {
-        continue
-      }
-      let appURL = URL(fileURLWithPath: appPath)
+  public static func resolveArgument(_ argument: String) -> URL? {
+    if argument.contains("/") { return applicationBundle(at: URL(fileURLWithPath: argument)) }
+    return resolve(argument).map { URL(fileURLWithPath: $0) }
+  }
 
-      // Check if it's a valid bundle and has an executable
-      guard let bundle = Bundle(url: appURL),
-        bundle.bundleIdentifier != nil,
-        let executablePath = bundle.executablePath,
-        fileManager.isExecutableFile(atPath: executablePath)
-      else {
-        continue
-      }
+  public static func resolveInstalledBundle(identifier: String) -> URL? {
+    let candidates = Set(NSWorkspace.shared.urlsForApplications(withBundleIdentifier: identifier)
+      .compactMap(installedBundle)
+      .filter { Bundle(url: $0)?.bundleIdentifier == identifier })
+    return candidates.count == 1 ? candidates.first : nil
+  }
 
-      return appPath
-    }
+  private static func installedBundle(at url: URL) -> URL? {
+    guard let bundle = applicationBundle(at: url),
+      installedDirectories.contains(where: { bundle.path.hasPrefix($0.path + "/") })
+    else { return nil }
+    return bundle
+  }
 
-    return nil
+  private static func applicationBundle(at url: URL) -> URL? {
+    let canonical = url.standardizedFileURL.resolvingSymlinksInPath()
+    guard canonical.pathExtension.lowercased() == "app", let bundle = Bundle(url: canonical),
+      bundle.bundleIdentifier != nil, let executable = bundle.executablePath,
+      FileManager.default.isExecutableFile(atPath: executable)
+    else { return nil }
+    return canonical
   }
 
   public static func openOrFocus(_ appPath: String, ignoreMinimized: Bool = true) throws
     -> ApplicationOpenResult
   {
-    let fileManager = FileManager.default
-
-    // Validate app path exists and is an application bundle
-    guard fileManager.fileExists(atPath: appPath),
-      appPath.hasSuffix(".app")
+    guard let appURL = applicationBundle(at: URL(fileURLWithPath: appPath)),
+      let bundleId = Bundle(url: appURL)?.bundleIdentifier
     else {
       print("Invalid application path")
       return .invalidPath
     }
 
-    let appURL = URL(fileURLWithPath: appPath)
-
-    guard let bundle = Bundle(url: appURL),
-      let bundleId = bundle.bundleIdentifier
-    else {
-      NSWorkspace.shared.openApplication(
-        at: appURL,
-        configuration: NSWorkspace.OpenConfiguration())
-      return .opened
-    }
-
     if let runningApp = NSWorkspace.shared.runningApplications.first(where: {
-      $0.bundleIdentifier == bundleId
+      $0.bundleIdentifier == bundleId && $0.bundleURL?.resolvingSymlinksInPath().path == appURL.path
     }
     ) {
       let isAlreadyFrontmost = runningApp.isActive

@@ -164,6 +164,8 @@ public actor ModelDownloader {
         try ParakeetModelCache.verify(at: directory, files: files)
         progress(1.0, "already downloaded")
         return
+      } catch let error as ParakeetModelCache.ChangedDuringLoad {
+        throw error
       } catch {
         Self.discardCompletionMarker(for: precision)
       }
@@ -192,7 +194,10 @@ public actor ModelDownloader {
     var downloadedBytes = 0
     DictationModelStatus.shared.set(.downloading(0))
     let downloads = ModelFileDownloads()
-    let session = URLSession(configuration: .default, delegate: downloads, delegateQueue: nil)
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.httpShouldSetCookies = false
+    configuration.urlCache = nil
+    let session = URLSession(configuration: configuration, delegate: downloads, delegateQueue: nil)
     defer { session.finishTasksAndInvalidate() }
 
     let report: @Sendable (Int, String) -> Void = { percent, path in

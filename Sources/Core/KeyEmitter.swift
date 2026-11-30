@@ -170,6 +170,7 @@ public struct KeySequence: Sendable {
   public enum Item: Sendable {
     case stroke(Keystroke)
     case text(String)
+    case literalText(String)
     case wait(Double)
 
     public static func key(_ key: Keystroke.Key, _ modifiers: Keystroke.Modifiers = []) -> Item {
@@ -204,7 +205,7 @@ public struct KeyEmitter {
     try emit(keystroke, to: nil)
   }
 
-  static func emit(_ keystroke: Keystroke, to processID: pid_t?) throws {
+  public static func emit(_ keystroke: Keystroke, to processID: pid_t?) throws {
     guard let source = CGEventSource(stateID: .hidSystemState) else {
       throw EmitError.noEventSource
     }
@@ -226,6 +227,10 @@ public struct KeyEmitter {
     keyDown.flags = flags
     keyUp.flags = flags
 
+    postKeyEvents(down: keyDown, up: keyUp, to: processID)
+  }
+
+  private static func postKeyEvents(down keyDown: CGEvent, up keyUp: CGEvent, to processID: pid_t?) {
     if let processID {
       keyDown.postToPid(processID)
       usleep(20000)
@@ -237,15 +242,34 @@ public struct KeyEmitter {
     }
   }
 
-  public static func emit(_ sequence: KeySequence, delay: Double = 0.05) throws {
+  private static func emitLiteralText(_ text: String, to processID: pid_t?) throws {
+    guard !text.isEmpty else { return }
+    guard let source = CGEventSource(stateID: .privateState) else { throw EmitError.noEventSource }
+    for character in text {
+      guard let keyDown = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
+        let keyUp = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false)
+      else { throw EmitError.eventCreationFailed }
+      keyDown.flags = []
+      keyUp.flags = []
+      Array(String(character).utf16).withUnsafeBufferPointer { buffer in
+        keyDown.keyboardSetUnicodeString(stringLength: buffer.count, unicodeString: buffer.baseAddress)
+        keyUp.keyboardSetUnicodeString(stringLength: buffer.count, unicodeString: buffer.baseAddress)
+      }
+      postKeyEvents(down: keyDown, up: keyUp, to: processID)
+    }
+  }
+
+  public static func emit(_ sequence: KeySequence, delay: Double = 0.05, to processID: pid_t? = nil) throws {
     for (index, item) in sequence.items.enumerated() {
       switch item {
       case .stroke(let keystroke):
-        try emit(keystroke)
+        try emit(keystroke, to: processID)
       case .text(let text):
         for char in text {
-          try emit(Keystroke(.char(char)))
+          try emit(Keystroke(.char(char)), to: processID)
         }
+      case .literalText(let text):
+        try emitLiteralText(text, to: processID)
       case .wait(let seconds):
         sleepSeconds(seconds)
         continue
@@ -256,8 +280,8 @@ public struct KeyEmitter {
     }
   }
 
-  public static func emit(_ items: [KeySequence.Item], delay: Double = 0.05) throws {
-    try emit(KeySequence(items), delay: delay)
+  public static func emit(_ items: [KeySequence.Item], delay: Double = 0.05, to processID: pid_t? = nil) throws {
+    try emit(KeySequence(items), delay: delay, to: processID)
   }
 }
 
@@ -325,8 +349,9 @@ public enum KeystrokeParser {
     }
   }
 
-  public static func parseMultiple(_ inputs: [String]) throws -> [KeySequence.Item] {
-    try inputs.map { try parse($0) }
+  public static func parseMultiple(_ inputs: [String], literal: Bool = false) throws -> [KeySequence.Item] {
+    if literal { return inputs.map(KeySequence.Item.literalText) }
+    return try inputs.map { try parse($0) }
   }
 
   private static func parseChord(_ chord: String) throws -> KeySequence.Item {

@@ -21,6 +21,8 @@ If you created `kbdcmd-dev` with an older version of the script, rerunning it re
 
 Use the menu bar app for **Launch at login**. For a CLI-only setup, run `make build-cli` and then `./install-service.sh` to start the daemon at login. Grant Accessibility access to `~/bin/kbdcmd` if you need this setup. The same executable also provides commands that can inspect and control other apps.
 
+Use the hardened CLI installed by `make build-cli` for direct Accessibility grants. Keep those grants off debug executables under `.build/debug`.
+
 If the daemon stops because it needs Accessibility access, grant it in System Settings and run `./install-service.sh` again to start it.
 
 Run `./uninstall-service.sh` to stop the daemon and remove its startup registration. You can still run `kbdcmd` commands after uninstalling the service. If you no longer need the executable to have Accessibility access, [revoke the CLI grant in System Settings](doc/TCC.md#revoke-cli-access).
@@ -67,9 +69,9 @@ The **Cancel shortcut** discards a recording without inserting text. It defaults
 
 ### Text insertion
 
-Under **Insert text using**, **Automatic** tries direct insertion first and falls back to clipboard paste in compatible fields when direct insertion is unavailable. Choose **Direct insertion** to keep dictated text off the clipboard during insertion. If the field can't accept the text, the dictation overlay offers **Copy transcript** for manual paste.
+Under **Insert text using**, **Clipboard paste** is the default. Choose **Direct insertion** to keep dictated text off the clipboard during insertion. If the field can't accept the text, the dictation overlay offers **Copy transcript** for manual paste. Kbdcmd blocks insertion into recognized secure text fields and blocks clipboard paste while macOS Secure Event Input is active.
 
-When **Automatic** falls back to paste or you use **Clipboard paste**, the transcript briefly goes on the general clipboard, where clipboard managers may keep a copy. Kbdcmd restores the previous contents after about 300 ms if the clipboard has stayed unchanged since it added the transcript. An app that reads the clipboard after the restore may paste the previous contents. If you switch apps during transcription in **Clipboard paste** mode, the overlay offers **Copy transcript**.
+With **Clipboard paste**, the transcript briefly goes on the general clipboard, where clipboard managers may keep a copy. Kbdcmd restores the previous contents after about 300 ms if the clipboard has stayed unchanged since it added the transcript. An app that reads the clipboard after the restore may paste the previous contents. If you switch apps during transcription in **Clipboard paste** mode, the overlay offers **Copy transcript**.
 
 ### Model files and memory
 
