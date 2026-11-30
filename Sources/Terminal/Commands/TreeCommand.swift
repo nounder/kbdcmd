@@ -67,16 +67,18 @@ private final class AXRegistry {
     return CGRect(origin: point, size: sz)
   }
 
-  func getChildren(_ element: AXUIElement, visibleOnly: Bool) -> [AXUIElement] {
+  func getChildren(
+    _ element: AXUIElement, depth: Int, visibleOnly: Bool, budget: inout AXTree.Budget
+  ) -> [AXUIElement] {
     let key = ObjectIdentifier(element)
     if let cached = childrenCache[key] {
       return cached
     }
     let attr = visibleOnly ? kAXVisibleChildrenAttribute : kAXChildrenAttribute
-    var result = (getAttr(element, attr) as? [AXUIElement]) ?? []
+    var result = budget.children(of: element, depth: depth, attribute: attr)
     // Fallback to all children if visible children returns empty
     if visibleOnly && result.isEmpty {
-      result = (getAttr(element, kAXChildrenAttribute) as? [AXUIElement]) ?? []
+      result = budget.children(of: element, depth: depth)
     }
     childrenCache[key] = result
     return result
@@ -276,7 +278,10 @@ struct TreeCommand: AsyncParsableCommand {
     let includeTiny = verbose || tiny
     let includeEmpty = verbose || empty
     let visibleOnly = !(verbose || invisible)
-    let depthLimit = maxDepth ?? 100
+    let depthLimit = min(maxDepth ?? 100, 256)
+    var budget = AXTree.Budget(limits: .init(
+      maxDepth: depthLimit, maxNodes: 5_000, maxChildren: 1_024,
+      deadline: ContinuousClock.now.advanced(by: .seconds(5))))
 
     func buildNode(
       element: AXUIElement,
@@ -303,8 +308,9 @@ struct TreeCommand: AsyncParsableCommand {
         }
       }
 
-      let children = registry.getChildren(element, visibleOnly: visibleOnly)
-      let hasChildren = !children.isEmpty && depth < depthLimit
+      let children = depth < depthLimit
+        ? registry.getChildren(element, depth: depth, visibleOnly: visibleOnly, budget: &budget) : []
+      let hasChildren = !children.isEmpty
 
       let title = registry.getAttr(element, kAXTitleAttribute) as? String
       let value = registry.getAttr(element, kAXValueAttribute) as? String
@@ -368,11 +374,14 @@ struct TreeCommand: AsyncParsableCommand {
       depth: Int,
       nodeId: String
     ) -> (nodes: [WalkerNode], hasMeaningfulDescendant: Bool) {
-      guard let (node, hasMeaningfulContent) = buildNode(element: element, depth: depth, nodeId: nodeId) else {
+      guard budget.visit(element, depth: depth),
+        let (node, hasMeaningfulContent) = buildNode(element: element, depth: depth, nodeId: nodeId)
+      else {
         return ([], false)
       }
 
-      let children = registry.getChildren(element, visibleOnly: visibleOnly)
+      let children = depth < depthLimit
+        ? registry.getChildren(element, depth: depth, visibleOnly: visibleOnly, budget: &budget) : []
       var childNodes: [WalkerNode] = []
       var anyChildHasMeaningful = false
 
@@ -395,6 +404,9 @@ struct TreeCommand: AsyncParsableCommand {
     }
 
     let (nodes, _) = traverseRecursive(element: root, depth: 0, nodeId: "#0")
+    if budget.isIncomplete || (maxDepth ?? 100) > depthLimit {
+      FileHandle.standardError.write(Data("Accessibility tree reached its traversal limit. Output may be incomplete.\n".utf8))
+    }
     return nodes
   }
 
@@ -501,8 +513,8 @@ struct TreeCommand: AsyncParsableCommand {
         parts.append("on:\(action)")
       }
 
-      if let b = node.bounds {
-        parts.append("@\(Int(b.origin.x)),\(Int(b.origin.y)),\(Int(b.width)),\(Int(b.height))")
+      if let b = node.bounds?.integerBounds {
+        parts.append("@\(b.x),\(b.y),\(b.width),\(b.height)")
       }
 
       print("\(indent)\(parts.joined(separator: " "))")
@@ -534,9 +546,9 @@ struct TreeCommand: AsyncParsableCommand {
       if id {
         attrs += "id=\"\(escapeAttribute(node.nodeId))\""
       }
-      if let b = node.bounds {
+      if let b = node.bounds?.integerBounds {
         if !attrs.isEmpty { attrs += " " }
-        attrs += "bounds=\"\(Int(b.origin.x)),\(Int(b.origin.y)),\(Int(b.width)),\(Int(b.height))\""
+        attrs += "bounds=\"\(b.x),\(b.y),\(b.width),\(b.height)\""
       }
       if let title = node.title, hasContent(title) {
         if !attrs.isEmpty { attrs += " " }

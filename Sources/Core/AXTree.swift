@@ -77,17 +77,18 @@ public class AXTree {
 
   /// Traverse the accessibility tree depth-first
   /// Visitor returns AXTraversalAction to control flow (nil = continue)
-  func traverse(limits: Limits? = nil, _ visitor: (AXUIElement, Int) -> AXTraversalAction?) {
+  @discardableResult
+  func traverse(limits: Limits? = nil, _ visitor: (AXUIElement, Int) -> AXTraversalAction?) -> Bool {
     var queue: [(AXUIElement, Int)] = [(root, 0)]
     var budget = limits.map(Budget.init)
 
     while let (element, depth) = queue.popLast() {
-      if budget?.canVisitMore == false { return }
+      if budget?.canVisitMore == false { return true }
       if budget?.visit(element, depth: depth) == false { continue }
       let action = visitor(element, depth) ?? .continue
 
       if action == .stop {
-        return
+        return budget?.isIncomplete == true
       }
 
       if action == .continue {
@@ -105,6 +106,7 @@ public class AXTree {
         }
       }
     }
+    return budget?.isIncomplete == true
   }
 
   /// Collect elements based on visitor callback

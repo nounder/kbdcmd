@@ -21,6 +21,7 @@ struct PerformCommand: AsyncParsableCommand {
         kbdcmd perform AXPress @100,200 --app Spotify     # AXPress in specific app's window
         kbdcmd perform AXShowMenu @100,200                # Show context menu
         kbdcmd perform type "Hello World"                 # Type text at current focus
+        kbdcmd perform type --literal -- "Exact text"    # Type literal text
         kbdcmd perform type "<ctrl-a>" "<ctrl-k>" "hello" # Chords and text with 50ms delay
         kbdcmd perform type "<cmd-c>" "<cmd-v>"           # Copy and paste
         kbdcmd perform key return                         # Press Enter/Return key
@@ -71,6 +72,9 @@ struct PerformCommand: AsyncParsableCommand {
   @Flag(name: .long, help: "Clear input field before typing (select all + delete)")
   var clear: Bool = false
 
+  @Flag(name: .long, help: "Type the operands literally, without interpreting chords or waits")
+  var literal: Bool = false
+
   @Option(name: .long, help: "Perform menu item action by name (e.g., \"New Window\" or \"File > New Window\")")
   var menu: String?
 
@@ -83,6 +87,9 @@ struct PerformCommand: AsyncParsableCommand {
     }
 
     let op = operation.lowercased()
+    if literal && (op != "type" || menu != nil) {
+      throw ValidationError("--literal is available for the type operation.")
+    }
     if menu != nil || ["type", "key", "click", "move"].contains(op) {
       guard title == nil, pid == nil, cgid == nil else {
         throw ValidationError("Use --app to target an application for menu, type, key, click, or move operations.")
@@ -106,7 +113,7 @@ struct PerformCommand: AsyncParsableCommand {
       guard !operands.isEmpty else {
         throw ValidationError("Text argument required for type operation")
       }
-      let items = try KeystrokeParser.parseMultiple(operands)
+      let items = try KeystrokeParser.parseMultiple(operands, literal: literal)
       if wait > 0 {
         sleepSeconds(wait)
       }
@@ -457,7 +464,9 @@ struct PerformCommand: AsyncParsableCommand {
     if parts.count == 2 {
       // Simple x,y format
       guard let x = Double(parts[0].trimmingCharacters(in: .whitespaces)),
-            let y = Double(parts[1].trimmingCharacters(in: .whitespaces)) else {
+            let y = Double(parts[1].trimmingCharacters(in: .whitespaces)),
+            Int(exactly: x.rounded(.towardZero)) != nil,
+            Int(exactly: y.rounded(.towardZero)) != nil else {
         throw ValidationError("Coordinates must be in format: x,y (e.g., 100,200)")
       }
       return (CGPoint(x: x, y: y), nil)
@@ -472,6 +481,9 @@ struct PerformCommand: AsyncParsableCommand {
       let centerX = x + width / 2
       let centerY = y + height / 2
       let targetBounds = CGRect(x: x, y: y, width: width, height: height)
+      guard targetBounds.integerBounds != nil, Int(exactly: centerX.rounded(.towardZero)) != nil,
+        Int(exactly: centerY.rounded(.towardZero)) != nil
+      else { throw ValidationError("Bounds must have finite coordinates and nonnegative dimensions.") }
       return (CGPoint(x: centerX, y: centerY), targetBounds)
     } else {
       throw ValidationError("Coordinates must be x,y or bounds x,y,width,height")
@@ -639,7 +651,8 @@ struct PerformCommand: AsyncParsableCommand {
           AXValueGetValue(size as! AXValue, .cgSize, &sz) else {
       return nil
     }
-    return CGRect(origin: point, size: sz)
+    let rect = CGRect(origin: point, size: sz)
+    return rect.integerBounds == nil ? nil : rect
   }
 
   @MainActor
@@ -650,8 +663,8 @@ struct PerformCommand: AsyncParsableCommand {
     if let running = try WindowFinder.runningApplication(named: app) {
       target = running
     } else {
-      let url = workspace.urlForApplication(withBundleIdentifier: app)
-        ?? (app.contains("/") ? nil : ApplicationManager.resolve(app).map { URL(fileURLWithPath: $0) })
+      let url = ApplicationManager.resolveInstalledBundle(identifier: app)
+        ?? ApplicationManager.resolve(app).map { URL(fileURLWithPath: $0) }
       guard let url else {
         throw ValidationError("Could not find application \(TerminalText.quoteField(app)). Use its exact name or bundle ID.")
       }
@@ -660,6 +673,9 @@ struct PerformCommand: AsyncParsableCommand {
       } catch {
         let message = TerminalText.escapeControls(error.localizedDescription)
         throw ValidationError("Could not open application \(TerminalText.quoteField(app)): \(message)")
+      }
+      guard target.bundleURL?.resolvingSymlinksInPath().path == url.path else {
+        throw ValidationError("The launched app did not match the resolved bundle for \(TerminalText.quoteField(app)).")
       }
     }
 

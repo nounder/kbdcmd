@@ -223,10 +223,11 @@ public class WindowManager {
     if !missionControlWasOpen {
       // Use the open command to launch Mission Control
       let task = Process()
-      task.launchPath = "/usr/bin/open"
-      task.arguments = ["-a", "Mission Control"]
-      try? task.run()
+      task.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+      task.arguments = ["-a", "/System/Applications/Mission Control.app"]
+      do { try task.run() } catch { throw DesktopError.missionControlNotAccessible }
       task.waitUntilExit()
+      guard task.terminationStatus == 0 else { throw DesktopError.missionControlNotAccessible }
 
       // Wait for Mission Control to fully open
       usleep(500_000)  // 500ms

@@ -7,14 +7,15 @@ struct OpenCycleCommand: ParsableCommand {
     abstract: "Open or focus an application, then cycle through its windows"
   )
 
-  @Argument(help: "Application name or path (e.g., Safari or /Applications/Safari.app)")
+  @Argument(help: "Installed application name or explicit .app path (e.g., Safari or ./MyApp.app)")
   var appPath: String
 
   func run() throws {
     try Permissions.checkAccessibility()
-    // Try to resolve app name first, fall back to provided path
-    let resolvedPath = ApplicationManager.resolve(appPath) ?? appPath
-    let result = try ApplicationManager.openOrFocus(resolvedPath)
+    guard let url = ApplicationManager.resolveArgument(appPath) else {
+      throw ValidationError("Could not resolve application \(TerminalText.quoteField(appPath)). For a local bundle, use an explicit path such as ./MyApp.app.")
+    }
+    let result = try ApplicationManager.openOrFocus(url.path)
 
     if result == .opened {
       WindowManager.main.cycleAppWindows()

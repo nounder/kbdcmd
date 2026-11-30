@@ -194,50 +194,44 @@ struct GeometryInfo {
 
 /// Maintains stable IDs for AXUIElements encountered during snapshot collection
 final class AXElementIdRegistry {
-  private var entries: [(element: AXUIElement, id: String)] = []
+  private var entries: [AXUIElement: String] = [:]
 
   func register(_ element: AXUIElement, id: String) {
-    // Avoid duplicate registrations when the element is already present
-    if lookup(element) != nil {
-      return
-    }
-    entries.append((element: element, id: id))
-  }
-
-  func registerAlias(_ element: AXUIElement, id: String) {
-    entries.append((element: element, id: id))
+    if entries[element] == nil { entries[element] = id }
   }
 
   func lookup(_ element: AXUIElement) -> String? {
-    for entry in entries {
-      if CFEqual(entry.element, element) {
-        return entry.id
-      }
-    }
-    return nil
+    entries[element]
   }
 }
 
 // MARK: - Snapshot Generation
 
 extension AXSnapshot {
-  /// Creates a complete snapshot of the accessibility tree starting from the given root element
+  /// Captures the accessibility tree up to the traversal and attribute limits.
   /// - Parameters:
   ///   - root: The root AXUIElement to start traversal from
   ///   - progressCallback: Optional callback called for each node processed (nodeId, nodeCount, node)
   public static func snapshot(
     root: AXUIElement,
+    onLimitReached: () -> Void = {},
     progressCallback: ((String, Int, MutableNode) -> Void)? = nil
   ) -> AXSnapshot {
     let tree = AXTree(root: root)
     let timings = TimingRecorder()
     let elementIdRegistry = AXElementIdRegistry()
+    let start = ContinuousClock.now
+    let deadline = start.advanced(by: .seconds(6))
+    let limits = AXTree.Limits(maxDepth: 100, maxNodes: 5_000, maxChildren: 1_024,
+      deadline: start.advanced(by: .seconds(2)))
+    var elements: [(AXUIElement, Int)] = []
 
     // PASS 1: Build complete element-to-ID map
     var idStack: [String] = []
     var siblingCountStack: [Int] = [0]
 
-    tree.traverse { element, depth in
+    var incomplete = tree.traverse(limits: limits) { element, depth in
+      elements.append((element, depth))
       // Adjust ID stack to match current depth (path to current node)
       while idStack.count > depth {
         idStack.removeLast()
@@ -274,7 +268,11 @@ extension AXSnapshot {
     var rootNode: MutableNode?
     var nodeCount = 0
 
-    tree.traverse { element, depth in
+    for (element, depth) in elements {
+      guard ContinuousClock.now < deadline else {
+        incomplete = true
+        break
+      }
       // Adjust stacks to match current depth
       while nodeStack.count > depth {
         nodeStack.removeLast()
@@ -292,15 +290,15 @@ extension AXSnapshot {
 
       // Collect data with timing
       let attributes = timings.measure("attributes", nodeId) {
-        collectAttributes(element: element, elementIdRegistry: elementIdRegistry)
+        collectAttributes(element: element, elementIdRegistry: elementIdRegistry, deadline: deadline)
       }
 
       let parameterized = timings.measure("parameterized", nodeId) {
-        collectParameterizedAttributes(element: element)
+        ContinuousClock.now < deadline ? collectParameterizedAttributes(element: element) : []
       }
 
       let actions = timings.measure("actions", nodeId) {
-        collectActions(element: element)
+        ContinuousClock.now < deadline ? collectActions(element: element, deadline: deadline) : []
       }
 
       let geometry = timings.measure("geometry", nodeId) {
@@ -340,12 +338,11 @@ extension AXSnapshot {
       // Call progress callback if provided with node data
       progressCallback?(nodeId, nodeCount, node)
 
-      return .continue
     }
 
-    guard let root = rootNode else {
-      fatalError("No root node created during traversal")
-    }
+    if incomplete || ContinuousClock.now >= deadline { onLimitReached() }
+    let root = rootNode ?? MutableNode(id: "#0", parent: nil, prevSibling: nil,
+      attributes: [:], parameterizedAttributes: [], actions: [], bounds: nil, zIndex: nil)
 
     let metadata = AXSnapshot.SnapshotMetadata(
       timestamp: Date(),
@@ -457,7 +454,9 @@ private func composeId(parentId: String?, index: Int) -> String {
 }
 
 /// Collects all attributes from an element
-private func collectAttributes(element: AXUIElement, elementIdRegistry: AXElementIdRegistry)
+private func collectAttributes(
+  element: AXUIElement, elementIdRegistry: AXElementIdRegistry, deadline: ContinuousClock.Instant
+)
   -> [String: AXSnapshotValue]
 {
   var result: [String: AXSnapshotValue] = [:]
@@ -470,32 +469,26 @@ private func collectAttributes(element: AXUIElement, elementIdRegistry: AXElemen
     return result
   }
 
-  // Fetch all available attributes
-  for name in attributeNames {
-    var value: AnyObject?
-    if AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success,
-      let val = value
-    {
-      result[name] = convertValue(val, elementIdRegistry: elementIdRegistry)
-    }
-  }
-
   // Additionally, try to fetch all standard attributes that Accessibility Inspector shows
   // even if they're not in the reported list (some may be computed or conditionally available)
-  let standardAttributes = getStandardAccessibilityAttributes()
-
-  for attrName in standardAttributes {
-    // Skip if we already have it
-    if result[attrName] != nil {
-      continue
-    }
-
-    // Try to fetch it
+  let limitedArrays: Set<String> = [kAXChildrenAttribute, kAXVisibleChildrenAttribute,
+    kAXSelectedChildrenAttribute, kAXRowsAttribute, kAXVisibleRowsAttribute, kAXSelectedRowsAttribute,
+    kAXColumnsAttribute, kAXWindowsAttribute]
+  var seen: Set<String> = []
+  for name in Array(attributeNames.prefix(256)) + getStandardAccessibilityAttributes() {
+    guard ContinuousClock.now < deadline else { break }
+    guard seen.insert(name).inserted else { continue }
     var value: AnyObject?
-    if AXUIElementCopyAttributeValue(element, attrName as CFString, &value) == .success,
-      let val = value
-    {
-      result[attrName] = convertValue(val, elementIdRegistry: elementIdRegistry)
+    if limitedArrays.contains(name) {
+      var values: CFArray?
+      if AXUIElementCopyAttributeValues(element, name as CFString, 0, 1_024, &values) == .success {
+        value = values
+      }
+    } else {
+      _ = AXUIElementCopyAttributeValue(element, name as CFString, &value)
+    }
+    if let value {
+      result[name] = convertValue(value, elementIdRegistry: elementIdRegistry)
     }
   }
 
@@ -685,7 +678,7 @@ private func collectParameterizedAttributes(element: AXUIElement) -> [String] {
 }
 
 /// Collects available actions for an element
-private func collectActions(element: AXUIElement) -> [AXSnapshotAction] {
+private func collectActions(element: AXUIElement, deadline: ContinuousClock.Instant) -> [AXSnapshotAction] {
   var names: CFArray?
   guard AXUIElementCopyActionNames(element, &names) == .success,
     let actionNames = names as? [String]
@@ -693,7 +686,8 @@ private func collectActions(element: AXUIElement) -> [AXSnapshotAction] {
     return []
   }
 
-  return actionNames.map { name in
+  return actionNames.prefix(256).compactMap { name in
+    guard ContinuousClock.now < deadline else { return nil }
     var descriptionRef: CFString?
     let description: String?
     if AXUIElementCopyActionDescription(element, name as CFString, &descriptionRef) == .success,
@@ -720,24 +714,25 @@ private func collectGeometry(
   if case .cgPoint(let x, let y) = attributes[kAXPositionAttribute],
     case .cgSize(let width, let height) = attributes[kAXSizeAttribute]
   {
-    bounds = CGRect(x: x, y: y, width: width, height: height)
+    let rect = CGRect(x: x, y: y, width: width, height: height)
+    if rect.integerBounds != nil { bounds = rect }
   }
 
   // Try to get z-index (may not always be available)
   // Note: AX API doesn't always expose z-index; this is a best-effort attempt
   if case .number(let z) = attributes["AXZIndex"] {
-    zIndex = Int(z)
+    zIndex = Int(exactly: z.rounded(.towardZero))
   }
 
   return GeometryInfo(bounds: bounds, zIndex: zIndex)
 }
 
 /// Converts an AnyObject value to AXSnapshotValue
-private func convertValue(_ value: AnyObject, elementIdRegistry: AXElementIdRegistry)
+private func convertValue(_ value: AnyObject, elementIdRegistry: AXElementIdRegistry, depth: Int = 0)
   -> AXSnapshotValue
 {
   // Handle nil
-  if value is NSNull {
+  if value is NSNull || depth >= 16 {
     return .null
   }
 
@@ -752,7 +747,8 @@ private func convertValue(_ value: AnyObject, elementIdRegistry: AXElementIdRegi
     if CFGetTypeID(num as CFTypeRef) == CFBooleanGetTypeID() {
       return .bool(num.boolValue)
     }
-    return .number(num.doubleValue)
+    let number = num.doubleValue
+    return number.isFinite ? .number(number) : .null
   }
 
   // Handle URL
@@ -779,17 +775,17 @@ private func convertValue(_ value: AnyObject, elementIdRegistry: AXElementIdRegi
     switch valueType {
     case .cgPoint:
       var point = CGPoint.zero
-      if AXValueGetValue(axValue, .cgPoint, &point) {
+      if AXValueGetValue(axValue, .cgPoint, &point), point.x.isFinite, point.y.isFinite {
         return .cgPoint(x: point.x, y: point.y)
       }
     case .cgSize:
       var size = CGSize.zero
-      if AXValueGetValue(axValue, .cgSize, &size) {
+      if AXValueGetValue(axValue, .cgSize, &size), size.width.isFinite, size.height.isFinite {
         return .cgSize(width: size.width, height: size.height)
       }
     case .cgRect:
       var rect = CGRect.zero
-      if AXValueGetValue(axValue, .cgRect, &rect) {
+      if AXValueGetValue(axValue, .cgRect, &rect), rect.integerBounds != nil {
         return .cgRect(
           x: rect.origin.x, y: rect.origin.y, width: rect.width, height: rect.height)
       }
@@ -808,8 +804,6 @@ private func convertValue(_ value: AnyObject, elementIdRegistry: AXElementIdRegi
     let element = value as! AXUIElement
 
     if let id = elementIdRegistry.lookup(element) {
-      // Register this particular reference to speed up future lookups
-      elementIdRegistry.registerAlias(element, id: id)
       return .elementReference(id)
     } else {
       return .elementReference("external-element")
@@ -829,15 +823,15 @@ private func convertValue(_ value: AnyObject, elementIdRegistry: AXElementIdRegi
 
   // Handle Array
   if let array = value as? [AnyObject] {
-    return .array(array.map { convertValue($0, elementIdRegistry: elementIdRegistry) })
+    return .array(array.prefix(1_024).map { convertValue($0, elementIdRegistry: elementIdRegistry, depth: depth + 1) })
   }
 
   // Handle Dictionary
   if let dict = value as? [AnyHashable: AnyObject] {
     var result: [String: AXSnapshotValue] = [:]
-    for (key, val) in dict {
+    for (key, val) in dict.prefix(1_024) {
       if let keyStr = key as? String {
-        result[keyStr] = convertValue(val, elementIdRegistry: elementIdRegistry)
+        result[keyStr] = convertValue(val, elementIdRegistry: elementIdRegistry, depth: depth + 1)
       }
     }
     return .dictionary(result)

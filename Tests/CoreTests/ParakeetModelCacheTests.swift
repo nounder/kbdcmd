@@ -23,6 +23,20 @@ struct ParakeetModelCacheTests {
     }
   }
 
+  @Test func detectsReplacementAfterVerification() throws {
+    try withTemporaryDirectory { cache in
+      let file = try writeArtifact(in: cache)
+      let verification = try ParakeetModelCache.verify(at: cache, files: [artifact])
+      try verification.requireUnchanged()
+      try Data("abc".utf8).write(to: file, options: .atomic)
+
+      #expect(throws: ParakeetModelCache.ChangedDuringLoad.self) {
+        try verification.requireUnchanged()
+      }
+      try ParakeetModelCache.verify(at: cache, files: [artifact])
+    }
+  }
+
   @Test func rejectsUnexpectedFilesInCompiledModel() throws {
     try withTemporaryDirectory { cache in
       let file = try writeArtifact(in: cache)

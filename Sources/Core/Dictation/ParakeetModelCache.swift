@@ -20,15 +20,19 @@ struct ModelArtifact {
 
   func verify(at url: URL) throws {
     do {
-      let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
-      guard attributes[.type] as? FileAttributeType == .typeRegular,
-        attributes[.size] as? Int == byteSize
+      let descriptor = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+      guard descriptor >= 0 else {
+        throw DictationError.modelIntegrityFailed("could not open \(path)")
+      }
+      let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+      defer { try? handle.close() }
+      var entry = stat()
+      guard fstat(descriptor, &entry) == 0, entry.st_mode & S_IFMT == S_IFREG,
+        entry.st_size == byteSize
       else {
         throw DictationError.modelIntegrityFailed("unexpected file type or size for \(path)")
       }
 
-      let handle = try FileHandle(forReadingFrom: url)
-      defer { try? handle.close() }
       var hash = SHA256()
       var bytesRead = 0
       while let chunk = try handle.read(upToCount: 1_048_576), !chunk.isEmpty {
@@ -51,30 +55,83 @@ struct ModelArtifact {
 }
 
 enum ParakeetModelCache {
+  struct ChangedDuringLoad: LocalizedError {
+    var errorDescription: String? { "Model files changed during verification or loading. Try again." }
+  }
+
+  struct Verification {
+    fileprivate let entries: [URL: EntryIdentity]
+
+    func requireUnchanged() throws {
+      for (url, expected) in entries {
+        guard (try? EntryIdentity(at: url)) == expected else {
+          throw ChangedDuringLoad()
+        }
+      }
+    }
+  }
+
+  fileprivate struct EntryIdentity: Equatable {
+    let device: dev_t
+    let inode: ino_t
+    let size: off_t
+    let modifiedSeconds: Int
+    let modifiedNanos: Int
+    let changedSeconds: Int
+    let changedNanos: Int
+
+    init(at url: URL) throws {
+      var entry = stat()
+      guard lstat(url.path, &entry) == 0 else {
+        throw DictationError.modelIntegrityFailed("model entry disappeared: \(url.lastPathComponent)")
+      }
+      device = entry.st_dev
+      inode = entry.st_ino
+      size = entry.st_size
+      modifiedSeconds = entry.st_mtimespec.tv_sec
+      modifiedNanos = entry.st_mtimespec.tv_nsec
+      changedSeconds = entry.st_ctimespec.tv_sec
+      changedNanos = entry.st_ctimespec.tv_nsec
+    }
+  }
+
   /// Checks the files and the full contents of each compiled model directory
   /// before passing it to Core ML. Other encoder variants may share the cache.
-  static func verify(at directory: URL, files: [ModelArtifact]) throws {
+  @discardableResult
+  static func verify(at directory: URL, files: [ModelArtifact]) throws -> Verification {
     try requireDirectory(directory)
+    var entries = [directory: try EntryIdentity(at: directory)]
     var expectedChildren: [String: Set<String>] = [:]
     for file in files {
       let url = try file.location(in: directory)
       try requireDirectory(url.deletingLastPathComponent())
-      try file.verify(at: url)
-
       let components = file.path.components(separatedBy: "/")
       for index in 1..<components.count {
-        let parent = components.prefix(index).joined(separator: "/")
-        expectedChildren[parent, default: []].insert(components[index])
+        let parentPath = components.prefix(index).joined(separator: "/")
+        let parent = directory.appendingPathComponent(parentPath)
+        if entries[parent] == nil { entries[parent] = try EntryIdentity(at: parent) }
+        expectedChildren[parentPath, default: []].insert(components[index])
+      }
+      entries[url] = try EntryIdentity(at: url)
+      do {
+        try file.verify(at: url)
+      } catch {
+        try Verification(entries: entries).requireUnchanged()
+        throw error
       }
     }
+    let verification = Verification(entries: entries)
     for (parent, expected) in expectedChildren {
       let path = directory.appendingPathComponent(parent).path
       guard let children = try? FileManager.default.contentsOfDirectory(atPath: path),
         Set(children) == expected
       else {
+        try verification.requireUnchanged()
         throw DictationError.modelIntegrityFailed("unexpected contents in \(parent)")
       }
     }
+    try verification.requireUnchanged()
+    return verification
   }
 
   static func copyVerified(

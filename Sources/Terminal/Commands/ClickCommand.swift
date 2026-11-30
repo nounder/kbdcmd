@@ -33,23 +33,28 @@ struct ClickCommand: AsyncParsableCommand {
 
   @MainActor
   func run() async throws {
-    var args = ["click"] + operands
-    if let app = app { args += ["--app", app] }
-    if let title = title { args += ["--title", title] }
-    if let pid = pid { args += ["--pid", String(pid)] }
-    if let cgid = cgid { args += ["--cgid", String(cgid)] }
-    if debug { args += ["--debug"] }
-    if walk { args += ["--walk"] }
-    if double { args += ["--double"] }
-    let cmd = try PerformCommand.parse(args)
-    try await cmd.run()
+    try await makePerformCommand().run()
+  }
+
+  func makePerformCommand() throws -> PerformCommand {
+    var command = try PerformCommand.parse(["click"])
+    command.operands = operands
+    command.app = app
+    command.title = title
+    command.pid = pid
+    command.cgid = cgid
+    command.debug = debug
+    command.walk = walk
+    command.double = double
+    return command
   }
 }
 
 struct TypeCommand: AsyncParsableCommand {
   static let configuration = CommandConfiguration(
     commandName: "type",
-    abstract: "Type text at current focus (alias for 'perform type')"
+    abstract: "Type text at current focus (alias for 'perform type')",
+    discussion: "Use --literal -- followed by text to type it without interpreting options, chords, or waits."
   )
 
   @Argument(parsing: .remaining, help: "Text and/or chords to type (e.g., \"hello\" \"<cmd-a>\" \"<0.5>\")")
@@ -64,15 +69,21 @@ struct TypeCommand: AsyncParsableCommand {
   @Flag(name: .long, help: "Clear input field before typing (select all + delete)")
   var clear: Bool = false
 
+  @Flag(name: .long, help: "Type the operands literally, without interpreting chords or waits")
+  var literal: Bool = false
+
   @MainActor
   func run() async throws {
-    var args = ["type"] + operands
-    args += ["--delay", String(delay)]
-    args += ["--wait", String(wait)]
-    if clear {
-      args += ["--clear"]
-    }
-    let cmd = try PerformCommand.parse(args)
-    try await cmd.run()
+    try await makePerformCommand().run()
+  }
+
+  func makePerformCommand() throws -> PerformCommand {
+    var command = try PerformCommand.parse(["type"])
+    command.operands = operands
+    command.delay = delay
+    command.wait = wait
+    command.clear = clear
+    command.literal = literal
+    return command
   }
 }

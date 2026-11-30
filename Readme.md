@@ -21,6 +21,8 @@ If you created `kbdcmd-dev` with an older version of the script, rerunning it re
 
 Use the menu bar app for **Launch at login**. For a CLI-only setup, run `make build-cli` and then `./install-service.sh` to start the daemon at login. Grant Accessibility access to `~/bin/kbdcmd` if you need this setup. The same executable also provides commands that can inspect and control other apps.
 
+Use the hardened CLI installed by `make build-cli` for direct Accessibility grants. Keep those grants off debug executables under `.build/debug`.
+
 If the daemon stops because it needs Accessibility access, grant it in System Settings and run `./install-service.sh` again to start it.
 
 Run `./uninstall-service.sh` to stop the daemon and remove its startup registration. You can still run `kbdcmd` commands after uninstalling the service. If you no longer need the executable to have Accessibility access, [revoke the CLI grant in System Settings](doc/TCC.md#revoke-cli-access).

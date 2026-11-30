@@ -150,13 +150,12 @@ struct SnapshotCommand: ParsableCommand {
         // Parse attribute filter
         let attributeFilter = parseAttributeFilter()
 
-        print("=== Accessibility Tree Snapshot ===")
-        print("Scope: \(TerminalText.escapeControls(scopeDescription))")
-        print("Timestamp: \(formatDate(Date()))")
-        print()
-
         // For text output, show nodes as they're captured in real-time
         if format == .text {
+            print("=== Accessibility Tree Snapshot ===")
+            print("Scope: \(TerminalText.escapeControls(scopeDescription))")
+            print("Timestamp: \(formatDate(Date()))")
+            print()
             print("=== Tree Structure ===")
         }
 
@@ -170,7 +169,9 @@ struct SnapshotCommand: ParsableCommand {
 
         var isFirstJsonNode = true
 
-        let _ = AXSnapshot.snapshot(root: rootElement) { nodeId, count, node in
+        let _ = AXSnapshot.snapshot(root: rootElement, onLimitReached: {
+            FileHandle.standardError.write(Data("Accessibility snapshot reached its capture limit. Output may be incomplete.\n".utf8))
+        }) { nodeId, count, node in
             nodeCount = count
 
             if format == .text {
@@ -189,9 +190,9 @@ struct SnapshotCommand: ParsableCommand {
                 }
 
                 // Print geometry if available
-                if let bounds = node.bounds {
+                if let bounds = node.bounds?.integerBounds {
                     print(
-                        "\(prefix)  @ (\(Int(bounds.origin.x)), \(Int(bounds.origin.y))) \(Int(bounds.width))×\(Int(bounds.height))",
+                        "\(prefix)  @ (\(bounds.x), \(bounds.y)) \(bounds.width)×\(bounds.height)",
                         terminator: "")
                     if let z = node.zIndex {
                         print(" z:\(z)")
@@ -311,9 +312,9 @@ struct SnapshotCommand: ParsableCommand {
         print()
 
         // Print geometry if available
-        if let bounds = node.bounds {
+        if let bounds = node.bounds?.integerBounds {
             print(
-                "\(prefix)  @ (\(Int(bounds.origin.x)), \(Int(bounds.origin.y))) \(Int(bounds.width))×\(Int(bounds.height))",
+                "\(prefix)  @ (\(bounds.x), \(bounds.y)) \(bounds.width)×\(bounds.height)",
                 terminator: "")
             if let z = node.zIndex {
                 print(" z:\(z)", terminator: "")
