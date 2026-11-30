@@ -218,8 +218,8 @@ struct TreeCommand: AsyncParsableCommand {
       }
       root = window
     } else if let app = app {
-      guard let window = WindowFinder.findWindowAndApp(app: app)?.window else {
-        throw ValidationError("No window found for app '\(app)'")
+      guard let window = try WindowFinder.findWindowAndApp(app: app)?.window else {
+        throw ValidationError("No window found for app \(TerminalText.quoteField(app))")
       }
       root = window
     } else if let title = title {

@@ -20,4 +20,11 @@ struct TerminalTextTests {
     let text = "Zażółć \"\u{0301}c:\\notes\"\r\n"
     #expect(TerminalText.quoteField(text) == #""Zażółć \"́c:\\notes\"\r\n""#)
   }
+
+  @Test func bidiControlsAndUnicodeSeparatorsRenderAsVisibleEscapes() {
+    let text = "مرحبا\u{061C}\u{200E}\u{2028}\u{2029}\u{202E}\u{2067}\u{2069} 👩🏽‍💻"
+    let escaped = #"مرحبا\u{061C}\u{200E}\u{2028}\u{2029}\u{202E}\u{2067}\u{2069} 👩🏽‍💻"#
+    #expect(TerminalText.escapeControls(text) == escaped)
+    #expect(TerminalText.escapeControls(text, preservingLayout: true) == escaped)
+  }
 }

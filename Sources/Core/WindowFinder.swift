@@ -1,6 +1,15 @@
 import AppKit
+import Foundation
 
 public enum WindowFinder {
+  private struct AmbiguousApplication: LocalizedError {
+    let query: String
+
+    var errorDescription: String? {
+      "More than one running app matches \(TerminalText.quoteField(query)). Use a unique app name or bundle ID."
+    }
+  }
+
   public static func isStandardWindow(_ axWindow: AXUIElement) -> Bool {
     guard axWindow.containingWindowId() != nil else { return false }
 
@@ -29,22 +38,38 @@ public enum WindowFinder {
     return axWindows.filter(isStandardWindow)
   }
 
-  public static func findWindowAndApp(app appFilter: String) -> (
-    window: AXUIElement, app: NSRunningApplication
-  )? {
-    for app in NSWorkspace.shared.runningApplications {
-      guard let appName = app.localizedName, app.activationPolicy == .regular else { continue }
-
-      let nameMatches = appName.localizedCaseInsensitiveContains(appFilter)
-      let bundleIdMatches =
-        app.bundleIdentifier?.localizedCaseInsensitiveContains(appFilter) ?? false
-      guard nameMatches || bundleIdMatches else { continue }
-
-      if let window = standardWindows(of: app).first(where: isActivatable) {
-        return (window, app)
+  static func applicationIndex(
+    matching query: String, in apps: [(name: String?, bundleID: String?)], allowingPartialMatch: Bool
+  ) throws -> Int? {
+    guard !query.isEmpty else { return nil }
+    let name = query.lowercased().hasSuffix(".app") ? String(query.dropLast(4)) : query
+    var matches = apps.indices.filter { apps[$0].bundleID?.caseInsensitiveCompare(query) == .orderedSame }
+    if matches.isEmpty {
+      matches = apps.indices.filter { apps[$0].name?.caseInsensitiveCompare(name) == .orderedSame }
+    }
+    if matches.isEmpty, allowingPartialMatch {
+      matches = apps.indices.filter {
+        apps[$0].name?.localizedCaseInsensitiveContains(query) == true
+          || apps[$0].bundleID?.localizedCaseInsensitiveContains(query) == true
       }
     }
-    return nil
+    guard matches.count <= 1 else { throw AmbiguousApplication(query: query) }
+    return matches.first
+  }
+
+  public static func runningApplication(named query: String, allowingPartialMatch: Bool = false) throws
+    -> NSRunningApplication?
+  {
+    let apps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
+    let names = apps.map { (name: $0.localizedName, bundleID: $0.bundleIdentifier) }
+    return try applicationIndex(matching: query, in: names, allowingPartialMatch: allowingPartialMatch).map { apps[$0] }
+  }
+
+  public static func findWindowAndApp(app appFilter: String) throws -> (
+    window: AXUIElement, app: NSRunningApplication
+  )? {
+    guard let app = try runningApplication(named: appFilter, allowingPartialMatch: true) else { return nil }
+    return findWindowAndApp(pid: app.processIdentifier)
   }
 
   public static func findWindowAndApp(title titleFilter: String) -> (

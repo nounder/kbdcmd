@@ -41,7 +41,7 @@ struct PerformCommand: AsyncParsableCommand {
   @Argument(parsing: .remaining, help: "Coordinates, text/chords for type, or key name")
   var operands: [String] = []
 
-  @Option(name: .shortAndLong, help: "Target specific app by name or bundle ID (focuses app first, AX actions only)")
+  @Option(name: .shortAndLong, help: "Focus and target an app by exact name or bundle ID")
   var app: String?
 
   @Option(name: .long, help: "Target specific window by title (AX actions only, auto-detected if omitted)")
@@ -76,41 +76,48 @@ struct PerformCommand: AsyncParsableCommand {
 
   @MainActor
   func run() async throws {
-    try Permissions.checkAccessibility()
-
-    // Handle --menu option (standalone, doesn't require operation)
-    if let menuPath = menu {
-      try performMenuAction(menuPath)
-      return
-    }
-
     // Validate filter exclusivity
     let filterCount = [app != nil, title != nil, pid != nil, cgid != nil].filter { $0 }.count
     if filterCount > 1 {
       throw ValidationError("--app, --title, --pid, and --cgid are mutually exclusive")
     }
 
+    let op = operation.lowercased()
+    if menu != nil || ["type", "key", "click", "move"].contains(op) {
+      guard title == nil, pid == nil, cgid == nil else {
+        throw ValidationError("Use --app to target an application for menu, type, key, click, or move operations.")
+      }
+    }
+
+    try Permissions.checkAccessibility()
+
+    if let menuPath = menu {
+      let target = try await focusRequestedApp()
+      try performMenuAction(menuPath, in: target)
+      return
+    }
+
     guard !operation.isEmpty else {
       throw ValidationError("Operation required (click, move, type, key, or AX action)")
     }
-
-    let op = operation.lowercased()
 
     // Handle type operation
     if op == "type" {
       guard !operands.isEmpty else {
         throw ValidationError("Text argument required for type operation")
       }
+      let items = try KeystrokeParser.parseMultiple(operands)
       if wait > 0 {
         sleepSeconds(wait)
       }
+      let processID = try await focusRequestedApp()?.processIdentifier
       if clear {
-        try KeyEmitter.emit(cmd(.char("a")))
+        try KeyEmitter.emit(cmd(.char("a")), to: processID)
         usleep(20000)
-        try KeyEmitter.emit(Keystroke(.delete))
+        try KeyEmitter.emit(Keystroke(.delete), to: processID)
         usleep(50000)
       }
-      try performTyping(operands, delay: delay)
+      try KeyEmitter.emit(items, delay: delay, to: processID)
       return
     }
 
@@ -119,7 +126,7 @@ struct PerformCommand: AsyncParsableCommand {
       guard let keyName = operands.first else {
         throw ValidationError("Key name required for key operation")
       }
-      try performKeyPress(keyName)
+      try await performKeyPress(keyName)
       return
     }
 
@@ -128,7 +135,7 @@ struct PerformCommand: AsyncParsableCommand {
       guard let coords = operands.first else {
         throw ValidationError("Coordinates required for click operation")
       }
-      try performClick(coords)
+      try await performClick(coords)
       return
     }
 
@@ -137,7 +144,7 @@ struct PerformCommand: AsyncParsableCommand {
       guard let coords = operands.first else {
         throw ValidationError("Coordinates required for move operation")
       }
-      try performMove(coords)
+      try await performMove(coords)
       return
     }
 
@@ -153,11 +160,9 @@ struct PerformCommand: AsyncParsableCommand {
 
     // Get the target window
     let root: AXUIElement
-    if let appFilter = app {
-      // Ensure the app is focused first
-      try ensureAppFrontmost(appFilter)
-      guard let window = findWindowByApp(appFilter) else {
-        throw ValidationError("No window found for app '\(appFilter)'")
+    if let targetApp = try await focusRequestedApp() {
+      guard let window = WindowFinder.findWindowAndApp(pid: targetApp.processIdentifier)?.window else {
+        throw ValidationError("No window found for app \(TerminalText.quoteField(app ?? ""))")
       }
       root = window
     } else if let titleFilter = title {
@@ -221,30 +226,29 @@ struct PerformCommand: AsyncParsableCommand {
     }
   }
 
-  private func performTyping(_ inputs: [String], delay: Double) throws {
-    let items = try KeystrokeParser.parseMultiple(inputs)
-    try KeyEmitter.emit(items, delay: delay)
-  }
-
-  private func performKeyPress(_ keyName: String) throws {
+  @MainActor
+  private func performKeyPress(_ keyName: String) async throws {
     guard let key = KeystrokeParser.specialKey(named: keyName) else {
       let validKeys = KeystrokeParser.specialKeyNames.joined(separator: ", ")
       throw ValidationError("Unknown key '\(keyName)'. Valid keys: \(validKeys)")
     }
 
-    try KeyEmitter.emit(Keystroke(key))
+    let processID = try await focusRequestedApp()?.processIdentifier
+    try KeyEmitter.emit(Keystroke(key), to: processID)
 
     print("Pressed: \(keyName)")
   }
 
-  private func performClick(_ coords: String) throws {
+  @MainActor
+  private func performClick(_ coords: String) async throws {
     let (point, _) = try parseCoordinates(coords)
     let x = point.x
     let y = point.y
 
     // Ensure target app is frontmost if specified
-    if let appFilter = app {
-      try ensureAppFrontmost(appFilter)
+    let target = try await focusRequestedApp()
+    if let target {
+      try requireTarget(target, at: point)
     } else if let (window, runningApp) = findWindowAtPoint(point) {
       // Raise and activate the window at coordinates
       AXUIElementPerformAction(window, kAXRaiseAction as CFString)
@@ -259,7 +263,7 @@ struct PerformCommand: AsyncParsableCommand {
     // Move mouse to position first (some apps need this)
     if let moveEvent = CGEvent(mouseEventSource: source, mouseType: .mouseMoved,
                                 mouseCursorPosition: point, mouseButton: .left) {
-      moveEvent.post(tap: .cghidEventTap)
+      post(moveEvent, to: target)
       usleep(10000) // 10ms delay
     }
 
@@ -275,29 +279,32 @@ struct PerformCommand: AsyncParsableCommand {
       throw ValidationError("Failed to create mouse up event")
     }
 
-    mouseDown.post(tap: .cghidEventTap)
+    post(mouseDown, to: target)
     usleep(50000) // 50ms delay between down and up
-    mouseUp.post(tap: .cghidEventTap)
+    post(mouseUp, to: target)
 
     if double {
       usleep(50000) // 50ms delay before second click
-      mouseDown.post(tap: .cghidEventTap)
+      if let target { try requireTarget(target, at: point) }
+      post(mouseDown, to: target)
       usleep(50000)
-      mouseUp.post(tap: .cghidEventTap)
+      post(mouseUp, to: target)
       print("Double-clicked at (\(Int(x)),\(Int(y)))")
     } else {
       print("Clicked at (\(Int(x)),\(Int(y)))")
     }
   }
 
-  private func performMove(_ coords: String) throws {
+  @MainActor
+  private func performMove(_ coords: String) async throws {
     let (point, _) = try parseCoordinates(coords)
     let x = point.x
     let y = point.y
 
     // Ensure target app is frontmost if specified
-    if let appFilter = app {
-      try ensureAppFrontmost(appFilter)
+    let target = try await focusRequestedApp()
+    if let target {
+      try requireTarget(target, at: point)
     } else if let (window, runningApp) = findWindowAtPoint(point) {
       // Raise and activate the window at coordinates
       AXUIElementPerformAction(window, kAXRaiseAction as CFString)
@@ -312,33 +319,19 @@ struct PerformCommand: AsyncParsableCommand {
     if let source = CGEventSource(stateID: .hidSystemState),
        let moveEvent = CGEvent(mouseEventSource: source, mouseType: .mouseMoved,
                                 mouseCursorPosition: point, mouseButton: .left) {
-      moveEvent.post(tap: .cghidEventTap)
+      post(moveEvent, to: target)
     }
 
     print("Moved to (\(Int(x)),\(Int(y)))")
   }
 
-  private func performMenuAction(_ menuPath: String) throws {
+  private func performMenuAction(_ menuPath: String, in app: NSRunningApplication?) throws {
     // Parse menu path: "File > New Window" or just "New Window"
     let components = menuPath.split(separator: ">").map { $0.trimmingCharacters(in: .whitespaces) }
 
     // Get the target app
-    let targetApp: NSRunningApplication
-    if let appFilter = app {
-      try ensureAppFrontmost(appFilter)
-      guard let foundApp = NSWorkspace.shared.runningApplications.first(where: { app in
-        guard let name = app.localizedName, app.activationPolicy == .regular else { return false }
-        return name.localizedCaseInsensitiveContains(appFilter) ||
-               (app.bundleIdentifier?.localizedCaseInsensitiveContains(appFilter) ?? false)
-      }) else {
-        throw ValidationError("No app found matching '\(appFilter)'")
-      }
-      targetApp = foundApp
-    } else {
-      guard let frontmost = NSWorkspace.shared.frontmostApplication else {
-        throw ValidationError("No frontmost application")
-      }
-      targetApp = frontmost
+    guard let targetApp = app ?? NSWorkspace.shared.frontmostApplication else {
+      throw ValidationError("No frontmost application")
     }
 
     let axApp = AXUIElementCreateApplication(targetApp.processIdentifier)
@@ -348,7 +341,7 @@ struct PerformCommand: AsyncParsableCommand {
     guard AXUIElementCopyAttributeValue(axApp, kAXMenuBarAttribute as CFString, &menuBarRef) == .success,
           let menuBar = menuBarRef,
           CFGetTypeID(menuBar) == AXUIElementGetTypeID() else {
-      throw ValidationError("Could not access menu bar for '\(targetApp.localizedName ?? "app")'")
+      throw ValidationError("Could not access menu bar for \(TerminalText.quoteField(targetApp.localizedName ?? "app"))")
     }
 
     let menuBarElement = menuBar as! AXUIElement
@@ -602,10 +595,6 @@ struct PerformCommand: AsyncParsableCommand {
     return value as? String
   }
 
-  private func findWindowByApp(_ appFilter: String) -> AXUIElement? {
-    return WindowFinder.findWindowAndApp(app: appFilter)?.window
-  }
-
   private func findWindowByTitle(_ titleFilter: String) -> AXUIElement? {
     return WindowFinder.findWindowAndApp(title: titleFilter)?.window
   }
@@ -707,25 +696,55 @@ struct PerformCommand: AsyncParsableCommand {
     return CGRect(origin: point, size: sz)
   }
 
-  private func ensureAppFrontmost(_ appName: String) throws {
-    // Check if app is already frontmost
-    if let frontmost = NSWorkspace.shared.frontmostApplication,
-       let frontmostName = frontmost.localizedName,
-       frontmostName.localizedCaseInsensitiveContains(appName) {
-      return
+  @MainActor
+  private func focusRequestedApp() async throws -> NSRunningApplication? {
+    guard let app else { return nil }
+    let workspace = NSWorkspace.shared
+    let target: NSRunningApplication
+    if let running = try WindowFinder.runningApplication(named: app) {
+      target = running
+    } else {
+      let url = workspace.urlForApplication(withBundleIdentifier: app)
+        ?? (app.contains("/") ? nil : ApplicationManager.resolve(app).map { URL(fileURLWithPath: $0) })
+      guard let url else {
+        throw ValidationError("Could not find application \(TerminalText.quoteField(app)). Use its exact name or bundle ID.")
+      }
+      do {
+        target = try await workspace.openApplication(at: url, configuration: .init())
+      } catch {
+        let message = TerminalText.escapeControls(error.localizedDescription)
+        throw ValidationError("Could not open application \(TerminalText.quoteField(app)): \(message)")
+      }
     }
 
-    // Resolve and focus the app
-    guard let appPath = ApplicationManager.resolve(appName) else {
-      throw ValidationError("Could not find application '\(appName)'")
+    if workspace.frontmostApplication?.processIdentifier != target.processIdentifier {
+      target.activate()
+      let deadline = ContinuousClock.now.advanced(by: .milliseconds(500))
+      while workspace.frontmostApplication?.processIdentifier != target.processIdentifier,
+        ContinuousClock.now < deadline, !target.isTerminated
+      {
+        try await Task.sleep(for: .milliseconds(25))
+      }
     }
-
-    let result = try ApplicationManager.openOrFocus(appPath)
-    if result == .invalidPath {
-      throw ValidationError("Invalid application path for '\(appName)'")
+    guard workspace.frontmostApplication?.processIdentifier == target.processIdentifier else {
+      throw ValidationError("Could not focus application \(TerminalText.quoteField(app))")
     }
+    return target
+  }
 
-    // Wait for activation
-    usleep(100000)
+  private func requireTarget(_ target: NSRunningApplication, at point: CGPoint) throws {
+    guard findWindowAtPoint(point)?.1.processIdentifier == target.processIdentifier,
+      NSWorkspace.shared.frontmostApplication?.processIdentifier == target.processIdentifier
+    else {
+      throw ValidationError("Coordinates are outside the focused application \(TerminalText.quoteField(app ?? ""))")
+    }
+  }
+
+  private func post(_ event: CGEvent, to target: NSRunningApplication?) {
+    if let target {
+      event.postToPid(target.processIdentifier)
+    } else {
+      event.post(tap: .cghidEventTap)
+    }
   }
 }

@@ -178,12 +178,12 @@ struct SnapshotCommand: ParsableCommand {
                 let depth = nodeId.components(separatedBy: "-").count - 1
                 let prefix = String(repeating: "  ", count: depth)
                 let role = TerminalText.escapeControls(extractStringValue(node.attributes["AXRole"]) ?? "Unknown")
-                let title = extractStringValue(node.attributes["AXTitle"]).map(TerminalText.escapeControls)
+                let title = extractStringValue(node.attributes["AXTitle"])
 
                 // Print node header
                 print("\(prefix)[\(nodeId)] \(role)", terminator: "")
                 if let title = title, !title.isEmpty {
-                    print(" - \"\(title)\"")
+                    print(" - \(TerminalText.quoteField(title))")
                 } else {
                     print()
                 }
@@ -301,12 +301,12 @@ struct SnapshotCommand: ParsableCommand {
     ) {
         let prefix = String(repeating: "  ", count: indent)
         let role = TerminalText.escapeControls(extractStringValue(node.attributes["AXRole"]) ?? "Unknown")
-        let title = extractStringValue(node.attributes["AXTitle"]).map(TerminalText.escapeControls)
+        let title = extractStringValue(node.attributes["AXTitle"])
 
         // Print node header
         print("\(prefix)[\(node.id)] \(role)", terminator: "")
         if let title = title, !title.isEmpty {
-            print(" - \"\(title)\"", terminator: "")
+            print(" - \(TerminalText.quoteField(title))", terminator: "")
         }
         print()
 
@@ -749,7 +749,7 @@ struct SnapshotCommand: ParsableCommand {
     private func formatValue(_ value: AXSnapshotValue) -> String {
         switch value {
         case .string(let s):
-            return "\"\(s)\""
+            return TerminalText.quoteField(s)
         case .number(let n):
             return "\(n)"
         case .bool(let b):

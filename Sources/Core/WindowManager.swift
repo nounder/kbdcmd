@@ -127,6 +127,7 @@ public class WindowManager {
   }
 
   public func createNewWindowViaMenu(for app: AXUIElement) -> Bool {
+    let deadline = ContinuousClock.now.advanced(by: .milliseconds(200))
     // Get menu bar element
     var menuBar: AnyObject?
     guard AXUIElementCopyAttributeValue(app, kAXMenuBarAttribute as CFString, &menuBar) == .success,
@@ -161,9 +162,7 @@ public class WindowManager {
     let tree = AXTree(root: menuBarElement)
     var fileMenu: AXUIElement?
 
-    tree.traverse { element, depth in
-      guard depth <= 1 else { return .skipChildren }
-
+    tree.traverse(limits: .init(maxDepth: 1, maxNodes: 65, maxChildren: 64, deadline: deadline)) { element, _ in
       if let title = element.get(Ax.titleAttr), title == localizedFileMenu {
         fileMenu = element
         return .stop
@@ -180,7 +179,7 @@ public class WindowManager {
     let fileTree = AXTree(root: fileMenu)
     var foundItem: AXUIElement?
 
-    fileTree.traverse { element, depth in
+    fileTree.traverse(limits: .init(maxDepth: 8, maxNodes: 256, maxChildren: 128, deadline: deadline)) { element, _ in
       // Search by exact menu title (e.g., "New Window" or similar)
       if let itemTitle = element.get(Ax.titleAttr), itemTitle == localizedNewWindow {
         foundItem = element
@@ -190,7 +189,7 @@ public class WindowManager {
       return nil
     }
 
-    if let item = foundItem {
+    if let item = foundItem, ContinuousClock.now < deadline {
       return AXUIElementPerformAction(item, kAXPressAction as CFString) == .success
     }
 

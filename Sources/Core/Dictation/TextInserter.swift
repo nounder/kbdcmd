@@ -5,19 +5,10 @@ public enum TextInserter {
   private static let transientType = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
   private static let concealedType = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
 
-  enum DirectInsertionResult: Equatable {
-    case inserted
-    case unsupported
-    case failed
+  enum InsertionError: LocalizedError {
+    case secureField
 
-    init(writeStatus: AXError) {
-      switch writeStatus {
-      case .success: self = .inserted
-      case .attributeUnsupported, .notImplemented: self = .unsupported
-      // A messaging error can arrive after the app has already inserted text.
-      default: self = .failed
-      }
-    }
+    var errorDescription: String? { "Kbdcmd doesn’t insert dictation into secure text fields." }
   }
 
   struct PasteTarget {
@@ -54,55 +45,30 @@ public enum TextInserter {
     _ text: String, mode: DictationSettings.InsertMode = DictationSettings.insertMode
   ) {
     guard !text.isEmpty else { return }
-    let target = mode == .paste ? nil : focusedElement()
-    let pasteTarget = mode == .paste ? PasteTarget.capture(for: frontmostProcessID) : nil
-    let directResult = insertDirectly(text, into: target)
-    _ = completeInsertion(text, mode: mode, directResult: directResult, target: target, pasteTarget: pasteTarget)
+    switch mode {
+    case .paste:
+      _ = try? paste(text, into: PasteTarget.capture(for: frontmostProcessID))
+    case .type:
+      _ = try? insertDirectly(text, into: focusedElement())
+    }
   }
 
   static func focusedElement() -> AXUIElement? {
     AXUIElementCreateSystemWide().get(Ax.focusedUIElementAttr)
   }
 
-  static func insertDirectly(_ text: String, into target: AXUIElement?) -> DirectInsertionResult {
-    guard !text.isEmpty, let target, isFocused(target),
-      target.get(Ax.subroleAttr) != kAXSecureTextFieldSubrole,
-      target.get(Ax.enabledAttr) != false
-    else { return .failed }
+  static func insertDirectly(_ text: String, into target: AXUIElement?) throws -> Bool {
+    guard !text.isEmpty else { return true }
+    guard let target, isFocused(target) else { return false }
+    try requireNonSecureField(target.get(Ax.subroleAttr))
+    guard target.get(Ax.enabledAttr) != false else { return false }
 
     let attribute = kAXSelectedTextAttribute as CFString
     var settable = DarwinBoolean(false)
-    switch AXUIElementIsAttributeSettable(target, attribute, &settable) {
-    case .success where settable.boolValue:
-      guard isFocused(target) else { return .failed }
-      return DirectInsertionResult(writeStatus: AXUIElementSetAttributeValue(target, attribute, text as CFString))
-    case .success, .attributeUnsupported, .notImplemented, .noValue:
-      return .unsupported
-    default:
-      return .failed
-    }
-  }
-
-  static func completeInsertion(
-    _ text: String, mode: DictationSettings.InsertMode,
-    directResult: DirectInsertionResult, target: AXUIElement?, pasteTarget: PasteTarget? = nil
-  ) -> Bool {
-    guard !text.isEmpty else { return true }
-    if mode == .paste {
-      guard let pasteTarget else { return false }
-      return paste(text, into: pasteTarget)
-    }
-    if directResult == .inserted { return true }
-    guard mode == .automatic, directResult == .unsupported, let target else { return false }
-
-    guard let role = target.get(Ax.roleAttr),
-      [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole].contains(role),
-      target.get(Ax.subroleAttr) != kAXSecureTextFieldSubrole,
-      target.get(Ax.enabledAttr) != false
+    guard AXUIElementIsAttributeSettable(target, attribute, &settable) == .success,
+      settable.boolValue, isFocused(target)
     else { return false }
-    var processID: pid_t = 0
-    guard AXUIElementGetPid(target, &processID) == .success, processID > 0 else { return false }
-    return paste(text, into: PasteTarget(processID: processID, window: nil, element: target))
+    return AXUIElementSetAttributeValue(target, attribute, text as CFString) == .success
   }
 
   private static func isFocused(_ target: AXUIElement) -> Bool {
@@ -115,13 +81,19 @@ public enum TextInserter {
   }
 
   static func paste(
-    _ text: String, into target: PasteTarget, using pasteboard: NSPasteboard = .general
-  ) -> Bool {
+    _ text: String, into target: PasteTarget?, using pasteboard: NSPasteboard = .general
+  ) throws -> Bool {
+    guard !text.isEmpty else { return true }
+    guard let target, target.processID == frontmostProcessID else { return false }
+    let focusedTarget = PasteTarget(
+      processID: target.processID, window: target.window, element: target.element ?? focusedElement())
+    try requireNonSecureField(focusedTarget.element?.get(Ax.subroleAttr))
+
     let originalChangeCount = pasteboard.changeCount
     let items = pasteboard.pasteboardItems ?? []
-    guard !hasProtectedClipboardContents(items), target.processID == frontmostProcessID else { return false }
+    guard !hasProtectedClipboardContents(items) else { return false }
     let saved = snapshot(items)
-    guard target.isStillFocused(), pasteboard.changeCount == originalChangeCount else { return false }
+    guard focusedTarget.isStillFocused(), pasteboard.changeCount == originalChangeCount else { return false }
 
     let clearedChangeCount = pasteboard.clearContents()
     let item = NSPasteboardItem()
@@ -143,6 +115,10 @@ public enum TextInserter {
       restore(saved, to: pasteboard, ifChangeCountIs: ourChangeCount)
     }
     return true
+  }
+
+  static func requireNonSecureField(_ subrole: String?) throws {
+    if subrole == kAXSecureTextFieldSubrole { throw InsertionError.secureField }
   }
 
   private static func snapshot(_ items: [NSPasteboardItem]) -> [[NSPasteboard.PasteboardType: Data]] {

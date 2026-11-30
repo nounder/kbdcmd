@@ -204,7 +204,7 @@ public struct KeyEmitter {
     try emit(keystroke, to: nil)
   }
 
-  static func emit(_ keystroke: Keystroke, to processID: pid_t?) throws {
+  public static func emit(_ keystroke: Keystroke, to processID: pid_t?) throws {
     guard let source = CGEventSource(stateID: .hidSystemState) else {
       throw EmitError.noEventSource
     }
@@ -237,14 +237,14 @@ public struct KeyEmitter {
     }
   }
 
-  public static func emit(_ sequence: KeySequence, delay: Double = 0.05) throws {
+  public static func emit(_ sequence: KeySequence, delay: Double = 0.05, to processID: pid_t? = nil) throws {
     for (index, item) in sequence.items.enumerated() {
       switch item {
       case .stroke(let keystroke):
-        try emit(keystroke)
+        try emit(keystroke, to: processID)
       case .text(let text):
         for char in text {
-          try emit(Keystroke(.char(char)))
+          try emit(Keystroke(.char(char)), to: processID)
         }
       case .wait(let seconds):
         sleepSeconds(seconds)
@@ -256,8 +256,8 @@ public struct KeyEmitter {
     }
   }
 
-  public static func emit(_ items: [KeySequence.Item], delay: Double = 0.05) throws {
-    try emit(KeySequence(items), delay: delay)
+  public static func emit(_ items: [KeySequence.Item], delay: Double = 0.05, to processID: pid_t? = nil) throws {
+    try emit(KeySequence(items), delay: delay, to: processID)
   }
 }
 

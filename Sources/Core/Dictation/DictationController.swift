@@ -358,7 +358,7 @@ public final class DictationController {
       guard let self else { return }
       do {
         // Remember the target before inference. Accessibility calls run off the event tap.
-        let target = insertMode == .paste ? nil : TextInserter.focusedElement()
+        let target = insertMode == .type ? TextInserter.focusedElement() : nil
         let pasteTarget = TextInserter.PasteTarget.capture(for: pasteProcessID)
         try await self.ensureModelsReady()
         let text =
@@ -366,12 +366,11 @@ public final class DictationController {
           ? try await ParakeetTranscriber.shared.finishPreviewSession(samples: samples)
           : try await ParakeetTranscriber.shared.transcribe(samples)
         try Task.checkCancellation()
-        let directResult = TextInserter.insertDirectly(text, into: target)
-        await MainActor.run {
+        let insertedDirectly = insertMode == .type ? try TextInserter.insertDirectly(text, into: target) : false
+        try await MainActor.run {
           guard !Task.isCancelled else { return }
-          if TextInserter.completeInsertion(
-            text, mode: insertMode, directResult: directResult, target: target, pasteTarget: pasteTarget
-          ) {
+          let inserted = insertMode == .paste ? try TextInserter.paste(text, into: pasteTarget) : insertedDirectly
+          if inserted {
             self.overlay.hide()
           } else {
             self.overlay.showInsertionFailure(transcript: text)

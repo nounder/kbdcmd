@@ -561,7 +561,6 @@ struct SettingsView: View {
 
   private var insertionModeDescription: String {
     switch settings.dictationInsertMode {
-    case .automatic: return "Try direct insertion first and use the clipboard when the field requires it."
     case .paste: return "Use the clipboard to paste into the active app."
     case .type: return "Keep the clipboard untouched. Copy the transcript if the field doesn’t support direct insertion."
     }
