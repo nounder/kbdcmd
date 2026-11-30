@@ -10,12 +10,63 @@ enum AXTraversalAction {
 
 // MARK: - AXTree
 
-class AXTree {
-  struct Limits {
+public class AXTree {
+  public struct Limits {
     let maxDepth: Int
     let maxNodes: Int
     let maxChildren: Int
     let deadline: ContinuousClock.Instant
+
+    public init(maxDepth: Int, maxNodes: Int, maxChildren: Int, deadline: ContinuousClock.Instant) {
+      self.maxDepth = maxDepth
+      self.maxNodes = maxNodes
+      self.maxChildren = maxChildren
+      self.deadline = deadline
+    }
+  }
+
+  public struct Budget {
+    private let limits: Limits
+    private var visited: Set<AXUIElement> = []
+    private var truncated = false
+
+    public init(limits: Limits) {
+      self.limits = limits
+    }
+
+    var hasTimeRemaining: Bool { ContinuousClock.now < limits.deadline }
+
+    public var canVisitMore: Bool { visited.count < limits.maxNodes && hasTimeRemaining }
+
+    public var isIncomplete: Bool { truncated || !hasTimeRemaining }
+
+    public mutating func visit(_ element: AXUIElement, depth: Int) -> Bool {
+      guard !visited.contains(element) else { return false }
+      guard depth <= limits.maxDepth, canVisitMore else {
+        truncated = true
+        return false
+      }
+      return visited.insert(element).inserted
+    }
+
+    public mutating func children(
+      of element: AXUIElement, depth: Int, attribute: String = kAXChildrenAttribute, firstOnly: Bool = false
+    ) -> [AXUIElement] {
+      guard depth < limits.maxDepth, canVisitMore, limits.maxChildren > 0 else {
+        truncated = true
+        return []
+      }
+
+      let count = min(limits.maxChildren, limits.maxNodes - visited.count, Int.max - 1)
+      // Read one extra entry to tell a complete search from a truncated one.
+      var values: CFArray?
+      guard AXUIElementCopyAttributeValues(element, attribute as CFString, 0, firstOnly ? 1 : count + 1, &values)
+        == .success, let children = values as? [AXUIElement]
+      else { return [] }
+
+      if !firstOnly, children.count > count { truncated = true }
+      return Array(children.prefix(firstOnly ? 1 : count))
+    }
   }
 
   let root: AXUIElement
@@ -28,11 +79,11 @@ class AXTree {
   /// Visitor returns AXTraversalAction to control flow (nil = continue)
   func traverse(limits: Limits? = nil, _ visitor: (AXUIElement, Int) -> AXTraversalAction?) {
     var queue: [(AXUIElement, Int)] = [(root, 0)]
-    var visited = 0
+    var budget = limits.map(Budget.init)
 
     while let (element, depth) = queue.popLast() {
-      if let limits, visited >= limits.maxNodes || ContinuousClock.now >= limits.deadline { return }
-      visited += 1
+      if budget?.canVisitMore == false { return }
+      if budget?.visit(element, depth: depth) == false { continue }
       let action = visitor(element, depth) ?? .continue
 
       if action == .stop {
@@ -41,16 +92,8 @@ class AXTree {
 
       if action == .continue {
         let childElements: [AXUIElement]
-        if let limits {
-          guard depth < limits.maxDepth, visited < limits.maxNodes,
-            ContinuousClock.now < limits.deadline
-          else { continue }
-          var children: CFArray?
-          let count = min(limits.maxChildren, limits.maxNodes - visited)
-          guard count > 0, AXUIElementCopyAttributeValues(
-            element, kAXChildrenAttribute as CFString, 0, count, &children
-          ) == .success else { continue }
-          childElements = Array((children as? [AXUIElement] ?? []).prefix(count))
+        if let boundedChildren = budget?.children(of: element, depth: depth) {
+          childElements = boundedChildren
         } else {
           var children: CFTypeRef?
           guard AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &children)

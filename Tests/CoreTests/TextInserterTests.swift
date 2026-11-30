@@ -16,6 +16,19 @@ struct TextInserterTests {
     try TextInserter.requireNonSecureField(nil)
   }
 
+  @MainActor @Test func secureKeyboardInputBlocksClipboardInsertion() throws {
+    let pasteboard = NSPasteboard.withUniqueName()
+    defer { pasteboard.releaseGlobally() }
+    try #require(pasteboard.setString("existing text", forType: .string))
+    let changeCount = pasteboard.changeCount
+
+    #expect(throws: TextInserter.InsertionError.secureInput) {
+      try TextInserter.paste("sample transcript", into: nil, using: pasteboard, secureInputEnabled: { true })
+    }
+    #expect(pasteboard.changeCount == changeCount)
+    #expect(pasteboard.string(forType: .string) == "existing text")
+  }
+
   @Test func pasteRecognizesConcealedAndTransientClipboardItems() {
     let plain = NSPasteboardItem()
     plain.setString("sample", forType: .string)
@@ -39,7 +52,7 @@ struct TextInserterTests {
 
     let target = TextInserter.PasteTarget(
       processID: TextInserter.frontmostProcessID ?? getpid(), window: nil, element: AXUIElementCreateSystemWide())
-    #expect(try !TextInserter.paste("sample transcript", into: target, using: pasteboard))
+    #expect(try !TextInserter.paste("sample transcript", into: target, using: pasteboard, secureInputEnabled: { false }))
     #expect(pasteboard.changeCount == changeCount)
     #expect(pasteboard.string(forType: .string) == "dummy password")
   }
@@ -51,8 +64,8 @@ struct TextInserterTests {
     let changeCount = pasteboard.changeCount
     let target = TextInserter.PasteTarget(processID: .max, window: nil, element: nil)
 
-    #expect(try !TextInserter.paste("sample transcript", into: target, using: pasteboard))
-    #expect(try !TextInserter.paste("sample transcript", into: nil, using: pasteboard))
+    #expect(try !TextInserter.paste("sample transcript", into: target, using: pasteboard, secureInputEnabled: { false }))
+    #expect(try !TextInserter.paste("sample transcript", into: nil, using: pasteboard, secureInputEnabled: { false }))
     #expect(pasteboard.changeCount == changeCount)
     #expect(pasteboard.string(forType: .string) == "existing text")
   }

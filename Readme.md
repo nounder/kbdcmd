@@ -67,7 +67,7 @@ The **Cancel shortcut** discards a recording without inserting text. It defaults
 
 ### Text insertion
 
-Under **Insert text using**, **Clipboard paste** is the default. Choose **Direct insertion** to keep dictated text off the clipboard during insertion. If the field can't accept the text, the dictation overlay offers **Copy transcript** for manual paste. Kbdcmd blocks insertion into recognized secure text fields.
+Under **Insert text using**, **Clipboard paste** is the default. Choose **Direct insertion** to keep dictated text off the clipboard during insertion. If the field can't accept the text, the dictation overlay offers **Copy transcript** for manual paste. Kbdcmd blocks insertion into recognized secure text fields and blocks clipboard paste while macOS Secure Event Input is active.
 
 With **Clipboard paste**, the transcript briefly goes on the general clipboard, where clipboard managers may keep a copy. Kbdcmd restores the previous contents after about 300 ms if the clipboard has stayed unchanged since it added the transcript. An app that reads the clipboard after the restore may paste the previous contents. If you switch apps during transcription in **Clipboard paste** mode, the overlay offers **Copy transcript**.
 

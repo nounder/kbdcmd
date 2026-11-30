@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 import Foundation
 
 public enum TextInserter {
@@ -7,8 +8,14 @@ public enum TextInserter {
 
   enum InsertionError: LocalizedError {
     case secureField
+    case secureInput
 
-    var errorDescription: String? { "Kbdcmd doesn’t insert dictation into secure text fields." }
+    var errorDescription: String? {
+      switch self {
+      case .secureField: return "Kbdcmd doesn’t insert dictation into secure text fields."
+      case .secureInput: return "Secure keyboard input is active. Finish entering sensitive text and try again."
+      }
+    }
   }
 
   struct PasteTarget {
@@ -41,6 +48,7 @@ public enum TextInserter {
   static var frontmostProcessID: pid_t? { NSWorkspace.shared.frontmostApplication?.processIdentifier }
 
   // Clipboard paste must run on the main thread for layout-dependent key emission.
+  @MainActor
   public static func insert(
     _ text: String, mode: DictationSettings.InsertMode = DictationSettings.insertMode
   ) {
@@ -80,10 +88,13 @@ public enum TextInserter {
     items.contains { $0.types.contains(concealedType) || $0.types.contains(transientType) }
   }
 
+  @MainActor
   static func paste(
-    _ text: String, into target: PasteTarget?, using pasteboard: NSPasteboard = .general
+    _ text: String, into target: PasteTarget?, using pasteboard: NSPasteboard = .general,
+    secureInputEnabled: () -> Bool = IsSecureEventInputEnabled
   ) throws -> Bool {
     guard !text.isEmpty else { return true }
+    try requireNonSecureInput(secureInputEnabled())
     guard let target, target.processID == frontmostProcessID else { return false }
     let focusedTarget = PasteTarget(
       processID: target.processID, window: target.window, element: target.element ?? focusedElement())
@@ -94,6 +105,7 @@ public enum TextInserter {
     guard !hasProtectedClipboardContents(items) else { return false }
     let saved = snapshot(items)
     guard focusedTarget.isStillFocused(), pasteboard.changeCount == originalChangeCount else { return false }
+    try requireNonSecureInput(secureInputEnabled())
 
     let clearedChangeCount = pasteboard.clearContents()
     let item = NSPasteboardItem()
@@ -119,6 +131,10 @@ public enum TextInserter {
 
   static func requireNonSecureField(_ subrole: String?) throws {
     if subrole == kAXSecureTextFieldSubrole { throw InsertionError.secureField }
+  }
+
+  private static func requireNonSecureInput(_ enabled: Bool) throws {
+    if enabled { throw InsertionError.secureInput }
   }
 
   private static func snapshot(_ items: [NSPasteboardItem]) -> [[NSPasteboard.PasteboardType: Data]] {

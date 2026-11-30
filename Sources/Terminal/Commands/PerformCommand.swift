@@ -195,7 +195,8 @@ struct PerformCommand: AsyncParsableCommand {
     if debug {
       print("Looking for action '\(actionName)' at (\(Int(x)),\(Int(y)))")
     }
-    let (element, availableActions) = findElementAtPoint(root: root, point: point, action: actionName, targetBounds: targetBounds, debug: debug)
+    let (element, availableActions) = try findElementAtPoint(
+      root: root, point: point, action: actionName, targetBounds: targetBounds, debug: debug)
     guard let element = element else {
       if availableActions.isEmpty {
         throw ValidationError("No element found at (\(Int(x)),\(Int(y)))")
@@ -328,6 +329,9 @@ struct PerformCommand: AsyncParsableCommand {
   private func performMenuAction(_ menuPath: String, in app: NSRunningApplication?) throws {
     // Parse menu path: "File > New Window" or just "New Window"
     let components = menuPath.split(separator: ">").map { $0.trimmingCharacters(in: .whitespaces) }
+    var budget = AXTree.Budget(limits: .init(
+      maxDepth: 24, maxNodes: 1_024, maxChildren: 256,
+      deadline: ContinuousClock.now.advanced(by: .seconds(2))))
 
     // Get the target app
     guard let targetApp = app ?? NSWorkspace.shared.frontmostApplication else {
@@ -346,24 +350,25 @@ struct PerformCommand: AsyncParsableCommand {
 
     let menuBarElement = menuBar as! AXUIElement
 
-    // Get menu bar items (top-level menus like File, Edit, etc.)
-    var menuBarItemsRef: AnyObject?
-    guard AXUIElementCopyAttributeValue(menuBarElement, kAXChildrenAttribute as CFString, &menuBarItemsRef) == .success,
-          let menuBarItems = menuBarItemsRef as? [AXUIElement] else {
-      throw ValidationError("Could not get menu bar items")
+    guard budget.visit(menuBarElement, depth: 0) else {
+      throw ValidationError("Accessibility menu search reached its limit.")
     }
+    let menuBarItems = budget.children(of: menuBarElement, depth: 0)
 
     // Find the menu item
     let menuItem: AXUIElement?
 
     if components.count == 1 {
       // Search all menus for the item
-      menuItem = findMenuItemByName(components[0], in: menuBarItems)
+      menuItem = findMenuItemByName(components[0], in: menuBarItems, budget: &budget)
     } else {
       // Navigate through the menu path
-      menuItem = findMenuItemByPath(components, in: menuBarItems)
+      menuItem = findMenuItemByPath(components[...], in: menuBarItems, depth: 1, budget: &budget)
     }
 
+    guard !budget.isIncomplete else {
+      throw ValidationError("Accessibility menu search reached its limit. Try a more specific menu path.")
+    }
     guard let item = menuItem else {
       throw ValidationError("Menu item '\(menuPath)' not found")
     }
@@ -384,114 +389,57 @@ struct PerformCommand: AsyncParsableCommand {
     print("Performed menu action: \(menuPath)")
   }
 
-  private func findMenuItemByName(_ name: String, in menuBarItems: [AXUIElement]) -> AXUIElement? {
-    // Skip the Apple menu (first item) and search through all menus
+  private func findMenuItemByName(
+    _ name: String, in menuBarItems: [AXUIElement], budget: inout AXTree.Budget
+  ) -> AXUIElement? {
     for menuBarItem in menuBarItems {
-      // Get the menu for this menu bar item
-      var menuRef: AnyObject?
-      guard AXUIElementCopyAttributeValue(menuBarItem, kAXChildrenAttribute as CFString, &menuRef) == .success,
-            let menus = menuRef as? [AXUIElement],
-            let menu = menus.first else {
-        continue
-      }
-
-      // Search this menu's items
-      if let found = searchMenuForItem(name, in: menu) {
+      guard !budget.isIncomplete else { return nil }
+      guard budget.visit(menuBarItem, depth: 1),
+        let menu = budget.children(of: menuBarItem, depth: 1, firstOnly: true).first
+      else { continue }
+      if let found = searchMenuForItem(name, in: menu, depth: 2, budget: &budget) {
         return found
       }
     }
     return nil
   }
 
-  private func searchMenuForItem(_ name: String, in menu: AXUIElement) -> AXUIElement? {
-    var childrenRef: AnyObject?
-    guard AXUIElementCopyAttributeValue(menu, kAXChildrenAttribute as CFString, &childrenRef) == .success,
-          let children = childrenRef as? [AXUIElement] else {
-      return nil
-    }
-
-    for child in children {
-      // Get the title
-      var titleRef: AnyObject?
-      if AXUIElementCopyAttributeValue(child, kAXTitleAttribute as CFString, &titleRef) == .success,
-         let title = titleRef as? String {
-        if title.localizedCaseInsensitiveCompare(name) == .orderedSame {
-          return child
-        }
+  private func searchMenuForItem(
+    _ name: String, in menu: AXUIElement, depth: Int, budget: inout AXTree.Budget
+  ) -> AXUIElement? {
+    guard !budget.isIncomplete, budget.visit(menu, depth: depth) else { return nil }
+    let items = budget.children(of: menu, depth: depth)
+    for item in items {
+      guard !budget.isIncomplete else { return nil }
+      guard budget.visit(item, depth: depth + 1) else { continue }
+      if item.get(Ax.titleAttr)?.localizedCaseInsensitiveCompare(name) == .orderedSame {
+        return item
       }
-
-      // Check for submenu
-      var submenuRef: AnyObject?
-      if AXUIElementCopyAttributeValue(child, kAXChildrenAttribute as CFString, &submenuRef) == .success,
-         let submenus = submenuRef as? [AXUIElement],
-         let submenu = submenus.first {
-        if let found = searchMenuForItem(name, in: submenu) {
-          return found
-        }
+      if let submenu = budget.children(of: item, depth: depth + 1, firstOnly: true).first,
+        let found = searchMenuForItem(name, in: submenu, depth: depth + 2, budget: &budget)
+      {
+        return found
       }
     }
     return nil
   }
 
-  private func findMenuItemByPath(_ components: [String], in menuBarItems: [AXUIElement]) -> AXUIElement? {
-    guard !components.isEmpty else { return nil }
+  private func findMenuItemByPath(
+    _ components: ArraySlice<String>, in items: [AXUIElement], depth: Int, budget: inout AXTree.Budget
+  ) -> AXUIElement? {
+    guard let name = components.first else { return nil }
+    for item in items {
+      guard !budget.isIncomplete else { return nil }
+      guard budget.visit(item, depth: depth),
+        item.get(Ax.titleAttr)?.localizedCaseInsensitiveCompare(name) == .orderedSame
+      else { continue }
+      if components.count == 1 { return item }
 
-    let menuName = components[0]
-
-    // Find the top-level menu
-    for menuBarItem in menuBarItems {
-      var titleRef: AnyObject?
-      if AXUIElementCopyAttributeValue(menuBarItem, kAXTitleAttribute as CFString, &titleRef) == .success,
-         let title = titleRef as? String,
-         title.localizedCaseInsensitiveCompare(menuName) == .orderedSame {
-
-        // Get the menu
-        var menuRef: AnyObject?
-        guard AXUIElementCopyAttributeValue(menuBarItem, kAXChildrenAttribute as CFString, &menuRef) == .success,
-              let menus = menuRef as? [AXUIElement],
-              let menu = menus.first else {
-          return nil
-        }
-
-        if components.count == 1 {
-          return menuBarItem
-        }
-
-        // Navigate the remaining path
-        return navigateMenuPath(Array(components.dropFirst()), in: menu)
-      }
-    }
-    return nil
-  }
-
-  private func navigateMenuPath(_ components: [String], in menu: AXUIElement) -> AXUIElement? {
-    guard !components.isEmpty else { return nil }
-
-    var childrenRef: AnyObject?
-    guard AXUIElementCopyAttributeValue(menu, kAXChildrenAttribute as CFString, &childrenRef) == .success,
-          let children = childrenRef as? [AXUIElement] else {
-      return nil
-    }
-
-    let targetName = components[0]
-
-    for child in children {
-      var titleRef: AnyObject?
-      if AXUIElementCopyAttributeValue(child, kAXTitleAttribute as CFString, &titleRef) == .success,
-         let title = titleRef as? String,
-         title.localizedCaseInsensitiveCompare(targetName) == .orderedSame {
-
-        if components.count == 1 {
-          return child
-        }
-
-        // Navigate into submenu
-        var submenuRef: AnyObject?
-        if AXUIElementCopyAttributeValue(child, kAXChildrenAttribute as CFString, &submenuRef) == .success,
-           let submenus = submenuRef as? [AXUIElement],
-           let submenu = submenus.first {
-          return navigateMenuPath(Array(components.dropFirst()), in: submenu)
-        }
+      if let menu = budget.children(of: item, depth: depth, firstOnly: true).first,
+        budget.visit(menu, depth: depth + 1)
+      {
+        let children = budget.children(of: menu, depth: depth + 1)
+        return findMenuItemByPath(components.dropFirst(), in: children, depth: depth + 2, budget: &budget)
       }
     }
     return nil
@@ -530,18 +478,22 @@ struct PerformCommand: AsyncParsableCommand {
     }
   }
 
-  private func findElementAtPoint(root: AXUIElement, point: CGPoint, action: String, targetBounds: CGRect? = nil, debug: Bool = false) -> (element: AXUIElement?, availableActions: [String]) {
+  private func findElementAtPoint(
+    root: AXUIElement, point: CGPoint, action: String, targetBounds: CGRect? = nil, debug: Bool = false
+  ) throws -> (element: AXUIElement?, availableActions: [String]) {
     var bestMatch: AXUIElement? = nil
     var bestArea: CGFloat = CGFloat.infinity
     var bestMatchActions: [String] = []
 
-    var stack: [AXUIElement] = [root]
+    var budget = AXTree.Budget(limits: .init(
+      maxDepth: 96, maxNodes: 5_000, maxChildren: 1_024,
+      deadline: ContinuousClock.now.advanced(by: .seconds(3))))
+    var stack: [(AXUIElement, Int)] = [(root, 0)]
 
-    while let element = stack.popLast() {
+    while let (element, depth) = stack.popLast(), !budget.isIncomplete {
+      guard budget.visit(element, depth: depth) else { continue }
       // Get bounds first
-      if let bounds = getBounds(element) {
-        let actions = getActions(element)
-
+      if let bounds = getBounds(element), !budget.isIncomplete {
         // When targetBounds is provided, search by bounds matching (for off-screen elements)
         // Otherwise, use point containment
         let shouldCheck: Bool
@@ -555,13 +507,13 @@ struct PerformCommand: AsyncParsableCommand {
           shouldCheck = bounds.contains(point)
         }
 
-        if debug && shouldCheck {
-          let role = TerminalText.escapeControls(getRole(element) ?? "unknown")
-          let displayActions = actions.map { TerminalText.escapeControls($0) }
-          print("  [\(role)] bounds=\(Int(bounds.origin.x)),\(Int(bounds.origin.y)),\(Int(bounds.width)),\(Int(bounds.height)) actions=\(displayActions) MATCH")
-        }
-
         if shouldCheck {
+          let actions = getActions(element)
+          if debug {
+            let role = TerminalText.escapeControls(getRole(element) ?? "unknown")
+            let displayActions = actions.map { TerminalText.escapeControls($0) }
+            print("  [\(role)] bounds=\(Int(bounds.origin.x)),\(Int(bounds.origin.y)),\(Int(bounds.width)),\(Int(bounds.height)) actions=\(displayActions) MATCH")
+          }
           // Prefer smaller elements (more specific)
           let area = bounds.width * bounds.height
           if area < bestArea {
@@ -573,14 +525,16 @@ struct PerformCommand: AsyncParsableCommand {
 
         // When searching by bounds, traverse entire tree; otherwise only traverse if point is contained
         if targetBounds != nil || bounds.contains(point) {
-          let children = getChildren(element)
-          for child in children {
-            stack.append(child)
+          for child in budget.children(of: element, depth: depth) {
+            stack.append((child, depth + 1))
           }
         }
       }
     }
 
+    guard !budget.isIncomplete else {
+      throw ValidationError("Accessibility search reached its limit. Try a point in the target window.")
+    }
     if let match = bestMatch, bestMatchActions.contains(action) {
       return (match, bestMatchActions)
     }
@@ -653,14 +607,6 @@ struct PerformCommand: AsyncParsableCommand {
     }
 
     return nil
-  }
-
-  private func getChildren(_ element: AXUIElement) -> [AXUIElement] {
-    var value: AnyObject?
-    guard AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &value) == .success else {
-      return []
-    }
-    return (value as? [AXUIElement]) ?? []
   }
 
   private func getActions(_ element: AXUIElement) -> [String] {
