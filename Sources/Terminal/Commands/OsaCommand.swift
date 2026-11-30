@@ -135,14 +135,14 @@ struct OsaCommand: ParsableCommand {
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
 
     if showAll {
-      print(String(decoding: try encoder.encode(sdef), as: UTF8.self))
+      print(TerminalText.escapeJSON(try encoder.encode(sdef)))
     } else {
       let filtered = FilteredSdef(
         commands: commands ? sdef.commands : nil,
         classes: classes ? sdef.classes : nil,
         properties: properties ? sdef.properties : nil
       )
-      print(String(decoding: try encoder.encode(filtered), as: UTF8.self))
+      print(TerminalText.escapeJSON(try encoder.encode(filtered)))
     }
   }
 

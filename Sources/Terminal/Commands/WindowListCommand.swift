@@ -23,10 +23,7 @@ struct WindowListCommand: ParsableCommand {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
 
-        let jsonData = try encoder.encode(windows)
-        if let jsonString = String(data: jsonData, encoding: .utf8) {
-            print(jsonString)
-        }
+        print(TerminalText.escapeJSON(try encoder.encode(windows)))
     }
 
     private func getWindows() -> [WindowOutput] {

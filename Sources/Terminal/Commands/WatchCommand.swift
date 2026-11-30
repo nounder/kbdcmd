@@ -545,11 +545,10 @@ private struct WatchNotification {
       }
     }
 
-    guard let data = try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys]),
-          let json = String(data: data, encoding: .utf8) else {
+    guard let data = try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys]) else {
       return "{}"
     }
-    return json
+    return TerminalText.escapeJSON(data)
   }
 
   private func truncate(_ string: String, max: Int) -> String {

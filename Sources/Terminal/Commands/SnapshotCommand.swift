@@ -452,10 +452,7 @@ struct SnapshotCommand: ParsableCommand {
             let timingMap = buildTimingMap(snapshot.timings)
             let enrichedOutput = createEnrichedOutput(
                 snapshot: snapshot, timingMap: timingMap, attributeFilter: attributeFilter)
-            let jsonData = try encoder.encode(enrichedOutput)
-            if let jsonString = String(data: jsonData, encoding: .utf8) {
-                print(jsonString)
-            }
+            print(TerminalText.escapeJSON(try encoder.encode(enrichedOutput)))
         } else {
             // Standard output without timing
             let outputSnapshot: AXSnapshot
@@ -465,10 +462,7 @@ struct SnapshotCommand: ParsableCommand {
                 outputSnapshot = snapshot
             }
 
-            let jsonData = try encoder.encode(outputSnapshot)
-            if let jsonString = String(data: jsonData, encoding: .utf8) {
-                print(jsonString)
-            }
+            print(TerminalText.escapeJSON(try encoder.encode(outputSnapshot)))
         }
     }
 
@@ -715,13 +709,10 @@ struct SnapshotCommand: ParsableCommand {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
 
-        let jsonData = try encoder.encode(flatNode)
-        if let jsonString = String(data: jsonData, encoding: .utf8) {
-            // Indent each line by 2 spaces for array formatting
-            let indented = jsonString.split(separator: "\n").map { "  \($0)" }.joined(
-                separator: "\n")
-            print(indented, terminator: "")
-        }
+        let json = TerminalText.escapeJSON(try encoder.encode(flatNode))
+        // Indent each line by 2 spaces for array formatting
+        let indented = json.split(separator: "\n").map { "  \($0)" }.joined(separator: "\n")
+        print(indented, terminator: "")
     }
 
     // MARK: - Helper Functions
