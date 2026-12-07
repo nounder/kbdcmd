@@ -18,11 +18,13 @@ public struct WaveformBars: View {
 
   private let levels: [Float]
   private let frozen: Bool
+  private let tint: Color
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-  public init(levels: [Float], frozen: Bool) {
+  public init(levels: [Float], frozen: Bool, tint: Color = .accentColor) {
     self.levels = levels
     self.frozen = frozen
+    self.tint = tint
   }
 
   public var body: some View {
@@ -39,7 +41,7 @@ public struct WaveformBars: View {
           let index = firstLevelIndex + position
           let level = index < 0 ? 0 : levels[index]
           Capsule()
-            .fill(frozen ? Color.secondary.opacity(0.4) : Color.accentColor)
+            .fill(frozen ? Color.secondary.opacity(0.4) : tint)
             .frame(
               width: barWidth,
               height: minHeight + CGFloat(level) * (geo.size.height - minHeight))

@@ -20,8 +20,14 @@ public struct MeetingAudioWindow: Sendable {
   let tracks: [MeetingAudioSource: [Float]]
   let playbackHistory: [Float]
   let microphoneHistory: [Float]
+  fileprivate let captureStartSample: Int
+  fileprivate let bufferStartSample: Int
   public let frameCount: Int
   public let revision: UInt
+
+  func elapsedSample(atEncoderFrame frame: Int) -> Int {
+    max(captureStartSample, bufferStartSample + frame * ParakeetConstants.samplesPerEncoderFrame)
+  }
 }
 
 // Keep both sources on the same timeline while retaining independent samples.
@@ -29,7 +35,10 @@ public struct MeetingAudioWindow: Sendable {
 struct MeetingAudioBuffer {
   static let sampleRate = ParakeetConstants.sampleRate
   static let maximumFrames = 30 * sampleRate
+  private static let alignmentPadding = sampleRate / 4
 
+  private let captureStartSample: Int
+  private var bufferStartSample: Int
   private var firstFrame: Int64?
   private var pending: [MeetingAudioSource: [Float]] = [:]
   private var history: [MeetingAudioSource: [Float]] = [:]
@@ -37,13 +46,21 @@ struct MeetingAudioBuffer {
   private var revision: UInt = 0
   private(set) var exceededCapacity = false
 
+  init(startingAtSample: Int = 0) {
+    captureStartSample = startingAtSample
+    // The leading alignment space comes before this capture's elapsed time.
+    bufferStartSample = startingAtSample - Self.alignmentPadding
+  }
+
+  var endSample: Int { max(captureStartSample, bufferStartSample + endOffset) }
+
   mutating func append(
     _ samples: UnsafeBufferPointer<Float>, from source: MeetingAudioSource, at timestamp: CMTime
   ) {
     guard timestamp.isNumeric, samples.count > 0, !exceededCapacity else { return }
     let frame = timestamp.convertScale(Int32(Self.sampleRate), method: .roundHalfAwayFromZero).value
     // Allow the other source to deliver an earlier first packet.
-    let (initialFrame, initialOverflow) = frame.subtractingReportingOverflow(Int64(Self.sampleRate / 4))
+    let (initialFrame, initialOverflow) = frame.subtractingReportingOverflow(Int64(Self.alignmentPadding))
     guard !initialOverflow else { return }
     let origin = firstFrame ?? initialFrame
     let (offset, overflow) = frame.subtractingReportingOverflow(origin)
@@ -74,7 +91,7 @@ struct MeetingAudioBuffer {
 
   func snapshot(finishing: Bool) -> MeetingAudioWindow {
     // Give the other source time to deliver packets for the same interval.
-    let holdback = finishing ? 0 : Self.sampleRate / 4
+    let holdback = finishing ? 0 : Self.alignmentPadding
     let count = min(max(endOffset - holdback, 0), ParakeetConstants.maxModelSamples)
     let tracks = pending.mapValues { samples in
       var track = Array(samples.prefix(count))
@@ -83,6 +100,7 @@ struct MeetingAudioBuffer {
     }
     return MeetingAudioWindow(
       tracks: tracks, playbackHistory: history[.call] ?? [], microphoneHistory: history[.microphone] ?? [],
+      captureStartSample: captureStartSample, bufferStartSample: bufferStartSample,
       frameCount: count, revision: revision)
   }
 
@@ -100,6 +118,7 @@ struct MeetingAudioBuffer {
       if let available = pending[source]?.count { pending[source]?.removeFirst(min(count, available)) }
     }
     endOffset -= count
+    bufferStartSample += count
     self.firstFrame = firstFrame + Int64(count)
     revision &+= 1
   }
@@ -128,10 +147,15 @@ public final class MeetingAudioCapture: NSObject, SCStreamOutput, SCStreamDelega
     channels: 1, interleaved: false)!
   private var stream: SCStream?
   private var converters: [SCStreamOutputType: AVAudioConverter] = [:]
-  private var audio = MeetingAudioBuffer()
+  private var audio: MeetingAudioBuffer
   private var levels: [MeetingAudioSource: AudioLevel] = [:]
   private var streamFailure: String?
   private var acceptingAudio = true
+
+  public init(startingAtSample: Int = 0) {
+    audio = MeetingAudioBuffer(startingAtSample: startingAtSample)
+    super.init()
+  }
 
   @MainActor
   public func start(applicationPID: pid_t, microphone: Bool) async throws {
@@ -200,6 +224,8 @@ public final class MeetingAudioCapture: NSObject, SCStreamOutput, SCStreamDelega
   public func consume(_ frames: Int) {
     audioQueue.sync { audio.consume(frames) }
   }
+
+  public var endSample: Int { audioQueue.sync { audio.endSample } }
 
   public func takeLevels() -> [MeetingAudioSource: Float] {
     audioQueue.sync {

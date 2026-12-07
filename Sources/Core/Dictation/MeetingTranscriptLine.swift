@@ -5,8 +5,23 @@ public struct MeetingTranscriptLine: Equatable, Sendable {
   public let text: String
   let encoderFrame: Int
   let lastEncoderFrame: Int
+  var elapsedSample = 0
 
   public var formattedText: String { "\(source.label): \(text)" }
+
+  public var timestamp: String {
+    let totalSeconds = elapsedSample / ParakeetConstants.sampleRate
+    let minutes = totalSeconds / 60
+    let seconds = totalSeconds % 60
+    if minutes >= 60 {
+      return String(format: "%ld:%02ld:%02ld", minutes / 60, minutes % 60, seconds)
+    }
+    return String(format: "%02ld:%02ld", minutes, seconds)
+  }
+
+  public func plainText(includingTimestamp: Bool) -> String {
+    includingTimestamp ? "\(timestamp) \(formattedText)" : formattedText
+  }
 
   static func lines(
     from hypothesis: TdtHypothesis, source: MeetingAudioSource, tokenizer: ParakeetTokenizer
@@ -94,7 +109,8 @@ public struct MeetingTranscriptLine: Equatable, Sendable {
       if let previous = turns.last, previous.source == line.source {
         turns[turns.count - 1] = Self(
           source: line.source, text: previous.text + " " + line.text,
-          encoderFrame: previous.encoderFrame, lastEncoderFrame: max(previous.lastEncoderFrame, line.lastEncoderFrame))
+          encoderFrame: previous.encoderFrame, lastEncoderFrame: max(previous.lastEncoderFrame, line.lastEncoderFrame),
+          elapsedSample: previous.elapsedSample)
       } else {
         turns.append(line)
       }

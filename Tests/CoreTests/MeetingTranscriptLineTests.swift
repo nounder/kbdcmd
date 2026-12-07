@@ -35,6 +35,18 @@ struct MeetingTranscriptLineTests {
     #expect(lines.map(\.formattedText) == ["Speaker: Keyboard."])
   }
 
+  @Test func copiesPlainTextWithOptionalElapsedTimestamps() {
+    var first = line(.call, "Let’s get started.", 4...12)
+    first.elapsedSample = 7 * ParakeetConstants.sampleRate
+    var later = line(.call, "The model is ready.", 14...20)
+    later.elapsedSample = (3_600 + 2 * 60 + 3) * ParakeetConstants.sampleRate
+
+    #expect(first.plainText(includingTimestamp: false) == "Speaker: Let’s get started.")
+    #expect(first.plainText(includingTimestamp: true) == "00:07 Speaker: Let’s get started.")
+    #expect(later.timestamp == "1:02:03")
+    #expect(MeetingTranscriptLine.chronological([later, first]).first?.timestamp == "00:07")
+  }
+
   @Test func removesAnOverlappingPlaybackCopyAndKeepsTheReply() {
     let call = line(.call, "Okay, I’ll send the draft tomorrow.", 4...28)
     let echo = line(.microphone, "okay I'll send the draft tomorrow.", 10...35)

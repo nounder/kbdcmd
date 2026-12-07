@@ -99,6 +99,8 @@ The transcript updates locally as people speak. **You** labels microphone speech
 
 Use **Pause** to stop capturing both sources and keep the transcript so far. **Resume** continues the same transcript with the same sources. Both controls are also available from the menu bar while a session is open.
 
+Turn on **Timestamps** in the title bar to show elapsed recording time beside each turn and include it in copied transcripts. Elapsed time counts only recorded audio.
+
 ### Command line
 
 Build and install the CLI with `make build-cli`. If `~/bin` is outside your `PATH`, use `~/bin/kbdcmd` in these commands:

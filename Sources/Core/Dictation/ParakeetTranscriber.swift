@@ -216,7 +216,10 @@ public actor ParakeetTranscriber {
       let hypothesis = try decodeChunk(Array(track), models: models, state: &state, isLastChunk: true)
       lines += MeetingTranscriptLine.lines(from: hypothesis, source: source, tokenizer: models.tokenizer)
     }
-    let turns = MeetingTranscriptLine.chronological(MeetingTranscriptLine.removingPlaybackEcho(lines))
+    var turns = MeetingTranscriptLine.chronological(MeetingTranscriptLine.removingPlaybackEcho(lines))
+    for index in turns.indices {
+      turns[index].elapsedSample = audio.elapsedSample(atEncoderFrame: turns[index].encoderFrame)
+    }
     return (turns, committed ? cut : 0)
   }
 

@@ -38,6 +38,26 @@ struct MeetingAudioBufferTests {
     #expect(buffer.snapshot(finishing: true).tracks == snapshot.tracks)
   }
 
+  @Test func keepsElapsedTimeAcrossCommitsAndResumedCapture() {
+    let rate = MeetingAudioBuffer.sampleRate
+    var buffer = MeetingAudioBuffer()
+    append(Array(repeating: 0.25, count: 2 * rate), from: .call, to: &buffer, at: 100_000)
+    #expect(buffer.snapshot(finishing: false).elapsedSample(atEncoderFrame: 0) == 0)
+    #expect(buffer.endSample == 2 * rate)
+
+    buffer.consume(rate + rate / 4)
+    #expect(buffer.snapshot(finishing: false).elapsedSample(atEncoderFrame: 0) == rate)
+    #expect(buffer.endSample == 2 * rate)
+
+    var resumed = MeetingAudioBuffer(startingAtSample: buffer.endSample)
+    #expect(resumed.endSample == 2 * rate)
+    append(Array(repeating: 0.25, count: rate), from: .microphone, to: &resumed, at: 900_000)
+    let window = resumed.snapshot(finishing: true)
+    #expect(window.elapsedSample(atEncoderFrame: 0) == 2 * rate)
+    #expect(window.elapsedSample(atEncoderFrame: 5) == 2 * rate - rate / 4 + 5 * ParakeetConstants.samplesPerEncoderFrame)
+    #expect(resumed.endSample == 3 * rate)
+  }
+
   private func append(
     _ samples: [Float], from source: MeetingAudioSource, to buffer: inout MeetingAudioBuffer, at frame: Int64
   ) {

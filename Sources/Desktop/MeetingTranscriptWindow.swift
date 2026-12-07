@@ -15,11 +15,12 @@ final class MeetingTranscriptWindow {
 
   private func makePanel(meeting: MeetingTranscription) -> NSPanel {
     let panel = NSPanel(
-      contentRect: NSRect(x: 0, y: 0, width: 448, height: 268),
+      contentRect: NSRect(x: 0, y: 0, width: 448, height: 326),
       styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
       backing: .buffered, defer: false)
     panel.title = "Meeting Transcript"
     panel.titlebarAppearsTransparent = true
+    panel.titlebarSeparatorStyle = .line
     panel.backgroundColor = .clear
     panel.isOpaque = false
     panel.isFloatingPanel = true
@@ -32,6 +33,12 @@ final class MeetingTranscriptWindow {
     host.sizingOptions = []
     panel.contentView = host
     panel.contentMinSize = NSSize(width: 396, height: 220)
+    let toggle = NSHostingView(rootView: MeetingTimestampToggle(meeting: meeting))
+    toggle.frame.size = toggle.fittingSize
+    let accessory = NSTitlebarAccessoryViewController()
+    accessory.view = toggle
+    accessory.layoutAttribute = .right
+    panel.addTitlebarAccessoryViewController(accessory)
     self.panel = panel
     return panel
   }
@@ -45,6 +52,20 @@ final class MeetingTranscriptWindow {
     panel.setFrame(
       NSRect(x: frame.midX - width / 2, y: frame.midY - height / 2, width: width, height: height),
       display: true)
+  }
+}
+
+private struct MeetingTimestampToggle: View {
+  @ObservedObject var meeting: MeetingTranscription
+
+  var body: some View {
+    Toggle("Timestamps", isOn: $meeting.showsTimestamps)
+      .toggleStyle(.switch)
+      .controlSize(.small)
+      .font(.caption)
+      .fixedSize()
+      .padding(.trailing, 10)
+      .help("Show elapsed time beside each turn and include it when copying the transcript.")
   }
 }
 
