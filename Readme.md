@@ -13,9 +13,13 @@ Build from source on macOS 15 or later with Xcode or the Xcode Command Line Tool
 make setup
 ```
 
-`make setup` builds, installs, and opens `/Applications/Kbdcmd.app`. Grant Accessibility access when prompted so Kbdcmd can listen for shortcuts and control windows. To update a local build, run `make setup` again. The installer quits the running copy before replacing it and opens the new copy.
+`make setup` builds, installs, and opens `/Applications/Kbdcmd.app`. Grant Accessibility access when prompted so Kbdcmd can listen for shortcuts and control windows.
 
-For repeated local builds, optionally run `make signing-cert` once before `make setup` to give Kbdcmd a stable signing identity. The script creates a local certificate trusted for code signing by your macOS user account. Approve the trust prompt when setting it up. If Keychain prompts when signing a build, choose **Allow** for that build. Avoid **Always Allow** so Keychain continues to ask before the signing key is used on future builds.
+To refresh permissions for an ad hoc build, run `SIGN_IDENTITY=- make setup-regrant`. It installs the new build and clears Kbdcmd’s Accessibility, Microphone, and Screen & System Audio Recording decisions. Kbdcmd requests Accessibility when it opens and audio permissions when you start recording. If macOS asks you to reopen Kbdcmd after granting access, reopen the installed app directly.
+
+For repeated local updates, run `make signing-cert` once, then `KBDCMD_REQUIRE_CERT=1 make setup`. The script creates a local certificate trusted for code signing by your macOS user account. Approve the trust prompt when setting it up. If Keychain asks to use the signing key during a build, choose **Allow** for that build so future builds still require approval.
+
+After that, run `make update` to build, install, and reopen Kbdcmd. The updater checks that the new build satisfies the installed app’s signing requirement before it quits the running copy. macOS can keep existing Accessibility, Microphone, and Screen & System Audio Recording permissions tied to that identity. Reserve `make reset-permissions` for troubleshooting.
 
 If you created `kbdcmd-dev` with an older version of the script, rerunning it reuses the existing identity. To switch to the new settings, remove that identity from the login keychain and its certificate from the System keychain in Keychain Access, then run `make signing-cert` and `make setup` again. macOS may ask you to grant Accessibility and Microphone access again after changing the signing identity or updating an ad hoc build. See [macOS permissions troubleshooting](doc/TCC.md) if access appears enabled but Kbdcmd still asks for it.
 
@@ -84,6 +88,16 @@ The Kbdcmd menu bar menu shows the model status. The **NVIDIA Parakeet TDT v3** 
 Downloads come from a pinned model revision. Kbdcmd checks file integrity before loading the model and can reuse existing files that pass verification. If verification fails, use **Download** to repair the cache.
 
 When dictation is enabled, Kbdcmd preloads the downloaded model at app launch unless **Unload model** is set to **Immediately**. Turning dictation off disables **Load** and the automatic unload picker. You can still download or delete the files and manually unload a loaded model. If dictation is off when a download finishes, the files are saved and the model stays unloaded.
+
+### Live meeting transcription
+
+Open **Meeting Transcript…** from the Kbdcmd menu bar, select the browser or app playing the call, and click **Start**. **Include microphone** is on by default so the transcript includes your voice as well as the call audio. On first use, grant Screen & System Audio Recording and Microphone access when macOS asks.
+
+Kbdcmd captures playback from the selected app, including audible tabs in the same browser. The microphone uses the input selected in Dictation settings and stays on if you mute yourself in the call. Kbdcmd uses the captured playback to reduce room echo on the microphone track and filters matching transcript lines that overlap in time. Headphones keep speaker playback out of the microphone and are the most reliable way to keep the two sources separate.
+
+The transcript updates locally as people speak. **You** labels microphone speech and **Speaker** labels speech from the selected app. Each source has its own live waveform in the transcript panel. Everyone heard through the app shares the **Speaker** label. Click **Stop**, then **Copy Transcript** to copy the labeled transcript as plain text. Closing the window keeps the session running, and the menu bar shows a recording icon while capture is active. Kbdcmd does not save the audio or keep a transcript history.
+
+Use **Pause** to stop capturing both sources and keep the transcript so far. **Resume** continues the same transcript with the same sources. Both controls are also available from the menu bar while a session is open.
 
 ### Command line
 

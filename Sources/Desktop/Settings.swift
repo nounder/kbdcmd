@@ -627,7 +627,7 @@ struct SettingsView: View {
           Task { await ParakeetTranscriber.shared.unloadIfIdle() }
         }
         .disabled(modelStatus.isInUse)
-        .help(modelStatus.isInUse ? "Finish dictation before unloading the model" : "Free model memory now")
+        .help(modelStatus.isInUse ? "Finish transcription before unloading the model" : "Free model memory now")
       }
     }
   }

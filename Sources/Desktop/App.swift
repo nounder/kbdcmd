@@ -176,7 +176,9 @@ struct StepRow: View {
 private struct MenuBarContent: View {
   @Environment(\.openSettings) private var openSettings
   @ObservedObject private var modelStatus = DictationModelStatus.shared
+  @ObservedObject var meeting: MeetingTranscription
   let settingsWindow: SettingsWindowPresentation
+  let meetingWindow: MeetingTranscriptWindow
   let onRestart: () -> Void
 
   private var modelDescription: String {
@@ -196,6 +198,17 @@ private struct MenuBarContent: View {
     Text("Kbdcmd v0.4.1")
     Text("Model: \(modelDescription)")
     Divider()
+    Button("Meeting Transcript…") {
+      meetingWindow.show(meeting: meeting)
+    }
+    if meeting.phase == .transcribing {
+      Button("Pause Meeting Transcription", action: meeting.pause)
+    } else if meeting.phase == .paused {
+      Button("Resume Meeting Transcription", action: meeting.resume)
+    }
+    if meeting.phase.canStop {
+      Button("Stop Meeting Transcription", action: meeting.stop)
+    }
     Button("Settings…") {
       settingsWindow.show(using: openSettings)
     }
@@ -211,11 +224,23 @@ private struct MenuBarContent: View {
 @main
 struct KbdcmdApp: App {
   @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
+  @StateObject private var meeting = MeetingTranscription()
   private let settingsWindow = SettingsWindowPresentation()
+  private let meetingWindow = MeetingTranscriptWindow()
 
   var body: some Scene {
-    MenuBarExtra("Kbdcmd", systemImage: "keyboard") {
-      MenuBarContent(settingsWindow: settingsWindow, onRestart: restartApplication)
+    MenuBarExtra {
+      MenuBarContent(
+        meeting: meeting, settingsWindow: settingsWindow, meetingWindow: meetingWindow,
+        onRestart: restartApplication)
+    } label: {
+      if meeting.phase == .transcribing {
+        Label("Kbdcmd is transcribing", systemImage: "record.circle")
+      } else if meeting.phase == .paused {
+        Label("Kbdcmd meeting paused", systemImage: "pause.circle")
+      } else {
+        Label("Kbdcmd", systemImage: "keyboard")
+      }
     }
 
     Settings {
@@ -387,10 +412,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
   private func showAccessibilityAlert() {
     NSApp.activate(ignoringOtherApps: true)
 
-    // Don't trigger system prompt - we show our own custom UI
-    let options: NSDictionary = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: false]
-    _ = AXIsProcessTrustedWithOptions(options)
-
     let window = NSWindow(
       contentRect: NSRect(x: 0, y: 0, width: 340, height: 420),
       styleMask: [.titled, .fullSizeContentView],
@@ -413,6 +434,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     updatePermissionView()
     window.makeKeyAndOrderFront(nil)
     startPermissionPolling()
+
+    if ProcessInfo.processInfo.arguments.contains("--request-accessibility") {
+      let options: NSDictionary = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true]
+      _ = AXIsProcessTrustedWithOptions(options)
+    }
   }
 
   private func updatePermissionView() {

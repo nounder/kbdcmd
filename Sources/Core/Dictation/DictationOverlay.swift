@@ -10,22 +10,19 @@ final class DictationOverlayModel: ObservableObject {
   }
 
   @Published var phase: Phase = .listening
-  @Published var levels: [Float] = Array(repeating: 0, count: DictationOverlayModel.barCount)
+  @Published private(set) var waveform = AudioWaveformHistory()
   @Published var committedText: String = ""
   @Published var volatileText: String = ""
   // Changes per session so the view can drop layout state carried over from the
   // previous one.
   @Published var sessionID: Int = 0
 
-  static let barCount = 28
-
   func pushLevel(_ level: Float) {
-    levels.removeFirst()
-    levels.append(min(level * 12, 1.0))
+    waveform.pushLevel(level)
   }
 
   func resetLevels() {
-    levels = Array(repeating: 0, count: Self.barCount)
+    waveform = AudioWaveformHistory()
   }
 }
 
@@ -153,13 +150,7 @@ struct DictationOverlayView: View {
       Spacer()
       content
         .frame(width: capsuleWidth, height: capsuleHeight)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20))
-        .overlay(
-          RoundedRectangle(cornerRadius: 20)
-            .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.5)
-        )
-        .shadow(color: .black.opacity(0.32), radius: 18, y: 6)
-        .shadow(color: .black.opacity(0.16), radius: 3, y: 1)
+        .dictationOverlaySurface()
       Spacer(minLength: 8)
     }
     .frame(maxWidth: .infinity)
@@ -170,7 +161,6 @@ struct DictationOverlayView: View {
 
   private static let rowSpacing: CGFloat = 6
   private static let verticalPadding: CGFloat = 9
-  private static let waveformHeight: CGFloat = 22
 
   private var capsuleWidth: CGFloat {
     if case .insertionFailed = model.phase { return 330 }
@@ -179,7 +169,7 @@ struct DictationOverlayView: View {
 
   private var capsuleHeight: CGFloat {
     if case .insertionFailed = model.phase { return 106 }
-    return transcriptHeight + Self.rowSpacing + Self.waveformHeight + Self.verticalPadding
+    return transcriptHeight + Self.rowSpacing + WaveformBars.height + Self.verticalPadding
   }
 
   @ViewBuilder
@@ -190,8 +180,7 @@ struct DictationOverlayView: View {
         transcriptText
         HStack(spacing: 8) {
           statusDot
-          WaveformBars(levels: model.levels, frozen: model.phase == .transcribing)
-            .frame(height: Self.waveformHeight)
+          WaveformBars(levels: model.waveform.levels, frozen: model.phase == .transcribing)
         }
         .padding(.bottom, Self.verticalPadding)
       }
@@ -326,31 +315,5 @@ private struct TranscriptHeightKey: PreferenceKey {
   static let defaultValue: CGFloat = 0
   static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
     value = max(value, nextValue())
-  }
-}
-
-struct WaveformBars: View {
-  let levels: [Float]
-  let frozen: Bool
-
-  var body: some View {
-    GeometryReader { geo in
-      let count = max(levels.count, 1)
-      let spacing = max(geo.size.width / CGFloat(count) * 0.34, 1.5)
-      let barWidth = max((geo.size.width - spacing * CGFloat(count - 1)) / CGFloat(count), 1)
-      let minHeight = min(barWidth, geo.size.height)
-
-      HStack(alignment: .center, spacing: spacing) {
-        ForEach(Array(levels.enumerated()), id: \.offset) { _, level in
-          Capsule()
-            .fill(frozen ? Color.secondary.opacity(0.4) : Color.accentColor)
-            .frame(
-              width: barWidth,
-              height: minHeight + CGFloat(level) * (geo.size.height - minHeight))
-        }
-      }
-      .frame(width: geo.size.width, height: geo.size.height)
-    }
-    .animation(.linear(duration: 0.08), value: levels)
   }
 }
