@@ -1,9 +1,21 @@
+import Carbon
 import CoreGraphics
 import Testing
 
 @testable import Core
 
 struct TranscribeShortcutTests {
+  @Test func meetingShortcutClaimsFnMUntilTheKeyIsReleased() throws {
+    let shortcut = try #require(KeyListener.meetingTranscriptShortcut)
+    let m = UInt16(kVK_ANSI_M)
+    var input = TranscribeShortcutInput()
+    #expect(input.keyDown(m, flags: [], isRepeat: false, shortcut: shortcut) == .ignored)
+    #expect(input.keyDown(m, flags: [.maskSecondaryFn, .maskShift], isRepeat: false, shortcut: shortcut) == .ignored)
+    #expect(input.keyDown(m, flags: .maskSecondaryFn, isRepeat: false, shortcut: shortcut) == .pressed)
+    #expect(input.keyDown(m, flags: [], isRepeat: true, shortcut: shortcut) == .repeatPress)
+    #expect(input.keyUp(m) == .released)
+  }
+
   private let space: UInt16 = 49
 
   @Test func matchesOnlyConfiguredModifiersAndKey() throws {

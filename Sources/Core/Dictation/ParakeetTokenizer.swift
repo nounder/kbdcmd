@@ -74,7 +74,17 @@ struct ParakeetTokenizer {
     return nil
   }
 
-  func decode(_ tokenIds: [Int]) -> String {
+  func startsWord(_ tokenID: Int) -> Bool {
+    guard let first = vocabulary[tokenID]?.first else { return false }
+    return first == " " || first == "\u{2581}"
+  }
+
+  func endsSentence(_ tokenID: Int) -> Bool {
+    guard let last = vocabulary[tokenID]?.last else { return false }
+    return last == "." || last == "?" || last == "!"
+  }
+
+  func decode(_ tokenIds: ArraySlice<Int>) -> String {
     var text = ""
     for id in tokenIds {
       guard let piece = vocabulary[id] else { continue }
@@ -84,5 +94,9 @@ struct ParakeetTokenizer {
       text
       .replacingOccurrences(of: "\u{2581}", with: " ")
       .trimmingCharacters(in: .whitespaces)
+  }
+
+  func decode(_ tokenIds: [Int]) -> String {
+    decode(tokenIds[...])
   }
 }

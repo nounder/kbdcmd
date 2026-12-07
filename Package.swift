@@ -45,8 +45,19 @@ let package = Package(
   ],
   targets: [
     .target(
+      name: "MeetingEchoDSP",
+      path: "Sources/MeetingEchoDSP",
+      exclude: ["SpeexDSP/COPYING", "SpeexDSP/README.md"],
+      cSettings: [
+        .headerSearchPath("SpeexDSP/include"),
+        .define("FLOATING_POINT"),
+        .define("USE_SMALLFT"),
+        .define("EXPORT", to: ""),
+      ]
+    ),
+    .target(
       name: "Core",
-      dependencies: [],
+      dependencies: ["MeetingEchoDSP"],
       path: "Sources/Core"
     ),
     .executableTarget(

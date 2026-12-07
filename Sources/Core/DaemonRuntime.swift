@@ -4,9 +4,10 @@ public enum DaemonRuntime {
   private static var running = false
 
   @discardableResult
-  public static func start() -> Bool {
+  public static func start(openMeetingTranscript: (@MainActor () -> Void)? = nil) -> Bool {
     if running { return true }
     guard KeyListener.shared.startListening() else { return false }
+    KeyListener.shared.openMeetingTranscript = openMeetingTranscript
     running = true
     registerDefaultKeybindings(in: .shared)
     if DictationSettings.enabled {

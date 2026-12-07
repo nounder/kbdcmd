@@ -9,7 +9,9 @@ public actor ParakeetTranscriber {
   private let decoder = TdtDecoder()
   private var hotwordBias: TdtHotwordBias?
   private var sessionActive = false
+  private var meetingActive = false
   private var idleUnloadTask: Task<Void, Never>?
+  private var isInUse: Bool { sessionActive || meetingActive }
 
   public func prepare(precision: ParakeetEncoderPrecision = .int8) throws {
     guard models == nil else {
@@ -48,8 +50,8 @@ public actor ParakeetTranscriber {
   public var isPrepared: Bool { models != nil }
 
   public func deleteDownloadedModels() throws {
-    guard !sessionActive else {
-      throw DictationError.processingFailed("finish dictation before deleting the model")
+    guard !isInUse else {
+      throw DictationError.processingFailed("finish transcription before deleting the model")
     }
     _ = unloadIfIdle()
     let directory = ModelDownloader.modelsDirectory()
@@ -62,7 +64,13 @@ public actor ParakeetTranscriber {
 
   public func setSessionActive(_ active: Bool) {
     sessionActive = active
-    DictationModelStatus.shared.setInUse(active)
+    DictationModelStatus.shared.setInUse(isInUse)
+    scheduleIdleUnload()
+  }
+
+  public func setMeetingActive(_ active: Bool) {
+    meetingActive = active
+    DictationModelStatus.shared.setInUse(isInUse)
     scheduleIdleUnload()
   }
 
@@ -73,7 +81,7 @@ public actor ParakeetTranscriber {
   private func scheduleIdleUnload() {
     idleUnloadTask?.cancel()
     idleUnloadTask = nil
-    guard models != nil, !sessionActive else { return }
+    guard models != nil, !isInUse else { return }
     let delay = DictationSettings.modelUnloadDelay.rawValue
     guard delay >= 0 else { return }
     idleUnloadTask = Task { [weak self] in
@@ -87,7 +95,7 @@ public actor ParakeetTranscriber {
 
   @discardableResult
   public func unloadIfIdle() -> Bool {
-    guard models != nil, !sessionActive else { return false }
+    guard models != nil, !isInUse else { return false }
     idleUnloadTask?.cancel()
     idleUnloadTask = nil
     models = nil
@@ -157,10 +165,7 @@ public actor ParakeetTranscriber {
       let remaining = samples.count - start
       let isLast = remaining <= ParakeetConstants.maxModelSamples
       let end = isLast ? samples.count : start + silenceAlignedCut(samples, chunkStart: start)
-      var state = try TdtDecoderState()
-      let hypothesis = try decodeChunk(
-        Array(samples[start..<end]), models: models, state: &state, isLastChunk: true)
-      let text = models.tokenizer.decode(hypothesis.ySequence)
+      let text = try decodeUtterance(Array(samples[start..<end]), models: models)
       if !text.isEmpty {
         pieces.append(text)
       }
@@ -170,9 +175,126 @@ public actor ParakeetTranscriber {
     return Self.normalized(pieces.joined(separator: " "))
   }
 
+  public func transcribeFile(at url: URL) throws -> (text: String, audioSeconds: Double) {
+    defer { scheduleIdleUnload() }
+    guard let models else { throw DictationError.modelsMissing("transcriber not prepared") }
+    let file = try DictationAudioFile(url: url)
+    let transcriptLimit = 4 * 1024 * 1024
+    var transcript = ""
+    var audioFrames = 0.0
+    var remaining: [Float] = []
+    let window = ParakeetConstants.maxModelSamples
+    remaining.reserveCapacity(window + Int(DictationAudioFile.chunkFrames))
+
+    func decodePrefix(_ count: Int) throws {
+      try Task.checkCancellation()
+      let text = try decodeUtterance(Array(remaining.prefix(count)), models: models)
+      if !text.isEmpty {
+        let separator = transcript.isEmpty ? "" : " "
+        guard text.utf8.count + separator.count <= transcriptLimit - transcript.utf8.count else {
+          throw DictationError.invalidAudio("The transcript exceeds the output size limit.")
+        }
+        transcript += separator + text
+      }
+      remaining.removeFirst(count)
+    }
+
+    while let chunk = try file.next() {
+      try Task.checkCancellation()
+      audioFrames += Double(chunk.count)
+      remaining.append(contentsOf: chunk)
+      if remaining.count > window {
+        try decodePrefix(silenceAlignedCut(remaining, chunkStart: 0))
+      }
+    }
+    if !remaining.isEmpty, audioFrames >= Double(ParakeetConstants.minimumSamples) {
+      try decodePrefix(remaining.count)
+    }
+    return (Self.normalized(transcript), audioFrames / Double(ParakeetConstants.sampleRate))
+  }
+
+  private func decodeUtterance(_ samples: [Float], models: ParakeetModels) throws -> String {
+    var state = try TdtDecoderState()
+    let hypothesis = try decodeChunk(samples, models: models, state: &state, isLastChunk: true)
+    return models.tokenizer.decode(hypothesis.ySequence)
+  }
+
   static func normalized(_ text: String) -> String {
     guard DictationSettings.inverseTextNormalization else { return text }
     return InverseTextNormalizer.normalize(text)
+  }
+
+  public func transcribeMeetingAudio(
+    _ audio: MeetingAudioWindow, finishing: Bool
+  ) throws -> (lines: [MeetingTranscriptLine], consumedFrames: Int) {
+    defer { scheduleIdleUnload() }
+    guard let models else {
+      throw DictationError.modelsMissing("transcriber not prepared")
+    }
+
+    guard audio.frameCount >= ParakeetConstants.minimumSamples else {
+      return ([], finishing ? audio.frameCount : 0)
+    }
+    try Task.checkCancellation()
+    var tracks = audio.tracks
+    if let microphone = tracks[.microphone], let playback = tracks[.call] {
+      tracks[.microphone] = MeetingEchoSuppressor.suppress(
+        microphone[...], playback: playback, history: audio.playbackHistory,
+        microphoneHistory: audio.microphoneHistory)
+    }
+    let activeTracks = MeetingAudioSource.allCases.compactMap { tracks[$0] }
+    guard let primary = activeTracks.first else { return ([], 0) }
+    let (cut, committed) = meetingChunkEnd(
+      primary, otherTrack: activeTracks.dropFirst().first ?? [], finishing: finishing)
+
+    var lines: [MeetingTranscriptLine] = []
+    for source in MeetingAudioSource.allCases {
+      try Task.checkCancellation()
+      guard let track = tracks[source]?.prefix(cut),
+        track.contains(where: { abs($0) > 0.000_01 })
+      else { continue }
+      var state = try TdtDecoderState()
+      let hypothesis = try decodeChunk(Array(track), models: models, state: &state, isLastChunk: true)
+      lines += MeetingTranscriptLine.lines(from: hypothesis, source: source, tokenizer: models.tokenizer)
+    }
+    var turns = MeetingTranscriptLine.chronological(MeetingTranscriptLine.removingPlaybackEcho(lines))
+    for index in turns.indices {
+      turns[index].elapsedSample = audio.elapsedSample(atEncoderFrame: turns[index].encoderFrame)
+    }
+    return (turns, committed ? cut : 0)
+  }
+
+  private func meetingChunkEnd(
+    _ samples: [Float], otherTrack: [Float], finishing: Bool
+  ) -> (cut: Int, committed: Bool) {
+    let preferred = 8 * ParakeetConstants.sampleRate
+    let maximum = 10 * ParakeetConstants.sampleRate
+    if finishing && samples.count <= maximum { return (samples.count, true) }
+    guard samples.count >= preferred else { return (samples.count, false) }
+
+    let cut = silenceAlignedCut(samples, chunkStart: 0, windowSize: preferred, otherTrack: otherTrack)
+    if isQuiet(around: cut, in: samples) && isQuiet(around: cut, in: otherTrack) {
+      return (cut, true)
+    }
+
+    // Both tracks can be audible near the preferred boundary. Keep updating
+    // the preview while looking for a pause in a slightly larger window.
+    guard samples.count >= maximum else { return (samples.count, false) }
+    return (silenceAlignedCut(samples, chunkStart: 0, windowSize: maximum, otherTrack: otherTrack), true)
+  }
+
+  private func isQuiet(around cut: Int, in samples: [Float]) -> Bool {
+    guard !samples.isEmpty else { return true }
+    let frame = ParakeetConstants.samplesPerEncoderFrame
+    let start = max(0, cut - frame)
+    let end = min(samples.count, cut + frame)
+    return samples.withUnsafeBufferPointer { audio in
+      var nearby: Float = 0
+      var overall: Float = 0
+      vDSP_rmsqv(audio.baseAddress! + start, 1, &nearby, vDSP_Length(end - start))
+      vDSP_rmsqv(audio.baseAddress!, 1, &overall, vDSP_Length(end))
+      return nearby <= max(0.004, overall * 0.3)
+    }
   }
 
   public struct PreviewUpdate: Sendable {
@@ -182,8 +304,18 @@ public actor ParakeetTranscriber {
 
   private var previewPieces: [String] = []
   private var previewBoundary = 0
+  private var activePreviewGeneration: UInt?
 
-  public func beginPreviewSession() {
+  func beginPreviewSession(generation: UInt) throws {
+    try Task.checkCancellation()
+    activePreviewGeneration = generation
+    previewPieces = []
+    previewBoundary = 0
+  }
+
+  func discardPreviewSession(generation: UInt) {
+    guard activePreviewGeneration == generation else { return }
+    activePreviewGeneration = nil
     previewPieces = []
     previewBoundary = 0
   }
@@ -191,8 +323,12 @@ public actor ParakeetTranscriber {
   // Live-preview pass for toggle mode: decode the uncommitted tail with fresh
   // state; once the tail outgrows ~12 s, commit it at a silence boundary so
   // each preview pass stays bounded.
-  public func previewUpdate(samples: [Float]) async throws -> PreviewUpdate {
+  func previewUpdate(samples: [Float], generation: UInt) async throws -> PreviewUpdate {
     defer { scheduleIdleUnload() }
+    try Task.checkCancellation()
+    guard activePreviewGeneration == generation, samples.count >= previewBoundary else {
+      throw CancellationError()
+    }
     guard let models else {
       throw DictationError.modelsMissing("transcriber not prepared")
     }
@@ -225,14 +361,15 @@ public actor ParakeetTranscriber {
 
   // Final text for a toggle session: committed pieces plus a last decode of
   // the remaining tail, so the paste matches what the preview showed.
-  public func finishPreviewSession(samples: [Float]) async throws -> String {
+  func finishPreviewSession(samples: [Float], generation: UInt) async throws -> String {
+    try Task.checkCancellation()
+    guard activePreviewGeneration == generation else { return try await transcribe(samples) }
     guard models != nil else {
       throw DictationError.modelsMissing("transcriber not prepared")
     }
     let tail = Array(samples[min(previewBoundary, samples.count)...])
     var pieces = previewPieces.map { Self.normalized($0) }
-    previewPieces = []
-    previewBoundary = 0
+    discardPreviewSession(generation: generation)
     if tail.count >= ParakeetConstants.minimumSamples {
       let text = try await transcribe(tail)
       if !text.isEmpty {
@@ -310,8 +447,11 @@ public actor ParakeetTranscriber {
 
   // Cut long audio at the quietest 200 ms within the last 2 s of the window so
   // chunk boundaries fall in pauses rather than mid-word.
-  private func silenceAlignedCut(_ samples: [Float], chunkStart: Int) -> Int {
-    let windowEnd = min(chunkStart + ParakeetConstants.maxModelSamples, samples.count)
+  private func silenceAlignedCut(
+    _ samples: [Float], chunkStart: Int, windowSize: Int = ParakeetConstants.maxModelSamples,
+    otherTrack: [Float] = []
+  ) -> Int {
+    let windowEnd = min(chunkStart + windowSize, samples.count)
     let searchSpan = 2 * ParakeetConstants.sampleRate
     let searchStart = max(windowEnd - searchSpan, chunkStart)
     let hop = ParakeetConstants.sampleRate / 50
@@ -324,6 +464,13 @@ public actor ParakeetTranscriber {
       var energy: Float = 0
       samples.withUnsafeBufferPointer { buffer in
         vDSP_rmsqv(buffer.baseAddress! + position, 1, &energy, vDSP_Length(quietSpan))
+      }
+      if position + quietSpan <= otherTrack.count {
+        var otherEnergy: Float = 0
+        otherTrack.withUnsafeBufferPointer { buffer in
+          vDSP_rmsqv(buffer.baseAddress! + position, 1, &otherEnergy, vDSP_Length(quietSpan))
+        }
+        energy += otherEnergy
       }
       if energy < bestEnergy {
         bestEnergy = energy

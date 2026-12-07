@@ -17,6 +17,11 @@ enum ItnNumberParser {
   // Parses the longest cardinal/ordinal run starting at `index`. Returns nil
   // when the word at `index` does not begin a number.
   static func parse(_ words: [ItnToken], at index: Int) -> ItnNumber? {
+    var overflowWords = 0
+    return parse(words, at: index, overflowWords: &overflowWords)
+  }
+
+  static func parse(_ words: [ItnToken], at index: Int, overflowWords: inout Int) -> ItnNumber? {
     guard index < words.count else { return nil }
 
     if let year = parseYearPair(words, at: index) {
@@ -25,7 +30,7 @@ enum ItnNumberParser {
     if let digits = parseDigitRun(words, at: index) {
       return digits
     }
-    return parseCompound(words, at: index)
+    return parseCompound(words, at: index, overflowWords: &overflowWords)
   }
 
   // "nineteen eighty four" / "twenty twenty five" — two tens-teens groups that
@@ -91,13 +96,50 @@ enum ItnNumberParser {
       value: Int(string) ?? 0, isOrdinal: false, wordCount: digits.count, digitString: string)
   }
 
-  private static func parseCompound(_ words: [ItnToken], at index: Int) -> ItnNumber? {
+  private static func parseCompound(
+    _ words: [ItnToken], at index: Int, overflowWords: inout Int
+  ) -> ItnNumber? {
     var total = 0
     var current = 0
     var cursor = index
     var matched = false
     var isOrdinal = false
     var sawValue = false
+
+    func add(_ value: Int, to destination: inout Int) -> Bool {
+      let (sum, overflow) = destination.addingReportingOverflow(value)
+      guard !overflow else { return false }
+      destination = sum
+      return true
+    }
+
+    func applyScale(_ scale: Int) -> Bool {
+      let (scaled, overflow) = max(current, 1).multipliedReportingOverflow(by: scale)
+      guard !overflow else { return false }
+      if scale == 100 {
+        current = scaled
+        return true
+      }
+      current = 0
+      return add(scaled, to: &total)
+    }
+
+    func preserveOverflow() -> ItnNumber? {
+      var end = cursor
+      while end < words.count {
+        let word = words[end].normalized
+        if ItnLexicon.ordinalUnits[word] != nil || ItnLexicon.ordinalScales[word] != nil {
+          end += 1
+          break
+        }
+        guard startsNumber(word)
+          || (word == "and" && end + 1 < words.count && startsNumber(words[end + 1].normalized))
+        else { break }
+        end += 1
+      }
+      overflowWords = end - index
+      return nil
+    }
 
     while cursor < words.count {
       let word = words[cursor].normalized
@@ -114,7 +156,7 @@ enum ItnNumberParser {
       if let unit = ItnLexicon.units[word] {
         if sawValue && current % 10 != 0 && current != 0 { break }
         if word == "oh" || word == "o" { break }
-        current += unit
+        guard add(unit, to: &current) else { return preserveOverflow() }
         sawValue = true
         matched = true
         cursor += 1
@@ -122,7 +164,7 @@ enum ItnNumberParser {
       }
       if let teen = ItnLexicon.teens[word] {
         if sawValue { break }
-        current += teen
+        guard add(teen, to: &current) else { return preserveOverflow() }
         sawValue = true
         matched = true
         cursor += 1
@@ -130,19 +172,14 @@ enum ItnNumberParser {
       }
       if let ten = ItnLexicon.tens[word] {
         if sawValue { break }
-        current += ten
+        guard add(ten, to: &current) else { return preserveOverflow() }
         sawValue = true
         matched = true
         cursor += 1
         continue
       }
       if let scale = ItnLexicon.scales[word] {
-        if scale == 100 {
-          current = max(current, 1) * 100
-        } else {
-          total += max(current, 1) * scale
-          current = 0
-        }
+        guard applyScale(scale) else { return preserveOverflow() }
         sawValue = false
         matched = true
         cursor += 1
@@ -150,19 +187,14 @@ enum ItnNumberParser {
       }
       if let ordinal = ItnLexicon.ordinalUnits[word] {
         if sawValue && current % 10 != 0 { break }
-        current += ordinal
+        guard add(ordinal, to: &current) else { return preserveOverflow() }
         isOrdinal = true
         matched = true
         cursor += 1
         break
       }
       if let ordinalScale = ItnLexicon.ordinalScales[word] {
-        if ordinalScale == 100 {
-          current = max(current, 1) * 100
-        } else {
-          total += max(current, 1) * ordinalScale
-          current = 0
-        }
+        guard applyScale(ordinalScale) else { return preserveOverflow() }
         isOrdinal = true
         matched = true
         cursor += 1
@@ -175,15 +207,20 @@ enum ItnNumberParser {
     while cursor > index, words[cursor - 1].normalized == "and" {
       cursor -= 1
     }
-    let value = total + current
+    guard add(current, to: &total) else {
+      overflowWords = cursor - index
+      return nil
+    }
     return ItnNumber(
-      value: value, isOrdinal: isOrdinal, wordCount: cursor - index, digitString: nil)
+      value: total, isOrdinal: isOrdinal, wordCount: cursor - index, digitString: nil)
   }
 
   // Clock hours and minutes are plain cardinals: "ten thirty" must not collapse
   // into the year 1030 before the time rule can read it.
   static func parseClockComponent(_ words: [ItnToken], at index: Int) -> ItnNumber? {
-    guard let number = parseCompound(words, at: index), !number.isOrdinal else { return nil }
+    var overflowWords = 0
+    guard let number = parseCompound(words, at: index, overflowWords: &overflowWords),
+      !number.isOrdinal else { return nil }
     return number
   }
 

@@ -48,7 +48,7 @@ struct WindowSwitcherView: View {
     let appPath: String
     let appName: String
     let keybinding: Character
-    let group: AppWindowGroup?
+    let groups: [AppWindowGroup]
     let icon: NSImage?
   }
 
@@ -58,11 +58,11 @@ struct WindowSwitcherView: View {
     return keybindings.map { letter, appPath in
       let appName = (appPath as NSString).lastPathComponent.replacingOccurrences(
         of: ".app", with: "")
-      let group = publisher.windowGroups.first { $0.appName == appName }
+      let groups = publisher.windowGroups.filter { matches($0, appPath: appPath) }
 
       // Load icon even if app is not running
       let icon: NSImage? = {
-        if let group = group, let groupIcon = group.appIcon {
+        if let groupIcon = groups.first?.appIcon {
           return groupIcon
         }
         // App not running, try to load icon from bundle path
@@ -73,7 +73,7 @@ struct WindowSwitcherView: View {
         appPath: appPath,
         appName: appName,
         keybinding: letter,
-        group: group,
+        groups: groups,
         icon: icon
       )
     }.sorted { $0.keybinding < $1.keybinding }
@@ -81,17 +81,18 @@ struct WindowSwitcherView: View {
 
   private func hasKeybinding(for group: AppWindowGroup) -> Bool {
     let keybindings = Keybindings.shared.getAppKeybindings()
-    return keybindings.values.contains { appPath in
-      let appName = (appPath as NSString).lastPathComponent.replacingOccurrences(
-        of: ".app", with: "")
-      return appName == group.appName
-    }
+    return keybindings.values.contains { matches(group, appPath: $0) }
+  }
+
+  private func matches(_ group: AppWindowGroup, appPath: String) -> Bool {
+    guard let url = ApplicationManager.resolveArgument(appPath) else { return false }
+    return ApplicationManager.matches(group.application, bundleAt: url)
   }
 
   private func appSectionView(for appEntry: AppEntry) -> some View {
     VStack(alignment: .leading, spacing: 8) {
       Button(action: {
-        if let group = appEntry.group {
+        if let group = appEntry.groups.first(where: { matches($0, appPath: appEntry.appPath) }) {
           WindowManager.main.focusApp(pid: group.pid)
         } else {
           // App is not running, try to open it
@@ -117,7 +118,7 @@ struct WindowSwitcherView: View {
 
           Text(appEntry.appName)
             .font(.headline)
-            .foregroundColor(appEntry.group != nil ? .white : .white.opacity(0.6))
+            .foregroundColor(appEntry.groups.isEmpty ? .white.opacity(0.6) : .white)
 
           Spacer()
 
@@ -136,9 +137,9 @@ struct WindowSwitcherView: View {
       }
       .padding(.bottom, 4)
 
-      if let group = appEntry.group {
+      ForEach(appEntry.groups) { group in
         ForEach(group.windows) { window in
-          windowView(for: window)
+          windowView(for: window, in: group, appPath: appEntry.appPath)
         }
       }
     }
@@ -148,6 +149,7 @@ struct WindowSwitcherView: View {
   private func runningAppView(for group: AppWindowGroup) -> some View {
     VStack(alignment: .leading, spacing: 8) {
       Button(action: {
+        guard !group.application.isTerminated else { return }
         WindowManager.main.focusApp(pid: group.pid)
       }) {
         HStack(spacing: 8) {
@@ -177,14 +179,17 @@ struct WindowSwitcherView: View {
       .padding(.bottom, 4)
 
       ForEach(group.windows) { window in
-        windowView(for: window)
+        windowView(for: window, in: group)
       }
     }
     .padding(.bottom, 8)
   }
 
-  private func windowView(for window: WindowInfo) -> some View {
+  private func windowView(for window: WindowInfo, in group: AppWindowGroup, appPath: String? = nil) -> some View {
     Button(action: {
+      guard !group.application.isTerminated,
+        appPath.map({ matches(group, appPath: $0) }) != false
+      else { return }
       WindowManager.main.focusWindow(window)
     }) {
       HStack(spacing: 8) {

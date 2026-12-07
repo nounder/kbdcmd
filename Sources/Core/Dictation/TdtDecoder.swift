@@ -56,12 +56,19 @@ struct TdtHotwordBias: Sendable {
 }
 
 struct TdtHypothesis {
-  var ySequence: [Int] = []
+  private(set) var ySequence: [Int] = []
+  private(set) var tokenFrames: [Int] = []
   var decState: TdtDecoderState?
   var lastToken: Int?
 
   init(decState: TdtDecoderState) {
     self.decState = decState
+  }
+
+  mutating func append(_ token: Int, at frame: Int) {
+    ySequence.append(token)
+    // The final flush revisits earlier encoder frames to recover trailing tokens.
+    tokenFrames.append(max(tokenFrames.last ?? 0, frame))
   }
 }
 
@@ -255,7 +262,7 @@ struct TdtDecoder {
           break
         }
 
-        hypothesis.ySequence.append(label)
+        hypothesis.append(label, at: timeIndicesCurrentLabels)
         hypothesis.lastToken = label
 
         let step = try runDecoder(
@@ -391,7 +398,7 @@ struct TdtDecoder {
         consecutiveBlanks += 1
       } else {
         consecutiveBlanks = 0
-        hypothesis.ySequence.append(decision.token)
+        hypothesis.append(decision.token, at: frameIndex)
         hypothesis.lastToken = decision.token
 
         let step = try runDecoder(

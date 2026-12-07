@@ -1,0 +1,295 @@
+import Accelerate
+import AVFoundation
+import CoreMedia
+import Foundation
+import ScreenCaptureKit
+
+public enum MeetingAudioSource: CaseIterable, Sendable {
+  case call
+  case microphone
+
+  public var label: String {
+    switch self {
+    case .call: return "Speaker"
+    case .microphone: return "You"
+    }
+  }
+}
+
+public struct MeetingAudioWindow: Sendable {
+  let tracks: [MeetingAudioSource: [Float]]
+  let playbackHistory: [Float]
+  let microphoneHistory: [Float]
+  fileprivate let captureStartSample: Int
+  fileprivate let bufferStartSample: Int
+  public let frameCount: Int
+  public let revision: UInt
+
+  func elapsedSample(atEncoderFrame frame: Int) -> Int {
+    max(captureStartSample, bufferStartSample + frame * ParakeetConstants.samplesPerEncoderFrame)
+  }
+}
+
+// Keep both sources on the same timeline while retaining independent samples.
+// A missing packet leaves silence in its slot on that track.
+struct MeetingAudioBuffer {
+  static let sampleRate = ParakeetConstants.sampleRate
+  static let maximumFrames = 30 * sampleRate
+  private static let alignmentPadding = sampleRate / 4
+
+  private let captureStartSample: Int
+  private var bufferStartSample: Int
+  private var firstFrame: Int64?
+  private var pending: [MeetingAudioSource: [Float]] = [:]
+  private var history: [MeetingAudioSource: [Float]] = [:]
+  private var endOffset = 0
+  private var revision: UInt = 0
+  private(set) var exceededCapacity = false
+
+  init(startingAtSample: Int = 0) {
+    captureStartSample = startingAtSample
+    // The leading alignment space comes before this capture's elapsed time.
+    bufferStartSample = startingAtSample - Self.alignmentPadding
+  }
+
+  var endSample: Int { max(captureStartSample, bufferStartSample + endOffset) }
+
+  mutating func append(
+    _ samples: UnsafeBufferPointer<Float>, from source: MeetingAudioSource, at timestamp: CMTime
+  ) {
+    guard timestamp.isNumeric, samples.count > 0, !exceededCapacity else { return }
+    let frame = timestamp.convertScale(Int32(Self.sampleRate), method: .roundHalfAwayFromZero).value
+    // Allow the other source to deliver an earlier first packet.
+    let (initialFrame, initialOverflow) = frame.subtractingReportingOverflow(Int64(Self.alignmentPadding))
+    guard !initialOverflow else { return }
+    let origin = firstFrame ?? initialFrame
+    let (offset, overflow) = frame.subtractingReportingOverflow(origin)
+    guard !overflow, offset > -Int64(samples.count) else { return }
+    guard offset <= Int64(Self.maximumFrames),
+      samples.count <= Self.maximumFrames - Int(offset)
+    else {
+      exceededCapacity = true
+      return
+    }
+
+    firstFrame = origin
+    let start = Int(offset)
+    let end = start + samples.count
+    let gap = end - (pending[source]?.count ?? 0)
+    if gap > 0 {
+      pending[source, default: []].append(contentsOf: repeatElement(0, count: gap))
+    }
+    pending[source, default: []].withUnsafeMutableBufferPointer { track in
+      for index in max(0, start)..<end {
+        let sample = samples[index - start]
+        track[index] = sample.isFinite ? min(1, max(-1, sample)) : 0
+      }
+    }
+    endOffset = max(endOffset, end)
+    revision &+= 1
+  }
+
+  func snapshot(finishing: Bool) -> MeetingAudioWindow {
+    // Give the other source time to deliver packets for the same interval.
+    let holdback = finishing ? 0 : Self.alignmentPadding
+    let count = min(max(endOffset - holdback, 0), ParakeetConstants.maxModelSamples)
+    let tracks = pending.mapValues { samples in
+      var track = Array(samples.prefix(count))
+      track.append(contentsOf: repeatElement(0, count: count - track.count))
+      return track
+    }
+    return MeetingAudioWindow(
+      tracks: tracks, playbackHistory: history[.call] ?? [], microphoneHistory: history[.microphone] ?? [],
+      captureStartSample: captureStartSample, bufferStartSample: bufferStartSample,
+      frameCount: count, revision: revision)
+  }
+
+  mutating func consume(_ count: Int) {
+    guard let firstFrame, count > 0, count <= endOffset else { return }
+    let keep = min(count, MeetingEchoSuppressor.historyLength)
+    for source in MeetingAudioSource.allCases {
+      let samples = pending[source] ?? []
+      var sourceHistory = Array(
+        (history[source] ?? []).suffix(MeetingEchoSuppressor.historyLength - keep))
+      sourceHistory.append(contentsOf: (count - keep..<count).map { index in
+        index < samples.count ? samples[index] : 0
+      })
+      history[source] = sourceHistory
+      if let available = pending[source]?.count { pending[source]?.removeFirst(min(count, available)) }
+    }
+    endOffset -= count
+    bufferStartSample += count
+    self.firstFrame = firstFrame + Int64(count)
+    revision &+= 1
+  }
+}
+
+public final class MeetingAudioCapture: NSObject, SCStreamOutput, SCStreamDelegate {
+  private struct AudioLevel {
+    var energy: Float = 0
+    var frames = 0
+
+    var rms: Float { frames > 0 ? sqrt(energy / Float(frames)) : 0 }
+
+    mutating func append(_ samples: UnsafeBufferPointer<Float>) {
+      guard let data = samples.baseAddress, !samples.isEmpty else { return }
+      var sum: Float = 0
+      vDSP_svesq(data, 1, &sum, vDSP_Length(samples.count))
+      guard sum.isFinite else { return }
+      energy += sum
+      frames += samples.count
+    }
+  }
+
+  private let audioQueue = DispatchQueue(label: "org.libred.kbdcmd.meeting-audio", qos: .userInitiated)
+  private let targetFormat = AVAudioFormat(
+    commonFormat: .pcmFormatFloat32, sampleRate: Double(MeetingAudioBuffer.sampleRate),
+    channels: 1, interleaved: false)!
+  private var stream: SCStream?
+  private var converters: [SCStreamOutputType: AVAudioConverter] = [:]
+  private var audio: MeetingAudioBuffer
+  private var levels: [MeetingAudioSource: AudioLevel] = [:]
+  private var streamFailure: String?
+  private var acceptingAudio = true
+
+  public init(startingAtSample: Int = 0) {
+    audio = MeetingAudioBuffer(startingAtSample: startingAtSample)
+    super.init()
+  }
+
+  @MainActor
+  public func start(applicationPID: pid_t, microphoneUID: String?) async throws {
+    guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else {
+      throw DictationError.invalidAudio("Allow Kbdcmd in System Settings → Privacy & Security → Screen & System Audio Recording, then reopen Kbdcmd.")
+    }
+    if let microphoneUID {
+      try MicrophoneDevices.requireAvailable(microphoneUID)
+      guard await AVCaptureDevice.requestAccess(for: .audio) else {
+        throw DictationError.invalidAudio("Allow Kbdcmd in System Settings → Privacy & Security → Microphone.")
+      }
+    }
+    try Task.checkCancellation()
+
+    let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
+    guard let app = content.applications.first(where: { $0.processID == applicationPID }),
+      let display = content.displays.first
+    else {
+      throw DictationError.invalidAudio("Open the call in the selected app and try again.")
+    }
+    let filter = SCContentFilter(display: display, including: [app], exceptingWindows: [])
+    let config = SCStreamConfiguration()
+    config.capturesAudio = true
+    config.excludesCurrentProcessAudio = true
+    config.sampleRate = MeetingAudioBuffer.sampleRate
+    config.channelCount = 1
+    config.captureMicrophone = microphoneUID != nil
+    if let microphoneUID {
+      try MicrophoneDevices.requireAvailable(microphoneUID)
+      config.microphoneCaptureDeviceID = microphoneUID
+    }
+
+    try Task.checkCancellation()
+    let stream = SCStream(filter: filter, configuration: config, delegate: self)
+    try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: audioQueue)
+    if microphoneUID != nil {
+      try stream.addStreamOutput(self, type: .microphone, sampleHandlerQueue: audioQueue)
+    }
+    self.stream = stream
+    do {
+      try await stream.startCapture()
+    } catch {
+      self.stream = nil
+      throw error
+    }
+  }
+
+  @MainActor
+  public func stop() async {
+    stopAcceptingAudio()
+    if let stream {
+      self.stream = nil
+      try? await stream.stopCapture()
+      try? stream.removeStreamOutput(self, type: .audio)
+      try? stream.removeStreamOutput(self, type: .microphone)
+    }
+  }
+
+  public func stopAcceptingAudio() {
+    audioQueue.sync { acceptingAudio = false }
+  }
+
+  public func snapshot(finishing: Bool) -> MeetingAudioWindow {
+    audioQueue.sync { audio.snapshot(finishing: finishing) }
+  }
+
+  public func consume(_ frames: Int) {
+    audioQueue.sync { audio.consume(frames) }
+  }
+
+  public var endSample: Int { audioQueue.sync { audio.endSample } }
+
+  public func takeLevels() -> [MeetingAudioSource: Float] {
+    audioQueue.sync {
+      let current = levels.mapValues(\.rms)
+      levels.removeAll(keepingCapacity: true)
+      return current
+    }
+  }
+
+  public var failure: String? {
+    audioQueue.sync {
+      if audio.exceededCapacity { return "Transcription fell behind and capture stopped." }
+      return streamFailure
+    }
+  }
+
+  public func stream(_ stream: SCStream, didStopWithError error: any Error) {
+    audioQueue.async { self.streamFailure = error.localizedDescription }
+  }
+
+  public func stream(_ stream: SCStream, didOutputSampleBuffer buffer: CMSampleBuffer, of type: SCStreamOutputType) {
+    guard acceptingAudio, type == .audio || type == .microphone,
+      buffer.isValid, buffer.numSamples > 0,
+      let description = buffer.formatDescription,
+      let frameCount = Int32(exactly: buffer.numSamples)
+    else { return }
+    let inputFormat = AVAudioFormat(cmAudioFormatDescription: description)
+    guard
+      let input = AVAudioPCMBuffer(pcmFormat: inputFormat, frameCapacity: AVAudioFrameCount(frameCount))
+    else { return }
+
+    input.frameLength = AVAudioFrameCount(frameCount)
+    guard CMSampleBufferCopyPCMDataIntoAudioBufferList(
+      buffer, at: 0, frameCount: frameCount, into: input.mutableAudioBufferList) == noErr
+    else { return }
+
+    let output: AVAudioPCMBuffer
+    if inputFormat == targetFormat {
+      output = input
+    } else {
+      if converters[type]?.inputFormat != inputFormat {
+        converters[type] = AVAudioConverter(from: inputFormat, to: targetFormat)
+      }
+      let estimate = ceil(Double(frameCount) * targetFormat.sampleRate / inputFormat.sampleRate)
+      guard let converter = converters[type],
+        let capacity = AVAudioFrameCount(exactly: estimate + 64),
+        let converted = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: capacity)
+      else { return }
+      var suppliedInput = false
+      let result = converter.convert(to: converted, error: nil) { _, status in
+        status.pointee = suppliedInput ? .noDataNow : .haveData
+        if suppliedInput { return nil }
+        suppliedInput = true
+        return input
+      }
+      guard result != .error else { return }
+      output = converted
+    }
+
+    guard let channel = output.floatChannelData?[0] else { return }
+    let samples = UnsafeBufferPointer(start: channel, count: Int(output.frameLength))
+    let source: MeetingAudioSource = type == .microphone ? .microphone : .call
+    levels[source, default: AudioLevel()].append(samples)
+    audio.append(samples, from: source, at: buffer.presentationTimeStamp)
+  }
+}

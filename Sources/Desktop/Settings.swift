@@ -561,7 +561,7 @@ struct SettingsView: View {
 
   private var insertionModeDescription: String {
     switch settings.dictationInsertMode {
-    case .paste: return "Use the clipboard to paste into the active app."
+    case .paste: return "Paste into the active field and leave the transcript on the clipboard."
     case .type: return "Keep the clipboard untouched. Copy the transcript if the field doesn’t support direct insertion."
     }
   }
@@ -627,7 +627,7 @@ struct SettingsView: View {
           Task { await ParakeetTranscriber.shared.unloadIfIdle() }
         }
         .disabled(modelStatus.isInUse)
-        .help(modelStatus.isInUse ? "Finish dictation before unloading the model" : "Free model memory now")
+        .help(modelStatus.isInUse ? "Finish transcription before unloading the model" : "Free model memory now")
       }
     }
   }

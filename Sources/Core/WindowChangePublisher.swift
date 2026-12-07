@@ -18,11 +18,12 @@ struct WindowInfo: Identifiable {
 }
 
 struct AppWindowGroup: Identifiable {
-  let id: String
+  var id: pid_t { pid }
   let appName: String
   let appIcon: NSImage?
   let windows: [WindowInfo]
   let pid: pid_t
+  let application: NSRunningApplication
 }
 
 class WindowChangePublisher: ObservableObject {
@@ -169,7 +170,7 @@ class WindowChangePublisher: ObservableObject {
     // Build z-index map from CGWindowListCopyWindowInfo (returns windows in front-to-back order)
     let zIndexMap = buildZIndexMap()
 
-    var groupedWindows: [String: [WindowInfo]] = [:]
+    var groups: [AppWindowGroup] = []
 
     for app in runningApps {
       guard let appName = app.localizedName,
@@ -189,6 +190,7 @@ class WindowChangePublisher: ObservableObject {
         continue
       }
 
+      var windows: [WindowInfo] = []
       for axWindow in axWindows {
         guard let windowId = axWindow.containingWindowId(),
           WindowFinder.isStandardWindow(axWindow)
@@ -226,18 +228,13 @@ class WindowChangePublisher: ObservableObject {
           timestamp: Date()
         )
 
-        if groupedWindows[appName] == nil {
-          groupedWindows[appName] = []
-        }
-        groupedWindows[appName]?.append(windowInfo)
+        windows.append(windowInfo)
       }
-    }
 
-    return groupedWindows.map { appName, windows in
-      AppWindowGroup(
-        id: appName,
+      guard !windows.isEmpty else { continue }
+      groups.append(AppWindowGroup(
         appName: appName,
-        appIcon: windows.first?.appIcon,
+        appIcon: appIcon,
         windows: windows.sorted {
           if $0.isMinimized != $1.isMinimized {
             return !$0.isMinimized
@@ -247,9 +244,11 @@ class WindowChangePublisher: ObservableObject {
           }
           return $0.title < $1.title
         },
-        pid: windows.first?.pid ?? 0
-      )
-    }.sorted { $0.appName < $1.appName }
+        pid: app.processIdentifier,
+        application: app
+      ))
+    }
+    return groups.sorted { ($0.appName, $0.pid) < ($1.appName, $1.pid) }
   }
 
   private func buildZIndexMap() -> [CGWindowID: Int] {

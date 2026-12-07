@@ -50,20 +50,23 @@ struct TextInserterTests {
     try #require(pasteboard.writeObjects([item]))
     let changeCount = pasteboard.changeCount
 
-    let target = TextInserter.PasteTarget(
-      processID: TextInserter.frontmostProcessID ?? getpid(), window: nil, element: AXUIElementCreateSystemWide())
+    let placeholder = AXUIElementCreateSystemWide()
+    let target = TextInserter.Target(
+      processID: TextInserter.frontmostProcessID ?? getpid(), window: placeholder, element: placeholder)
     #expect(try !TextInserter.paste("sample transcript", into: target, using: pasteboard, secureInputEnabled: { false }))
     #expect(pasteboard.changeCount == changeCount)
     #expect(pasteboard.string(forType: .string) == "dummy password")
   }
 
-  @MainActor @Test func explicitPasteRejectsAChangedFrontmostApp() throws {
+  @MainActor @Test func bothInsertionModesRejectAChangedFrontmostApp() throws {
     let pasteboard = NSPasteboard.withUniqueName()
     defer { pasteboard.releaseGlobally() }
     try #require(pasteboard.setString("existing text", forType: .string))
     let changeCount = pasteboard.changeCount
-    let target = TextInserter.PasteTarget(processID: .max, window: nil, element: nil)
+    let placeholder = AXUIElementCreateSystemWide()
+    let target = TextInserter.Target(processID: .max, window: placeholder, element: placeholder)
 
+    #expect(try !TextInserter.insertDirectly("sample transcript", into: target))
     #expect(try !TextInserter.paste("sample transcript", into: target, using: pasteboard, secureInputEnabled: { false }))
     #expect(try !TextInserter.paste("sample transcript", into: nil, using: pasteboard, secureInputEnabled: { false }))
     #expect(pasteboard.changeCount == changeCount)

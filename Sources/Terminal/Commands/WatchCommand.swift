@@ -12,7 +12,7 @@ struct WatchCommand: AsyncParsableCommand {
       Monitors accessibility notifications from all running applications and prints them in real-time.
 
       Performs a shallow traversal of each app's accessibility tree and registers for notifications
-      on discovered elements.
+      within a per-app limit.
 
       Filtering: Use logfmt-style queries to filter output
         field=value           # Exact match
@@ -77,38 +77,38 @@ struct WatchCommand: AsyncParsableCommand {
         .flatMap { $0 == "_" ? defaultFields : [$0] }
     }
 
+    let deadline = timeout.map { ContinuousClock.now.advanced(by: .seconds($0)) }
     let watcher = NotificationWatcher(
       maxDepth: depth,
       verbose: verbose,
       fields: fields,
       jsonOutput: json,
       queryFilter: queryFilter,
-      untilFilter: untilFilter
+      untilFilter: untilFilter,
+      deadline: deadline
     )
 
+    defer { watcher.stop() }
     watcher.start()
-
-    // Calculate deadline if timeout specified
-    let deadline: Date? = timeout.map { Date().addingTimeInterval(TimeInterval($0)) }
-
-    // Run until cancelled, timeout, or until condition met
-    try await withTaskCancellationHandler {
-      while !Task.isCancelled && !watcher.shouldStop {
-        if let deadline = deadline, Date() >= deadline {
-          break
-        }
-        try await Task.sleep(for: .milliseconds(100))
-      }
-    } onCancel: {
-      watcher.stop()
+    while !Task.isCancelled && !watcher.shouldStop {
+      let nextCheck = ContinuousClock.now.advanced(by: .milliseconds(100))
+      if let deadline, ContinuousClock.now >= deadline { break }
+      try await Task.sleep(until: min(deadline ?? nextCheck, nextCheck), clock: .continuous)
     }
-
-    watcher.stop()
   }
 }
 
 private final class NotificationWatcher {
-  private var observers: [(pid: pid_t, observer: AXObserver)] = []
+  private final class Registration {
+    let observer: AXObserver
+    var visited: Set<AXUIElement> = []
+    var timeSpent: Duration = .zero
+    init(_ observer: AXObserver) { self.observer = observer }
+  }
+
+  private static let maxElementsPerApp = 512
+  private static let maxRegistrationTime: Duration = .seconds(2)
+  private var observers: [pid_t: Registration] = [:]
   private var workspaceObservers: [NSObjectProtocol] = []
   private let maxDepth: Int
   private let verbose: Bool
@@ -117,9 +117,11 @@ private final class NotificationWatcher {
   private let neededFields: Set<String>
   private let queryFilter: QueryFilter?
   private let untilFilter: QueryFilter?
+  private let deadline: ContinuousClock.Instant?
   private(set) var shouldStop: Bool = false
 
   private static let allNotifications: [String] = [
+    kAXWindowCreatedNotification,
     // Application notifications
     kAXApplicationActivatedNotification,
     kAXApplicationDeactivatedNotification,
@@ -127,7 +129,6 @@ private final class NotificationWatcher {
     kAXApplicationShownNotification,
 
     // Window notifications
-    kAXWindowCreatedNotification,
     kAXWindowMovedNotification,
     kAXWindowResizedNotification,
     kAXWindowMiniaturizedNotification,
@@ -167,13 +168,18 @@ private final class NotificationWatcher {
     kAXHelpTagCreatedNotification,
   ]
 
-  init(maxDepth: Int, verbose: Bool, fields: [String], jsonOutput: Bool = false, queryFilter: QueryFilter? = nil, untilFilter: QueryFilter? = nil) {
+  init(
+    maxDepth: Int, verbose: Bool, fields: [String], jsonOutput: Bool = false,
+    queryFilter: QueryFilter? = nil, untilFilter: QueryFilter? = nil,
+    deadline: ContinuousClock.Instant?
+  ) {
     self.maxDepth = maxDepth
     self.verbose = verbose
     self.fields = fields
     self.jsonOutput = jsonOutput
     self.queryFilter = queryFilter
     self.untilFilter = untilFilter
+    self.deadline = deadline
 
     // Compute all fields needed for output and filtering
     var needed = Set(fields)
@@ -187,8 +193,10 @@ private final class NotificationWatcher {
   }
 
   func start() {
-    setupObserversForRunningApps()
+    Ax.setGlobalMessagingTimeout(0.025)
+    if let deadline, ContinuousClock.now >= deadline { return }
     setupWorkspaceNotifications()
+    setupObserversForRunningApps()
   }
 
   func stop() {
@@ -234,12 +242,14 @@ private final class NotificationWatcher {
     let runningApps = NSWorkspace.shared.runningApplications
 
     for app in runningApps {
+      if let deadline, ContinuousClock.now >= deadline { break }
       addObserverForApp(app)
     }
   }
 
   private func addObserverForApp(_ app: NSRunningApplication, isLaunch: Bool = false) {
-    guard app.activationPolicy == .regular else { return }
+    guard app.activationPolicy == .regular, !shouldStop else { return }
+    if let deadline, ContinuousClock.now >= deadline { return }
 
     let pid = app.processIdentifier
     let appName = app.localizedName ?? "Unknown"
@@ -250,13 +260,9 @@ private final class NotificationWatcher {
     }
 
     // Check if we already have an observer for this pid
-    if observers.contains(where: { $0.pid == pid }) {
-      return
-    }
+    guard observers[pid] == nil else { return }
 
     var observer: AXObserver?
-    let refcon = Unmanaged.passUnretained(self).toOpaque()
-
     let result = AXObserverCreate(
       pid,
       { (_, element, notification, refcon) in
@@ -272,16 +278,8 @@ private final class NotificationWatcher {
     }
 
     let appElement = AXUIElementCreateApplication(pid)
-    var elementCount = 0
-
-    // Traverse and register notifications on elements
-    traverseAndRegister(
-      element: appElement,
-      observer: observer,
-      refcon: refcon,
-      depth: 0,
-      elementCount: &elementCount
-    )
+    let entry = Registration(observer)
+    let elementCount = traverseAndRegister(root: appElement, entry: entry)
 
     CFRunLoopAddSource(
       CFRunLoopGetCurrent(),
@@ -289,7 +287,7 @@ private final class NotificationWatcher {
       .defaultMode
     )
 
-    observers.append((pid: pid, observer: observer))
+    observers[pid] = entry
 
     if isLaunch {
       let displayedName = TerminalText.escapeControls(appName)
@@ -301,57 +299,56 @@ private final class NotificationWatcher {
     }
   }
 
-  private func traverseAndRegister(
-    element: AXUIElement,
-    observer: AXObserver,
-    refcon: UnsafeMutableRawPointer,
-    depth: Int,
-    elementCount: inout Int
-  ) {
-    // Register all notifications on this element
-    for notification in Self.allNotifications {
-      AXObserverAddNotification(observer, element, notification as CFString, refcon)
-    }
-    elementCount += 1
+  private func traverseAndRegister(root: AXUIElement, entry: Registration) -> Int {
+    let previouslyVisited = entry.visited.count
+    let available = Self.maxElementsPerApp - previouslyVisited
+    let remaining = Self.maxRegistrationTime - entry.timeSpent
+    guard available > 0, remaining > .zero, !entry.visited.contains(root) else { return 0 }
+    let start = ContinuousClock.now
+    defer { entry.timeSpent += start.duration(to: .now) }
+    let batchEnd = start.advanced(by: min(remaining, .milliseconds(250)))
+    let end = min(deadline ?? batchEnd, batchEnd)
+    var budget = AXTree.Budget(limits: .init(
+      maxDepth: min(max(0, maxDepth), 32), maxNodes: available, maxChildren: 128, deadline: end))
+    var pending = [(root, 0)]
+    let refcon = Unmanaged.passUnretained(self).toOpaque()
 
-    // Stop at max depth
-    guard depth < maxDepth else { return }
-
-    // Get children
-    var childrenRef: AnyObject?
-    guard AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &childrenRef) == .success,
-          let children = childrenRef as? [AXUIElement]
-    else {
-      return
+    while budget.canVisitMore, let (element, depth) = pending.popLast() {
+      guard budget.visit(element, depth: depth), entry.visited.insert(element).inserted else { continue }
+      for notification in Self.allNotifications {
+        guard setTimeout(for: element, until: end) else { return entry.visited.count - previouslyVisited }
+        let result = AXObserverAddNotification(entry.observer, element, notification as CFString, refcon)
+        if result == .cannotComplete { return entry.visited.count - previouslyVisited }
+      }
+      if setTimeout(for: element, until: end) {
+        pending.append(contentsOf: budget.children(of: element, depth: depth).reversed().map { ($0, depth + 1) })
+      }
     }
+    return entry.visited.count - previouslyVisited
+  }
 
-    for child in children {
-      traverseAndRegister(
-        element: child,
-        observer: observer,
-        refcon: refcon,
-        depth: depth + 1,
-        elementCount: &elementCount
-      )
-    }
+  private func setTimeout(for element: AXUIElement, until end: ContinuousClock.Instant) -> Bool {
+    let remaining = ContinuousClock.now.duration(to: end)
+    guard remaining > .zero else { return false }
+    let capped = min(remaining, .milliseconds(25)).components
+    let seconds = Float(capped.attoseconds) / 1e18
+    return AXUIElementSetMessagingTimeout(element, seconds) == .success
   }
 
   private func removeObserverForApp(_ pid: pid_t) {
-    guard let index = observers.firstIndex(where: { $0.pid == pid }) else {
+    guard let entry = observers.removeValue(forKey: pid) else {
       return
     }
 
-    let entry = observers[index]
     CFRunLoopRemoveSource(
       CFRunLoopGetCurrent(),
       AXObserverGetRunLoopSource(entry.observer),
       .defaultMode
     )
-    observers.remove(at: index)
   }
 
   private func removeObservers() {
-    for entry in observers {
+    for entry in observers.values {
       CFRunLoopRemoveSource(
         CFRunLoopGetCurrent(),
         AXObserverGetRunLoopSource(entry.observer),
@@ -362,30 +359,18 @@ private final class NotificationWatcher {
   }
 
   private func handleNotification(element: AXUIElement, notification: String) {
-    // When a new window is created, traverse and register notifications on its elements
-    if notification == kAXWindowCreatedNotification {
-      var pid: pid_t = 0
-      AXUIElementGetPid(element, &pid)
-      if let entry = observers.first(where: { $0.pid == pid }) {
-        let refcon = Unmanaged.passUnretained(self).toOpaque()
-        var elementCount = 0
-        traverseAndRegister(
-          element: element,
-          observer: entry.observer,
-          refcon: refcon,
-          depth: 0,
-          elementCount: &elementCount
-        )
-        if verbose {
-          let appName = NSRunningApplication(processIdentifier: pid)?.localizedName ?? "Unknown"
-          output("[\(timestamp())] New window in \(TerminalText.escapeControls(appName)) - registered \(elementCount) elements")
-        }
-      }
-    }
-
-    // Get element info for context
+    guard !shouldStop else { return }
+    if let deadline, ContinuousClock.now >= deadline { return }
     var pid: pid_t = 0
     AXUIElementGetPid(element, &pid)
+    // When a new window is created, traverse and register notifications on its elements
+    if notification == kAXWindowCreatedNotification, let entry = observers[pid] {
+      let elementCount = traverseAndRegister(root: element, entry: entry)
+      if verbose {
+        let appName = NSRunningApplication(processIdentifier: pid)?.localizedName ?? "Unknown"
+        output("[\(timestamp())] New window in \(TerminalText.escapeControls(appName)) - registered \(elementCount) elements")
+      }
+    }
 
     // Only query attributes that are needed for output or filtering
     let bounds = neededFields.contains("bounds") || neededFields.contains("display") ? getBounds(element) : nil
@@ -423,6 +408,7 @@ private final class NotificationWatcher {
   }
 
   private func getAttr(_ element: AXUIElement, _ attr: String) -> String? {
+    if let deadline, !setTimeout(for: element, until: deadline) { return nil }
     var value: AnyObject?
     guard AXUIElementCopyAttributeValue(element, attr as CFString, &value) == .success else {
       return nil
@@ -433,10 +419,13 @@ private final class NotificationWatcher {
   private func getBounds(_ element: AXUIElement) -> CGRect? {
     var posValue: AnyObject?
     var sizeValue: AnyObject?
-    guard AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &posValue) == .success,
+    guard deadline.map({ setTimeout(for: element, until: $0) }) != false,
+          AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &posValue) == .success,
+          deadline.map({ setTimeout(for: element, until: $0) }) != false,
           AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &sizeValue) == .success,
-          CFGetTypeID(posValue as CFTypeRef) == AXValueGetTypeID(),
-          CFGetTypeID(sizeValue as CFTypeRef) == AXValueGetTypeID() else {
+          let posValue, let sizeValue,
+          CFGetTypeID(posValue) == AXValueGetTypeID(),
+          CFGetTypeID(sizeValue) == AXValueGetTypeID() else {
       return nil
     }
     var point = CGPoint.zero

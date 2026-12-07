@@ -42,7 +42,7 @@ struct PerformCommand: AsyncParsableCommand {
   @Argument(parsing: .remaining, help: "Coordinates, text/chords for type, or key name")
   var operands: [String] = []
 
-  @Option(name: .shortAndLong, help: "Focus and target an app by exact name or bundle ID")
+  @Option(name: .shortAndLong, help: "Focus and target an app by installed bundle name, bundle ID, or explicit .app path")
   var app: String?
 
   @Option(name: .long, help: "Target specific window by title (AX actions only, auto-detected if omitted)")
@@ -658,23 +658,25 @@ struct PerformCommand: AsyncParsableCommand {
   @MainActor
   private func focusRequestedApp() async throws -> NSRunningApplication? {
     guard let app else { return nil }
+    guard let url = ApplicationManager.resolveTargetBundle(app) else {
+      throw ValidationError("Could not resolve application \(TerminalText.quoteField(app)) unambiguously. Use an installed bundle name, bundle ID, or explicit .app path.")
+    }
     let workspace = NSWorkspace.shared
     let target: NSRunningApplication
-    if let running = try WindowFinder.runningApplication(named: app) {
+    let running = workspace.runningApplications.filter { ApplicationManager.matches($0, bundleAt: url) }
+    if running.count > 1 {
+      throw ValidationError("Multiple instances of \(TerminalText.quoteField(app)) are running.")
+    }
+    if let running = running.first {
       target = running
     } else {
-      let url = ApplicationManager.resolveInstalledBundle(identifier: app)
-        ?? ApplicationManager.resolve(app).map { URL(fileURLWithPath: $0) }
-      guard let url else {
-        throw ValidationError("Could not find application \(TerminalText.quoteField(app)). Use its exact name or bundle ID.")
-      }
       do {
         target = try await workspace.openApplication(at: url, configuration: .init())
       } catch {
         let message = TerminalText.escapeControls(error.localizedDescription)
         throw ValidationError("Could not open application \(TerminalText.quoteField(app)): \(message)")
       }
-      guard target.bundleURL?.resolvingSymlinksInPath().path == url.path else {
+      guard ApplicationManager.matches(target, bundleAt: url) else {
         throw ValidationError("The launched app did not match the resolved bundle for \(TerminalText.quoteField(app)).")
       }
     }
@@ -688,7 +690,8 @@ struct PerformCommand: AsyncParsableCommand {
         try await Task.sleep(for: .milliseconds(25))
       }
     }
-    guard workspace.frontmostApplication?.processIdentifier == target.processIdentifier else {
+    guard ApplicationManager.matches(target, bundleAt: url),
+      workspace.frontmostApplication?.processIdentifier == target.processIdentifier else {
       throw ValidationError("Could not focus application \(TerminalText.quoteField(app))")
     }
     return target

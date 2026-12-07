@@ -10,22 +10,19 @@ final class DictationOverlayModel: ObservableObject {
   }
 
   @Published var phase: Phase = .listening
-  @Published var levels: [Float] = Array(repeating: 0, count: DictationOverlayModel.barCount)
+  @Published private(set) var waveform = AudioWaveformHistory()
   @Published var committedText: String = ""
   @Published var volatileText: String = ""
   // Changes per session so the view can drop layout state carried over from the
   // previous one.
   @Published var sessionID: Int = 0
 
-  static let barCount = 28
-
   func pushLevel(_ level: Float) {
-    levels.removeFirst()
-    levels.append(min(level * 12, 1.0))
+    waveform.pushLevel(level)
   }
 
   func resetLevels() {
-    levels = Array(repeating: 0, count: Self.barCount)
+    waveform = AudioWaveformHistory()
   }
 }
 
@@ -147,19 +144,16 @@ struct DictationOverlayView: View {
   let onCopy: () -> Void
   let onDismiss: () -> Void
   @ViewState private var textHeight: CGFloat = 0
+  @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
     VStack {
       Spacer()
       content
         .frame(width: capsuleWidth, height: capsuleHeight)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20))
-        .overlay(
-          RoundedRectangle(cornerRadius: 20)
-            .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.5)
-        )
-        .shadow(color: .black.opacity(0.32), radius: 18, y: 6)
-        .shadow(color: .black.opacity(0.16), radius: 3, y: 1)
+        .fixedSize(horizontal: false, vertical: true)
+        .dictationOverlaySurface()
       Spacer(minLength: 8)
     }
     .frame(maxWidth: .infinity)
@@ -168,34 +162,39 @@ struct DictationOverlayView: View {
 
   static let capsuleWidth: CGFloat = 210
 
-  private static let rowSpacing: CGFloat = 6
   private static let verticalPadding: CGFloat = 9
-  private static let waveformHeight: CGFloat = 22
+  private static let transcriptBottomPadding: CGFloat = 5
+  private static let footerPadding: CGFloat = 6
 
   private var capsuleWidth: CGFloat {
     if case .insertionFailed = model.phase { return 330 }
     return Self.capsuleWidth
   }
 
-  private var capsuleHeight: CGFloat {
-    if case .insertionFailed = model.phase { return 106 }
-    return transcriptHeight + Self.rowSpacing + Self.waveformHeight + Self.verticalPadding
+  private var capsuleHeight: CGFloat? {
+    if case .insertionFailed = model.phase { return nil }
+    return transcriptHeight + Self.transcriptBottomPadding + WaveformBars.height + 2 * Self.footerPadding
   }
+
+  private var isTranscribing: Bool { model.phase == .transcribing }
 
   @ViewBuilder
   private var content: some View {
     switch model.phase {
     case .listening, .transcribing:
-      VStack(alignment: .leading, spacing: Self.rowSpacing) {
+      VStack(alignment: .leading, spacing: 0) {
         transcriptText
-        HStack(spacing: 8) {
-          statusDot
-          WaveformBars(levels: model.levels, frozen: model.phase == .transcribing)
-            .frame(height: Self.waveformHeight)
+          .padding(.horizontal, 12)
+          .padding(.bottom, Self.transcriptBottomPadding)
+        footer {
+          HStack(spacing: 6) {
+            recordingStatus
+            WaveformBars(
+              levels: isTranscribing ? [] : model.waveform.levels, frozen: isTranscribing,
+              tint: WaveformBars.microphoneTint(in: colorScheme))
+          }
         }
-        .padding(.bottom, Self.verticalPadding)
       }
-      .padding(.horizontal, 12)
     case .error(let message):
       centered {
         Circle().fill(.red).frame(width: 10, height: 10)
@@ -205,22 +204,37 @@ struct DictationOverlayView: View {
           .lineLimit(2)
       }
     case .insertionFailed(let message):
-      VStack(alignment: .leading, spacing: 8) {
-        Text("Transcript ready")
-          .font(.headline)
-        Text(message)
-          .font(.subheadline)
-          .foregroundStyle(.secondary)
-          .fixedSize(horizontal: false, vertical: true)
-        HStack {
-          Spacer()
-          Button("Dismiss", action: onDismiss)
-          Button("Copy transcript", action: onCopy)
-            .buttonStyle(.borderedProminent)
+      VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: 4) {
+          Text("Transcript ready")
+            .font(.callout.weight(.semibold))
+          Text(message)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        footer {
+          HStack(spacing: 6) {
+            Spacer()
+            Button("Dismiss", action: onDismiss)
+            Button("Copy transcript", action: onCopy)
+              .buttonStyle(.borderedProminent)
+          }
+          .controlSize(.small)
         }
       }
-      .padding(.horizontal, 16)
     }
+  }
+
+  private func footer<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+    content()
+      .padding(.horizontal, 12)
+      .padding(.vertical, Self.footerPadding)
+      .background(Color.primary.opacity(0.045))
+      .overlay(alignment: .top) { Divider() }
   }
 
   private func centered<Content: View>(@ViewBuilder _ items: () -> Content) -> some View {
@@ -229,16 +243,23 @@ struct DictationOverlayView: View {
       .frame(maxWidth: .infinity, maxHeight: .infinity)
   }
 
-  private var statusDot: some View {
-    Circle()
-      .fill(model.phase == .transcribing ? Color.orange : Color.accentColor)
-      .frame(width: 10, height: 10)
-      .opacity(model.phase == .transcribing ? 0.6 : 1.0)
-      .animation(
-        model.phase == .transcribing
-          ? .easeInOut(duration: 0.5).repeatForever(autoreverses: true) : .default,
-        value: model.phase
-      )
+  private var recordingStatus: some View {
+    HStack(spacing: 5) {
+      Circle()
+        .fill(isTranscribing ? Color.orange : Color.accentColor)
+        .frame(width: 6, height: 6)
+        .opacity(isTranscribing && !reduceMotion ? 0.65 : 1)
+        .animation(
+          isTranscribing && !reduceMotion ? .easeInOut(duration: 0.5).repeatForever(autoreverses: true) : nil,
+          value: isTranscribing
+        )
+        .accessibilityHidden(true)
+      Text(isTranscribing ? "Transcribing…" : "Listening")
+        .font(.caption.weight(.medium))
+        .foregroundStyle(.secondary)
+        .lineLimit(1)
+    }
+    .frame(width: 84, alignment: .leading)
   }
 
   private static let transcriptLines: CGFloat = 3
@@ -292,7 +313,7 @@ struct DictationOverlayView: View {
       .filter { !$0.isEmpty }
       .joined(separator: " ")
     if text.isEmpty {
-      return Text("Listening…").foregroundStyle(.tertiary)
+      return Text(isTranscribing ? "" : "Speak to dictate.").foregroundStyle(.secondary)
     }
     return Text(text).foregroundStyle(.primary)
   }
@@ -326,31 +347,5 @@ private struct TranscriptHeightKey: PreferenceKey {
   static let defaultValue: CGFloat = 0
   static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
     value = max(value, nextValue())
-  }
-}
-
-struct WaveformBars: View {
-  let levels: [Float]
-  let frozen: Bool
-
-  var body: some View {
-    GeometryReader { geo in
-      let count = max(levels.count, 1)
-      let spacing = max(geo.size.width / CGFloat(count) * 0.34, 1.5)
-      let barWidth = max((geo.size.width - spacing * CGFloat(count - 1)) / CGFloat(count), 1)
-      let minHeight = min(barWidth, geo.size.height)
-
-      HStack(alignment: .center, spacing: spacing) {
-        ForEach(Array(levels.enumerated()), id: \.offset) { _, level in
-          Capsule()
-            .fill(frozen ? Color.secondary.opacity(0.4) : Color.accentColor)
-            .frame(
-              width: barWidth,
-              height: minHeight + CGFloat(level) * (geo.size.height - minHeight))
-        }
-      }
-      .frame(width: geo.size.width, height: geo.size.height)
-    }
-    .animation(.linear(duration: 0.08), value: levels)
   }
 }

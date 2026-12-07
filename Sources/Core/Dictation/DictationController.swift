@@ -4,8 +4,8 @@ import os
 
 // Drives FnStateMachine from the CGEvent tap and executes its effects. All
 // handle* methods are called from the tap callback on the main run loop and
-// must only flip state and dispatch — audio and CoreML work runs on
-// ParakeetTranscriber (an actor) or dispatched main-queue blocks.
+// keep synchronous work short. Recording completion snapshots the current
+// focus before dispatching microphone teardown.
 public final class DictationController {
   public static let shared = DictationController()
 
@@ -16,6 +16,8 @@ public final class DictationController {
   private var machine = FnStateMachine()
   private var fnWasDown = false
   private var fnModifierDown = false
+  private enum FnToggleGesture { case none, stopOnRelease, justStarted }
+  private var fnToggleGesture = FnToggleGesture.none
   private var shortcutInput = TranscribeShortcutInput()
   public var transcribeShortcut = DictationSettings.transcribeShortcut {
     didSet { DictationSettings.transcribeShortcut = transcribeShortcut }
@@ -26,22 +28,26 @@ public final class DictationController {
   private var maxSessionTimer: DispatchWorkItem?
   private var transcribeTask: Task<Void, Never>?
   private var previewTask: Task<Void, Never>?
+  private var sessionGeneration: UInt = 0
+  private var sessionMicrophoneUID: String?
   private var startCueGeneration = 0
   private var isStartCuePlaying = false
   // Bumped per session so a cancelled preview loop that is already awaiting a
   // transcription cannot write its stale text into the next session's overlay.
-  private var previewGeneration = 0
+  private var previewGeneration: UInt = 0
 
   private let capture = AudioCapture()
   private let overlay = DictationOverlayController.shared
   private let systemAudioMuter = SystemAudioMuter.shared
 
   private init() {
-    capture.onLevel = { [weak self] level in
-      self?.overlay.model.pushLevel(level)
+    capture.onLevel = { [weak self] generation, level in
+      guard let self, self.isCurrentSession(generation) else { return }
+      self.overlay.model.pushLevel(level)
     }
-    capture.onFailure = { [weak self] message in
-      self?.fail(message)
+    capture.onFailure = { [weak self] generation, message in
+      guard let self, self.isCurrentSession(generation), self.canStartCapture else { return }
+      self.fail(message)
     }
   }
 
@@ -65,42 +71,61 @@ public final class DictationController {
     }
   }
 
-  /// Stops any active session and restores system audio during app shutdown.
+  /// Stops any active session and restores system audio.
   public func deactivate() {
+    invalidateSession()
     holdTimer?.cancel()
     tapTimer?.cancel()
     maxSessionTimer?.cancel()
-    previewTask?.cancel()
-    transcribeTask?.cancel()
-    if capture.isRunning {
-      capture.stop()
-    }
+    capture.stop()
     invalidateStartCue()
     systemAudioMuter.restore()
     overlay.hide()
     fnWasDown = false
     fnModifierDown = false
+    fnToggleGesture = .none
     shortcutInput = TranscribeShortcutInput()
     machine = FnStateMachine(config: machine.config)
     Task { await ParakeetTranscriber.shared.setSessionActive(false) }
   }
 
-  public func handleFnFlagChange(isDown: Bool) -> Bool {
+  public func handleFnFlagChange(isDown: Bool, meetingShortcutAvailable: Bool = false) -> Bool {
     guard isDown != fnWasDown else { return false }
     if isDown {
       guard isEnabled, !isEditingTranscribeShortcut, transcribeShortcut == .fn else { return false }
     }
     fnWasDown = isDown
+    if isDown && meetingShortcutAvailable {
+      switch machine.state {
+      case .toggleActive:
+        // Wait to see if the held Fn becomes Fn+M before stopping dictation.
+        fnToggleGesture = .stopOnRelease
+        return true
+      case .awaitingSecondTap:
+        fnToggleGesture = .justStarted
+      default: break
+      }
+    }
+    if !isDown {
+      let stopsToggle = fnToggleGesture == .stopOnRelease
+      fnToggleGesture = .none
+      if stopsToggle {
+        if case .toggleActive = machine.state {
+          dispatch(.fnDown)
+          dispatch(.fnUp)
+        }
+        return true
+      }
+    }
     return dispatch(isDown ? .fnDown : .fnUp)
   }
 
   func interceptTranscribeShortcut(type: CGEventType, event: CGEvent) -> Bool {
     let code = UInt16(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode))
-    var flags = event.flags
     if type == .flagsChanged && TranscribeShortcut.isFnKey(code) {
-      fnModifierDown = flags.contains(.maskSecondaryFn)
+      fnModifierDown = event.flags.contains(.maskSecondaryFn)
     }
-    if fnModifierDown { flags.insert(.maskSecondaryFn) } else { flags.remove(.maskSecondaryFn) }
+    let flags = shortcutFlags(from: event.flags)
 
     switch type {
     case .keyDown:
@@ -128,6 +153,20 @@ public final class DictationController {
     }
   }
 
+  func shortcutFlags(from flags: CGEventFlags) -> CGEventFlags {
+    fnModifierDown ? flags.union(.maskSecondaryFn) : flags.subtracting(.maskSecondaryFn)
+  }
+
+  func handleMeetingShortcut(keyCode: Int64) {
+    let gesture = fnToggleGesture
+    fnToggleGesture = .none
+    if gesture == .justStarted, case .toggleActive = machine.state {
+      dispatch(.keyDown(keyCode: machine.config.cancelKeyCode))
+    } else if machine.isEngaged {
+      dispatch(.keyDown(keyCode: keyCode))
+    }
+  }
+
   public func handleKeyDown(keyCode: Int64) -> Bool {
     dispatch(.keyDown(keyCode: keyCode))
   }
@@ -139,6 +178,7 @@ public final class DictationController {
 
   @discardableResult
   private func dispatch(_ event: FnStateMachine.Event) -> Bool {
+    guard isEnabled else { return false }
     machine.config.holdEnabled = DictationSettings.holdEnabled
     machine.config.doubleTapEnabled = DictationSettings.doubleTapEnabled
     machine.config.shortcutBehavior = DictationSettings.shortcutBehavior
@@ -172,6 +212,7 @@ public final class DictationController {
   private func perform(_ effect: FnStateMachine.Effect) {
     switch effect {
     case .startCapture:
+      invalidateSession()
       warmModelSoon()
       startCaptureSoon()
     case .showModelUnavailable:
@@ -185,11 +226,8 @@ public final class DictationController {
     case .showRecordingTimedOut:
       overlay.showErrorAndHide("Recording discarded after reaching the time limit.")
     case .discardCapture:
-      previewTask?.cancel()
-      previewTask = nil
-      if capture.isRunning {
-        capture.stop()
-      }
+      invalidateSession()
+      capture.stop()
       invalidateStartCue()
       systemAudioMuter.restore()
     case .playStartCue:
@@ -234,8 +272,7 @@ public final class DictationController {
     case .finishToggleSession:
       finishSession(toggle: true)
     case .cancelToggleSession:
-      previewTask?.cancel()
-      previewTask = nil
+      invalidateSession()
       capture.stop()
       invalidateStartCue()
       systemAudioMuter.restore()
@@ -255,19 +292,46 @@ public final class DictationController {
   }
 
   private var canStartCapture: Bool {
-    machine.isEngaged && machine.state != .awaitingModelSetup && !capture.isRunning
+    switch machine.state {
+    case .pending, .holdRecording, .awaitingSecondTap, .toggleActive:
+      return !capture.isRunning
+    default: return false
+    }
   }
 
-  private func startCaptureIfPermitted() {
-    guard canStartCapture else { return }
+  private func isCurrentSession(_ generation: UInt) -> Bool {
+    isEnabled && sessionGeneration == generation
+  }
+
+  private func invalidateSession() {
+    sessionGeneration &+= 1
+    sessionMicrophoneUID = nil
+    let oldPreview = previewGeneration
+    previewGeneration &+= 1
+    previewTask?.cancel()
+    previewTask = nil
+    transcribeTask?.cancel()
+    transcribeTask = nil
+    Task { await ParakeetTranscriber.shared.discardPreviewSession(generation: oldPreview) }
+  }
+
+  private func startCaptureIfPermitted(generation: UInt) {
+    guard isCurrentSession(generation), canStartCapture else { return }
+    do {
+      if sessionMicrophoneUID == nil { sessionMicrophoneUID = try MicrophoneDevices.selectedUID() }
+    } catch {
+      fail(shortMessage(for: error))
+      return
+    }
+    guard let microphoneUID = sessionMicrophoneUID else { return }
     switch MicPermission.status {
     case .granted:
-      capture.start()
+      capture.start(microphoneUID: microphoneUID, generation: generation)
     case .undetermined:
       MicPermission.request { [weak self] granted in
-        guard let self, self.canStartCapture else { return }
+        guard let self, self.isCurrentSession(generation), self.canStartCapture else { return }
         if granted {
-          self.startCaptureIfPermitted()
+          self.startCaptureIfPermitted(generation: generation)
         } else {
           self.fail("Microphone access denied")
         }
@@ -279,15 +343,19 @@ public final class DictationController {
   }
 
   private func startCaptureSoon() {
+    let generation = sessionGeneration
     DispatchQueue.main.async { [weak self] in
-      self?.startCaptureIfPermitted()
+      self?.startCaptureIfPermitted(generation: generation)
     }
   }
 
   private func warmModelSoon() {
     let precision = DictationSettings.encoderPrecision
-    Task {
+    let generation = sessionGeneration
+    Task { @MainActor in
+      guard isCurrentSession(generation) else { return }
       await ParakeetTranscriber.shared.setSessionActive(true)
+      guard isCurrentSession(generation) else { return }
       try? await ParakeetTranscriber.shared.prepare(precision: precision)
     }
   }
@@ -298,29 +366,31 @@ public final class DictationController {
   }
 
   private func beginToggleSession() {
+    let generation = sessionGeneration
     DispatchQueue.main.async { [weak self] in
-      guard let self, case .toggleActive = self.machine.state else { return }
+      guard let self, self.isCurrentSession(generation), case .toggleActive = self.machine.state else { return }
       if self.capture.isRunning {
         self.capture.resetBuffer()
       } else {
-        self.startCaptureIfPermitted()
+        self.startCaptureIfPermitted(generation: generation)
       }
       self.startPreviewLoop()
     }
   }
 
   private func finishSession(toggle: Bool) {
+    let generation = sessionGeneration
+    let target = TextInserter.Target.capture()
     previewTask?.cancel()
     previewTask = nil
     invalidateStartCue()
     let insertMode = DictationSettings.insertMode
-    let pasteProcessID = insertMode == .paste ? TextInserter.frontmostProcessID : nil
     overlay.setPhase(.transcribing)
     capture.stop { [weak self] samples in
-      guard let self, case .transcribing = self.machine.state else { return }
+      guard let self, self.isCurrentSession(generation), case .transcribing = self.machine.state else { return }
       self.systemAudioMuter.restore()
       DictationFeedbackSound.shared.playStop()
-      self.transcribe(samples, toggle: toggle, insertMode: insertMode, pasteProcessID: pasteProcessID)
+      self.transcribe(samples, toggle: toggle, insertMode: insertMode, target: target, generation: generation)
     }
   }
 
@@ -347,40 +417,44 @@ public final class DictationController {
   }
 
   private func transcribe(
-    _ samples: [Float], toggle: Bool, insertMode: DictationSettings.InsertMode, pasteProcessID: pid_t?
+    _ samples: [Float], toggle: Bool, insertMode: DictationSettings.InsertMode,
+    target: TextInserter.Target?, generation: UInt
   ) {
     guard samples.count >= Self.minSpeechSamples else {
+      invalidateSession()
       overlay.hide()
       dispatch(.sessionCompleted)
       return
     }
+    let finishingPreview = previewGeneration
     transcribeTask = Task { [weak self] in
       guard let self else { return }
       do {
-        // Remember the target before inference. Accessibility calls run off the event tap.
-        let target = insertMode == .type ? TextInserter.focusedElement() : nil
-        let pasteTarget = TextInserter.PasteTarget.capture(for: pasteProcessID)
+        try Task.checkCancellation()
         try await self.ensureModelsReady()
         let text =
           toggle
-          ? try await ParakeetTranscriber.shared.finishPreviewSession(samples: samples)
+          ? try await ParakeetTranscriber.shared.finishPreviewSession(samples: samples, generation: finishingPreview)
           : try await ParakeetTranscriber.shared.transcribe(samples)
         try Task.checkCancellation()
-        let insertedDirectly = insertMode == .type ? try TextInserter.insertDirectly(text, into: target) : false
         try await MainActor.run {
-          guard !Task.isCancelled else { return }
-          let inserted = insertMode == .paste ? try TextInserter.paste(text, into: pasteTarget) : insertedDirectly
+          guard !Task.isCancelled, self.isCurrentSession(generation) else { return }
+          let inserted = insertMode == .paste
+            ? try TextInserter.paste(text, into: target)
+            : try TextInserter.insertDirectly(text, into: target)
           if inserted {
             self.overlay.hide()
           } else {
             self.overlay.showInsertionFailure(transcript: text)
           }
+          self.invalidateSession()
           self.dispatch(.sessionCompleted)
         }
       } catch {
         await MainActor.run {
-          guard !Task.isCancelled else { return }
+          guard !Task.isCancelled, self.isCurrentSession(generation) else { return }
           self.overlay.showErrorAndHide(self.shortMessage(for: error))
+          self.invalidateSession()
           self.dispatch(.sessionCompleted)
         }
       }
@@ -411,20 +485,19 @@ public final class DictationController {
       guard let self else { return }
       do {
         try await self.ensureModelsReady()
+        try await ParakeetTranscriber.shared.beginPreviewSession(generation: generation)
       } catch {
         return
       }
-      await ParakeetTranscriber.shared.beginPreviewSession()
       while !Task.isCancelled {
-        guard self.previewGeneration == generation else { return }
         try? await Task.sleep(nanoseconds: 400_000_000)
-        guard self.isPreviewableState else { return }
+        guard !Task.isCancelled else { return }
         let samples = self.capture.snapshot()
         guard
-          let update = try? await ParakeetTranscriber.shared.previewUpdate(samples: samples)
+          let update = try? await ParakeetTranscriber.shared.previewUpdate(samples: samples, generation: generation)
         else { continue }
         await MainActor.run {
-          guard self.isPreviewableState, self.previewGeneration == generation else { return }
+          guard self.isEnabled, self.isPreviewableState, self.previewGeneration == generation else { return }
           self.overlay.model.committedText = update.committed
           self.overlay.model.volatileText = update.volatile
         }
@@ -433,17 +506,14 @@ public final class DictationController {
   }
 
   private func fail(_ message: String) {
+    invalidateSession()
     holdTimer?.cancel()
     holdTimer = nil
     tapTimer?.cancel()
     tapTimer = nil
     maxSessionTimer?.cancel()
     maxSessionTimer = nil
-    previewTask?.cancel()
-    previewTask = nil
-    if capture.isRunning {
-      capture.stop()
-    }
+    capture.stop()
     invalidateStartCue()
     systemAudioMuter.restore()
     overlay.showErrorAndHide(message)

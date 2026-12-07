@@ -176,7 +176,9 @@ struct StepRow: View {
 private struct MenuBarContent: View {
   @Environment(\.openSettings) private var openSettings
   @ObservedObject private var modelStatus = DictationModelStatus.shared
+  @ObservedObject var meeting: MeetingTranscription
   let settingsWindow: SettingsWindowPresentation
+  let meetingWindow: MeetingTranscriptWindow
   let onRestart: () -> Void
 
   private var modelDescription: String {
@@ -193,8 +195,20 @@ private struct MenuBarContent: View {
   }
 
   var body: some View {
-    Text("Kbdcmd v0.4.1")
+    Text("Kbdcmd v0.5.0")
     Text("Model: \(modelDescription)")
+    Divider()
+    Button("Meeting Transcript…") {
+      meetingWindow.show(meeting: meeting)
+    }
+    if meeting.phase == .transcribing {
+      Button("Pause Meeting Transcription", action: meeting.pause)
+    } else if meeting.phase == .paused {
+      Button("Resume Meeting Transcription", action: meeting.resume)
+    }
+    if meeting.phase.canStop {
+      Button("Stop Meeting Transcription", action: meeting.stop)
+    }
     Divider()
     Button("Settings…") {
       settingsWindow.show(using: openSettings)
@@ -214,8 +228,12 @@ struct KbdcmdApp: App {
   private let settingsWindow = SettingsWindowPresentation()
 
   var body: some Scene {
-    MenuBarExtra("Kbdcmd", systemImage: "keyboard") {
-      MenuBarContent(settingsWindow: settingsWindow, onRestart: restartApplication)
+    MenuBarExtra {
+      MenuBarContent(
+        meeting: appDelegate.meeting, settingsWindow: settingsWindow, meetingWindow: appDelegate.meetingWindow,
+        onRestart: restartApplication)
+    } label: {
+      MeetingMenuBarLabel(meeting: appDelegate.meeting)
     }
 
     Settings {
@@ -237,7 +255,22 @@ struct KbdcmdApp: App {
   }
 }
 
+private struct MeetingMenuBarLabel: View {
+  @ObservedObject var meeting: MeetingTranscription
+
+  var body: some View {
+    switch meeting.phase {
+    case .transcribing: Label("Kbdcmd is transcribing", systemImage: "record.circle")
+    case .paused: Label("Kbdcmd meeting paused", systemImage: "pause.circle")
+    default: Label("Kbdcmd", systemImage: "keyboard")
+    }
+  }
+}
+
+@MainActor
 class AppDelegate: NSObject, NSApplicationDelegate {
+  let meeting = MeetingTranscription()
+  let meetingWindow = MeetingTranscriptWindow()
   private var permissionWindow: NSWindow?
   private var permissionTimer: Timer?
   private var permissionGranted = false
@@ -380,16 +413,16 @@ class AppDelegate: NSObject, NSApplicationDelegate {
   }
 
   private func startDaemon() {
-    guard DaemonRuntime.start() else { return }
+    let started = DaemonRuntime.start { [weak self] in
+      guard let self else { return }
+      meetingWindow.show(meeting: meeting)
+    }
+    guard started else { return }
     print("✓ Kbdcmd daemon started - listening for keyboard shortcuts!")
   }
 
   private func showAccessibilityAlert() {
     NSApp.activate(ignoringOtherApps: true)
-
-    // Don't trigger system prompt - we show our own custom UI
-    let options: NSDictionary = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: false]
-    _ = AXIsProcessTrustedWithOptions(options)
 
     let window = NSWindow(
       contentRect: NSRect(x: 0, y: 0, width: 340, height: 420),
@@ -413,6 +446,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     updatePermissionView()
     window.makeKeyAndOrderFront(nil)
     startPermissionPolling()
+
+    if ProcessInfo.processInfo.arguments.contains("--request-accessibility") {
+      let options: NSDictionary = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true]
+      _ = AXIsProcessTrustedWithOptions(options)
+    }
   }
 
   private func updatePermissionView() {
@@ -436,11 +474,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
   private func startPermissionPolling() {
     permissionTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] timer in
-      guard let self = self else {
-        timer.invalidate()
-        return
-      }
-      if AXIsProcessTrusted() {
+      MainActor.assumeIsolated {
+        guard let self else {
+          timer.invalidate()
+          return
+        }
+        guard AXIsProcessTrusted() else { return }
         timer.invalidate()
         self.permissionTimer = nil
         NSApp.activate(ignoringOtherApps: true)
