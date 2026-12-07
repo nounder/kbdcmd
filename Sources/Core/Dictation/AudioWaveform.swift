@@ -16,6 +16,12 @@ public struct AudioWaveformHistory {
 public struct WaveformBars: View {
   public static let height: CGFloat = 22
 
+  public static func microphoneTint(in colorScheme: ColorScheme) -> Color {
+    colorScheme == .dark
+      ? Color(red: 0.60, green: 0.89, blue: 0.80)
+      : Color(red: 0.07, green: 0.41, blue: 0.31)
+  }
+
   private let levels: [Float]
   private let frozen: Bool
   private let tint: Color
@@ -57,8 +63,9 @@ public struct WaveformBars: View {
 
 public extension View {
   func dictationOverlaySurface() -> some View {
-    let shape = RoundedRectangle(cornerRadius: 20)
+    let shape = RoundedRectangle(cornerRadius: 14)
     return self
+      .clipShape(shape)
       .background {
         shape.fill(.ultraThinMaterial)
           .shadow(color: .black.opacity(0.32), radius: 18, y: 6)

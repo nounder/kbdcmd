@@ -7,7 +7,7 @@ struct Kbdcmd: AsyncParsableCommand {
   static let configuration = CommandConfiguration(
     commandName: "kbdcmd",
     abstract: "Keyboard Command for macOS",
-    version: "0.4.1",
+    version: "0.5.0",
     subcommands: [
       DaemonCommand.self,
       OpenCommand.self,

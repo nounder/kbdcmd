@@ -476,9 +476,8 @@ private extension MeetingAudioSource {
   func tint(in colorScheme: ColorScheme) -> Color {
     switch (self, colorScheme) {
     case (.call, .dark): return Color(red: 0.62, green: 0.77, blue: 1)
-    case (.microphone, .dark): return Color(red: 0.60, green: 0.89, blue: 0.80)
     case (.call, _): return Color(red: 0.13, green: 0.32, blue: 0.63)
-    case (.microphone, _): return Color(red: 0.07, green: 0.41, blue: 0.31)
+    case (.microphone, _): return WaveformBars.microphoneTint(in: colorScheme)
     }
   }
 }

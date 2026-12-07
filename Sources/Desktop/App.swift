@@ -195,7 +195,7 @@ private struct MenuBarContent: View {
   }
 
   var body: some View {
-    Text("Kbdcmd v0.4.1")
+    Text("Kbdcmd v0.5.0")
     Text("Model: \(modelDescription)")
     Divider()
     Button("Meeting Transcript…") {
@@ -209,6 +209,7 @@ private struct MenuBarContent: View {
     if meeting.phase.canStop {
       Button("Stop Meeting Transcription", action: meeting.stop)
     }
+    Divider()
     Button("Settings…") {
       settingsWindow.show(using: openSettings)
     }
