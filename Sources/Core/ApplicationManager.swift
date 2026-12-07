@@ -34,10 +34,35 @@ public struct ApplicationManager {
   }
 
   public static func resolveInstalledBundle(identifier: String) -> URL? {
-    let candidates = Set(NSWorkspace.shared.urlsForApplications(withBundleIdentifier: identifier)
+    let candidates = installedBundles(identifier: identifier)
+    return candidates.count == 1 ? candidates.first : nil
+  }
+
+  private static func installedBundles(identifier: String) -> Set<URL> {
+    Set(NSWorkspace.shared.urlsForApplications(withBundleIdentifier: identifier)
       .compactMap(installedBundle)
       .filter { Bundle(url: $0)?.bundleIdentifier == identifier })
-    return candidates.count == 1 ? candidates.first : nil
+  }
+
+  public static func resolveTargetBundle(_ argument: String) -> URL? {
+    guard !argument.isEmpty else { return nil }
+    if argument.contains("/") { return applicationBundle(at: URL(fileURLWithPath: argument)) }
+    let identified = installedBundles(identifier: argument)
+    guard identified.isEmpty else { return identified.count == 1 ? identified.first : nil }
+
+    let name = argument.lowercased().hasSuffix(".app") ? argument : "\(argument).app"
+    let bundles = Set(installedDirectories.compactMap {
+      installedBundle(at: $0.appendingPathComponent(name))
+    })
+    return bundles.count == 1 ? bundles.first : nil
+  }
+
+  public static func matches(_ app: NSRunningApplication, bundleAt url: URL) -> Bool {
+    guard !app.isTerminated,
+      app.bundleURL?.standardizedFileURL.resolvingSymlinksInPath().path == url.path,
+      let identifier = Bundle(url: url)?.bundleIdentifier
+    else { return false }
+    return app.bundleIdentifier == identifier
   }
 
   private static func installedBundle(at url: URL) -> URL? {
@@ -59,17 +84,13 @@ public struct ApplicationManager {
   public static func openOrFocus(_ appPath: String, ignoreMinimized: Bool = true) throws
     -> ApplicationOpenResult
   {
-    guard let appURL = applicationBundle(at: URL(fileURLWithPath: appPath)),
-      let bundleId = Bundle(url: appURL)?.bundleIdentifier
+    guard let appURL = applicationBundle(at: URL(fileURLWithPath: appPath))
     else {
       print("Invalid application path")
       return .invalidPath
     }
 
-    if let runningApp = NSWorkspace.shared.runningApplications.first(where: {
-      $0.bundleIdentifier == bundleId && $0.bundleURL?.resolvingSymlinksInPath().path == appURL.path
-    }
-    ) {
+    if let runningApp = NSWorkspace.shared.runningApplications.first(where: { matches($0, bundleAt: appURL) }) {
       let isAlreadyFrontmost = runningApp.isActive
       let axApp = AXUIElementCreateApplication(runningApp.processIdentifier)
 

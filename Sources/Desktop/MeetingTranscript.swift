@@ -29,7 +29,7 @@ final class MeetingTranscription: ObservableObject {
 
   private struct Session {
     let application: NSRunningApplication
-    let microphone: Bool
+    let microphoneUID: String?
     let precision: ParakeetEncoderPrecision
   }
 
@@ -53,15 +53,23 @@ final class MeetingTranscription: ObservableObject {
 
   var hasTranscript: Bool { !committed.isEmpty || !preview.isEmpty }
   var activeApplicationName: String? { session?.application.localizedName }
-  var includesMicrophone: Bool { session?.microphone ?? microphone }
+  var includesMicrophone: Bool {
+    if let session { return session.microphoneUID != nil }
+    return microphone
+  }
 
   func startSelectedApplication() {
     guard phase == .idle, let selectedPID,
       let application = NSRunningApplication(processIdentifier: selectedPID), !application.isTerminated
     else { return }
-    beginCapture(Session(
-      application: application, microphone: microphone, precision: DictationSettings.encoderPrecision),
-      resuming: false)
+    do {
+      let microphoneUID = microphone ? try MicrophoneDevices.selectedUID() : nil
+      beginCapture(Session(
+        application: application, microphoneUID: microphoneUID, precision: DictationSettings.encoderPrecision),
+        resuming: false)
+    } catch {
+      self.error = error.localizedDescription
+    }
   }
 
   func startOrStop() {
@@ -80,6 +88,13 @@ final class MeetingTranscription: ObservableObject {
     guard !session.application.isTerminated else {
       error = "The selected app has closed. Stop this transcript and start a new one."
       return
+    }
+    if let uid = session.microphoneUID {
+      do { try MicrophoneDevices.requireAvailable(uid) }
+      catch {
+        self.error = error.localizedDescription
+        return
+      }
     }
     beginCapture(session, resuming: true)
   }
@@ -102,7 +117,7 @@ final class MeetingTranscription: ObservableObject {
         try await transcriber.prepare(precision: session.precision)
         try Task.checkCancellation()
         try await capture.start(
-          applicationPID: session.application.processIdentifier, microphone: session.microphone)
+          applicationPID: session.application.processIdentifier, microphoneUID: session.microphoneUID)
         try Task.checkCancellation()
 
         if !resuming { committed = [] }
@@ -110,7 +125,17 @@ final class MeetingTranscription: ObservableObject {
         phase = .transcribing
         startMeters(capture)
         var previousRevision: UInt?
-        while phase == .transcribing && !session.application.isTerminated && capture.failure == nil {
+        var microphoneFailure: String?
+        while phase == .transcribing && !session.application.isTerminated {
+          if let uid = session.microphoneUID {
+            do { try MicrophoneDevices.requireAvailable(uid) }
+            catch {
+              microphoneFailure = error.localizedDescription
+              phase = .pausing
+              break
+            }
+          }
+          if capture.failure != nil { break }
           let audio = capture.snapshot(finishing: false)
           if audio.frameCount > 0 && audio.revision != previousRevision {
             previousRevision = audio.revision
@@ -138,7 +163,7 @@ final class MeetingTranscription: ObservableObject {
           preview = []
           audio = capture.snapshot(finishing: true)
         }
-        error = captureFailure
+        error = microphoneFailure ?? captureFailure
       } catch is CancellationError {
         stopCapture()
         await captureStopTask?.value

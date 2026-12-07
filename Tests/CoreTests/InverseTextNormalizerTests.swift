@@ -23,6 +23,12 @@ struct InverseTextNormalizerTests {
     check("one hundred thousand", "100,000")
   }
 
+  @Test func compoundsOutsideTheIntegerRangeKeepTheirSpokenForm() {
+    let large = Array(repeating: "hundred", count: 10).joined(separator: " ")
+    check("about one \(large) people", "about one \(large) people")
+    check("the one \(large)th entry", "the one \(large)th entry")
+  }
+
   @Test func smallCardinalsStayWords() {
     check("i have two cats", "i have two cats")
     check("give me one", "give me one")

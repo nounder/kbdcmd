@@ -202,6 +202,15 @@ extension AXSnapshotValue {
   }
 
   public init(from decoder: Decoder) throws {
+    if let range = try? decoder.container(keyedBy: CFRangeValue.CodingKeys.self),
+      (try? range.decode(String.self, forKey: .type)) == "CFRange"
+    {
+      self = .cfRange(
+        location: try range.decode(Int.self, forKey: .location),
+        length: try range.decode(Int.self, forKey: .length))
+      return
+    }
+
     let singleValueContainer = try decoder.singleValueContainer()
 
     if singleValueContainer.decodeNil() {
@@ -296,11 +305,6 @@ extension AXSnapshotValue {
         case .number(let height) = dictionary["height"]
       else { return nil }
       return .cgRect(x: x, y: y, width: width, height: height)
-    case "CFRange":
-      guard case .number(let location) = dictionary["location"],
-        case .number(let length) = dictionary["length"]
-      else { return nil }
-      return .cfRange(location: Int(location), length: Int(length))
     case "NSAttributedString":
       guard let value = dictionary["value"],
         case .string(let description) = value

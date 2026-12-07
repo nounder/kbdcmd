@@ -158,16 +158,14 @@ public final class MeetingAudioCapture: NSObject, SCStreamOutput, SCStreamDelega
   }
 
   @MainActor
-  public func start(applicationPID: pid_t, microphone: Bool) async throws {
+  public func start(applicationPID: pid_t, microphoneUID: String?) async throws {
     guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else {
       throw DictationError.invalidAudio("Allow Kbdcmd in System Settings → Privacy & Security → Screen & System Audio Recording, then reopen Kbdcmd.")
     }
-    if microphone {
+    if let microphoneUID {
+      try MicrophoneDevices.requireAvailable(microphoneUID)
       guard await AVCaptureDevice.requestAccess(for: .audio) else {
         throw DictationError.invalidAudio("Allow Kbdcmd in System Settings → Privacy & Security → Microphone.")
-      }
-      if let uid = DictationSettings.microphoneUID, MicrophoneDevices.audioID(for: uid) == nil {
-        throw DictationError.invalidAudio("The selected microphone is unavailable. Choose another in Dictation settings.")
       }
     }
     try Task.checkCancellation()
@@ -184,13 +182,16 @@ public final class MeetingAudioCapture: NSObject, SCStreamOutput, SCStreamDelega
     config.excludesCurrentProcessAudio = true
     config.sampleRate = MeetingAudioBuffer.sampleRate
     config.channelCount = 1
-    config.captureMicrophone = microphone
-    if microphone { config.microphoneCaptureDeviceID = DictationSettings.microphoneUID }
+    config.captureMicrophone = microphoneUID != nil
+    if let microphoneUID {
+      try MicrophoneDevices.requireAvailable(microphoneUID)
+      config.microphoneCaptureDeviceID = microphoneUID
+    }
 
     try Task.checkCancellation()
     let stream = SCStream(filter: filter, configuration: config, delegate: self)
     try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: audioQueue)
-    if microphone {
+    if microphoneUID != nil {
       try stream.addStreamOutput(self, type: .microphone, sampleHandlerQueue: audioQueue)
     }
     self.stream = stream

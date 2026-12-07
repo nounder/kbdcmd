@@ -165,10 +165,7 @@ public actor ParakeetTranscriber {
       let remaining = samples.count - start
       let isLast = remaining <= ParakeetConstants.maxModelSamples
       let end = isLast ? samples.count : start + silenceAlignedCut(samples, chunkStart: start)
-      var state = try TdtDecoderState()
-      let hypothesis = try decodeChunk(
-        Array(samples[start..<end]), models: models, state: &state, isLastChunk: true)
-      let text = models.tokenizer.decode(hypothesis.ySequence)
+      let text = try decodeUtterance(Array(samples[start..<end]), models: models)
       if !text.isEmpty {
         pieces.append(text)
       }
@@ -176,6 +173,50 @@ public actor ParakeetTranscriber {
     }
 
     return Self.normalized(pieces.joined(separator: " "))
+  }
+
+  public func transcribeFile(at url: URL) throws -> (text: String, audioSeconds: Double) {
+    defer { scheduleIdleUnload() }
+    guard let models else { throw DictationError.modelsMissing("transcriber not prepared") }
+    let file = try DictationAudioFile(url: url)
+    let transcriptLimit = 4 * 1024 * 1024
+    var transcript = ""
+    var audioFrames = 0.0
+    var remaining: [Float] = []
+    let window = ParakeetConstants.maxModelSamples
+    remaining.reserveCapacity(window + Int(DictationAudioFile.chunkFrames))
+
+    func decodePrefix(_ count: Int) throws {
+      try Task.checkCancellation()
+      let text = try decodeUtterance(Array(remaining.prefix(count)), models: models)
+      if !text.isEmpty {
+        let separator = transcript.isEmpty ? "" : " "
+        guard text.utf8.count + separator.count <= transcriptLimit - transcript.utf8.count else {
+          throw DictationError.invalidAudio("The transcript exceeds the output size limit.")
+        }
+        transcript += separator + text
+      }
+      remaining.removeFirst(count)
+    }
+
+    while let chunk = try file.next() {
+      try Task.checkCancellation()
+      audioFrames += Double(chunk.count)
+      remaining.append(contentsOf: chunk)
+      if remaining.count > window {
+        try decodePrefix(silenceAlignedCut(remaining, chunkStart: 0))
+      }
+    }
+    if !remaining.isEmpty, audioFrames >= Double(ParakeetConstants.minimumSamples) {
+      try decodePrefix(remaining.count)
+    }
+    return (Self.normalized(transcript), audioFrames / Double(ParakeetConstants.sampleRate))
+  }
+
+  private func decodeUtterance(_ samples: [Float], models: ParakeetModels) throws -> String {
+    var state = try TdtDecoderState()
+    let hypothesis = try decodeChunk(samples, models: models, state: &state, isLastChunk: true)
+    return models.tokenizer.decode(hypothesis.ySequence)
   }
 
   static func normalized(_ text: String) -> String {
@@ -263,8 +304,18 @@ public actor ParakeetTranscriber {
 
   private var previewPieces: [String] = []
   private var previewBoundary = 0
+  private var activePreviewGeneration: UInt?
 
-  public func beginPreviewSession() {
+  func beginPreviewSession(generation: UInt) throws {
+    try Task.checkCancellation()
+    activePreviewGeneration = generation
+    previewPieces = []
+    previewBoundary = 0
+  }
+
+  func discardPreviewSession(generation: UInt) {
+    guard activePreviewGeneration == generation else { return }
+    activePreviewGeneration = nil
     previewPieces = []
     previewBoundary = 0
   }
@@ -272,8 +323,12 @@ public actor ParakeetTranscriber {
   // Live-preview pass for toggle mode: decode the uncommitted tail with fresh
   // state; once the tail outgrows ~12 s, commit it at a silence boundary so
   // each preview pass stays bounded.
-  public func previewUpdate(samples: [Float]) async throws -> PreviewUpdate {
+  func previewUpdate(samples: [Float], generation: UInt) async throws -> PreviewUpdate {
     defer { scheduleIdleUnload() }
+    try Task.checkCancellation()
+    guard activePreviewGeneration == generation, samples.count >= previewBoundary else {
+      throw CancellationError()
+    }
     guard let models else {
       throw DictationError.modelsMissing("transcriber not prepared")
     }
@@ -306,14 +361,15 @@ public actor ParakeetTranscriber {
 
   // Final text for a toggle session: committed pieces plus a last decode of
   // the remaining tail, so the paste matches what the preview showed.
-  public func finishPreviewSession(samples: [Float]) async throws -> String {
+  func finishPreviewSession(samples: [Float], generation: UInt) async throws -> String {
+    try Task.checkCancellation()
+    guard activePreviewGeneration == generation else { return try await transcribe(samples) }
     guard models != nil else {
       throw DictationError.modelsMissing("transcriber not prepared")
     }
     let tail = Array(samples[min(previewBoundary, samples.count)...])
     var pieces = previewPieces.map { Self.normalized($0) }
-    previewPieces = []
-    previewBoundary = 0
+    discardPreviewSession(generation: generation)
     if tail.count >= ParakeetConstants.minimumSamples {
       let text = try await transcribe(tail)
       if !text.isEmpty {

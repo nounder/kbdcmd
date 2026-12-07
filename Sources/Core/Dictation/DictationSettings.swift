@@ -63,7 +63,16 @@ public enum DictationSettings {
 
   public static var enabled: Bool {
     get { defaults.object(forKey: "dictation.enabled") as? Bool ?? true }
-    set { defaults.set(newValue, forKey: "dictation.enabled") }
+    set {
+      let disabling = enabled && !newValue
+      defaults.set(newValue, forKey: "dictation.enabled")
+      guard disabling else { return }
+      if Thread.isMainThread {
+        DictationController.shared.deactivate()
+      } else {
+        DispatchQueue.main.async { DictationController.shared.deactivate() }
+      }
+    }
   }
 
   public static var transcribeShortcut: TranscribeShortcut {

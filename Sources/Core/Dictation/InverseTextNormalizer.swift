@@ -295,7 +295,14 @@ public enum InverseTextNormalizer {
   private static func emitNumeric(
     _ tokens: [ItnToken], at index: Int, into pieces: inout [ItnPiece]
   ) -> Int? {
-    guard let number = ItnNumberParser.parse(tokens, at: index) else { return nil }
+    var overflowWords = 0
+    guard let number = ItnNumberParser.parse(tokens, at: index, overflowWords: &overflowWords) else {
+      guard overflowWords > 0 else { return nil }
+      for token in tokens[index..<(index + overflowWords)] {
+        pieces.append(ItnPiece(text: token.text, leadingSpace: token.leadingSpace))
+      }
+      return overflowWords
+    }
     // A lone small cardinal reads better as a word in prose.
     if shouldKeepAsWord(number, tokens: tokens, at: index) { return nil }
 

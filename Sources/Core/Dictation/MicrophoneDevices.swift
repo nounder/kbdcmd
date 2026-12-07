@@ -7,6 +7,34 @@ public struct MicrophoneDevice: Identifiable, Hashable {
 }
 
 public enum MicrophoneDevices {
+  public static func selectedUID() throws -> String {
+    if let uid = DictationSettings.microphoneUID {
+      try requireAvailable(uid)
+      return uid
+    }
+
+    var address = AudioObjectPropertyAddress(
+      mSelector: kAudioHardwarePropertyDefaultInputDevice,
+      mScope: kAudioObjectPropertyScopeGlobal,
+      mElement: kAudioObjectPropertyElementMain)
+    var id = AudioDeviceID(kAudioObjectUnknown)
+    var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+    guard AudioObjectGetPropertyData(
+      AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &id) == noErr,
+      id != kAudioObjectUnknown, hasInput(id),
+      let uid = stringProperty(id, selector: kAudioDevicePropertyDeviceUID)
+    else { throw DictationError.invalidAudio("No default microphone is available. Select a microphone in Dictation settings.") }
+    return uid
+  }
+
+  @discardableResult
+  public static func requireAvailable(_ uid: String) throws -> AudioDeviceID {
+    guard let deviceID = audioID(for: uid) else {
+      throw DictationError.invalidAudio("The selected microphone is unavailable. Reconnect it or select another in Dictation settings and start a new recording.")
+    }
+    return deviceID
+  }
+
   public static func available() -> [MicrophoneDevice] {
     var address = AudioObjectPropertyAddress(
       mSelector: kAudioHardwarePropertyDevices,
@@ -43,9 +71,16 @@ public enum MicrophoneDevices {
     var size = UInt32(MemoryLayout<AudioDeviceID>.size)
     let status = withUnsafePointer(to: &uidValue) { pointer in
       AudioObjectGetPropertyData(
-        AudioObjectID(kAudioObjectSystemObject), &address, 1, pointer, &size, &id)
+        AudioObjectID(kAudioObjectSystemObject), &address,
+        UInt32(MemoryLayout<CFString>.size), pointer, &size, &id)
     }
-    return status == noErr && id != kAudioObjectUnknown && hasInput(id) ? id : nil
+    guard status == noErr, id != kAudioObjectUnknown, hasInput(id) else { return nil }
+    address.mSelector = kAudioDevicePropertyDeviceIsAlive
+    var alive: UInt32 = 0
+    size = UInt32(MemoryLayout<UInt32>.size)
+    guard AudioObjectGetPropertyData(id, &address, 0, nil, &size, &alive) == noErr, alive != 0
+    else { return nil }
+    return id
   }
 
   private static func hasInput(_ id: AudioDeviceID) -> Bool {
