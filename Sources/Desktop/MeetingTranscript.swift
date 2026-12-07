@@ -55,11 +55,18 @@ final class MeetingTranscription: ObservableObject {
   var activeApplicationName: String? { session?.application.localizedName }
   var includesMicrophone: Bool { session?.microphone ?? microphone }
 
-  func start(application: NSRunningApplication) {
-    guard phase == .idle else { return }
+  func startSelectedApplication() {
+    guard phase == .idle, let selectedPID,
+      let application = NSRunningApplication(processIdentifier: selectedPID), !application.isTerminated
+    else { return }
     beginCapture(Session(
       application: application, microphone: microphone, precision: DictationSettings.encoderPrecision),
       resuming: false)
+  }
+
+  func startOrStop() {
+    if phase == .idle { startSelectedApplication() }
+    else { stop() }
   }
 
   func pause() {
@@ -410,11 +417,7 @@ struct MeetingTranscriptView: View {
         .disabled(!meeting.hasTranscript)
       Spacer()
       if meeting.phase == .idle {
-        Button("Start") {
-          guard let app = applications.first(where: { $0.processIdentifier == meeting.selectedPID })
-          else { return }
-          meeting.start(application: app)
-        }
+        Button("Start", action: meeting.startSelectedApplication)
         .buttonStyle(.borderedProminent)
         .disabled(meeting.selectedPID == nil)
       } else if meeting.phase == .preparing {

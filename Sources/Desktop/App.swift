@@ -225,23 +225,15 @@ private struct MenuBarContent: View {
 @main
 struct KbdcmdApp: App {
   @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
-  @StateObject private var meeting = MeetingTranscription()
   private let settingsWindow = SettingsWindowPresentation()
-  private let meetingWindow = MeetingTranscriptWindow()
 
   var body: some Scene {
     MenuBarExtra {
       MenuBarContent(
-        meeting: meeting, settingsWindow: settingsWindow, meetingWindow: meetingWindow,
+        meeting: appDelegate.meeting, settingsWindow: settingsWindow, meetingWindow: appDelegate.meetingWindow,
         onRestart: restartApplication)
     } label: {
-      if meeting.phase == .transcribing {
-        Label("Kbdcmd is transcribing", systemImage: "record.circle")
-      } else if meeting.phase == .paused {
-        Label("Kbdcmd meeting paused", systemImage: "pause.circle")
-      } else {
-        Label("Kbdcmd", systemImage: "keyboard")
-      }
+      MeetingMenuBarLabel(meeting: appDelegate.meeting)
     }
 
     Settings {
@@ -263,7 +255,22 @@ struct KbdcmdApp: App {
   }
 }
 
+private struct MeetingMenuBarLabel: View {
+  @ObservedObject var meeting: MeetingTranscription
+
+  var body: some View {
+    switch meeting.phase {
+    case .transcribing: Label("Kbdcmd is transcribing", systemImage: "record.circle")
+    case .paused: Label("Kbdcmd meeting paused", systemImage: "pause.circle")
+    default: Label("Kbdcmd", systemImage: "keyboard")
+    }
+  }
+}
+
+@MainActor
 class AppDelegate: NSObject, NSApplicationDelegate {
+  let meeting = MeetingTranscription()
+  let meetingWindow = MeetingTranscriptWindow()
   private var permissionWindow: NSWindow?
   private var permissionTimer: Timer?
   private var permissionGranted = false
@@ -406,7 +413,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
   }
 
   private func startDaemon() {
-    guard DaemonRuntime.start() else { return }
+    let started = DaemonRuntime.start { [weak self] in
+      guard let self else { return }
+      meetingWindow.show(meeting: meeting)
+    }
+    guard started else { return }
     print("✓ Kbdcmd daemon started - listening for keyboard shortcuts!")
   }
 
@@ -463,11 +474,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
   private func startPermissionPolling() {
     permissionTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] timer in
-      guard let self = self else {
-        timer.invalidate()
-        return
-      }
-      if AXIsProcessTrusted() {
+      MainActor.assumeIsolated {
+        guard let self else {
+          timer.invalidate()
+          return
+        }
+        guard AXIsProcessTrusted() else { return }
         timer.invalidate()
         self.permissionTimer = nil
         NSApp.activate(ignoringOtherApps: true)

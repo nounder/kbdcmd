@@ -93,6 +93,8 @@ When dictation is enabled, Kbdcmd preloads the downloaded model at app launch un
 
 Open **Meeting Transcript…** from the Kbdcmd menu bar, select the browser or app playing the call, and click **Start**. **Include microphone** is on by default so the transcript includes your voice as well as the call audio. On first use, grant Screen & System Audio Recording and Microphone access when macOS asks.
 
+Press <kbd>Fn</kbd> + <kbd>M</kbd> to open Meeting Transcript. With its window focused, use <kbd>⌘S</kbd> to start or stop, <kbd>⌘C</kbd> to copy the whole transcript, <kbd>⌘T</kbd> to toggle timestamps, <kbd>⌘P</kbd> to pause, or <kbd>⌘R</kbd> to resume. Use left Command when Right Command is reserved for app switching.
+
 Kbdcmd captures playback from the selected app, including audible tabs in the same browser. The microphone uses the input selected in Dictation settings and stays on if you mute yourself in the call. Kbdcmd uses the captured playback to reduce room echo on the microphone track and filters matching transcript lines that overlap in time. Headphones keep speaker playback out of the microphone and are the most reliable way to keep the two sources separate.
 
 The transcript updates locally as people speak. **You** labels microphone speech and **Speaker** labels speech from the selected app. Each source has its own live waveform in the transcript panel. Everyone heard through the app shares the **Speaker** label. Click **Stop**, then **Copy Transcript** to copy the labeled transcript as plain text. Closing the window keeps the session running, and the menu bar shows a recording icon while capture is active. Kbdcmd does not save the audio or keep a transcript history.

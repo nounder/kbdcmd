@@ -4,6 +4,11 @@ import SwiftUI
 @MainActor
 final class MeetingTranscriptWindow {
   private var panel: NSPanel?
+  private var keyboardMonitor: Any?
+
+  deinit {
+    if let keyboardMonitor { NSEvent.removeMonitor(keyboardMonitor) }
+  }
 
   func show(meeting: MeetingTranscription) {
     let panel = panel ?? makePanel(meeting: meeting)
@@ -39,8 +44,28 @@ final class MeetingTranscriptWindow {
     accessory.view = toggle
     accessory.layoutAttribute = .right
     panel.addTitlebarAccessoryViewController(accessory)
+    keyboardMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak panel, weak meeting] event in
+      guard let panel, let meeting, panel.isKeyWindow, event.window === panel,
+        let action = Self.command(for: event, meeting: meeting)
+      else { return event }
+      if !event.isARepeat { action() }
+      return nil
+    }
     self.panel = panel
     return panel
+  }
+
+  private static func command(for event: NSEvent, meeting: MeetingTranscription) -> (() -> Void)? {
+    let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting(.capsLock)
+    guard modifiers == .command else { return nil }
+    switch event.charactersIgnoringModifiers?.lowercased() {
+    case "s": return meeting.startOrStop
+    case "c": return meeting.copy
+    case "t": return { meeting.showsTimestamps.toggle() }
+    case "p": return meeting.pause
+    case "r": return meeting.resume  // Reserve Command-R here so it can't restart Kbdcmd.
+    default: return nil
+    }
   }
 
   private func centerOnMenuScreen(_ panel: NSPanel) {

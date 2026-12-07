@@ -16,6 +16,8 @@ public final class DictationController {
   private var machine = FnStateMachine()
   private var fnWasDown = false
   private var fnModifierDown = false
+  private enum FnToggleGesture { case none, stopOnRelease, justStarted }
+  private var fnToggleGesture = FnToggleGesture.none
   private var shortcutInput = TranscribeShortcutInput()
   public var transcribeShortcut = DictationSettings.transcribeShortcut {
     didSet { DictationSettings.transcribeShortcut = transcribeShortcut }
@@ -80,27 +82,49 @@ public final class DictationController {
     overlay.hide()
     fnWasDown = false
     fnModifierDown = false
+    fnToggleGesture = .none
     shortcutInput = TranscribeShortcutInput()
     machine = FnStateMachine(config: machine.config)
     Task { await ParakeetTranscriber.shared.setSessionActive(false) }
   }
 
-  public func handleFnFlagChange(isDown: Bool) -> Bool {
+  public func handleFnFlagChange(isDown: Bool, meetingShortcutAvailable: Bool = false) -> Bool {
     guard isDown != fnWasDown else { return false }
     if isDown {
       guard isEnabled, !isEditingTranscribeShortcut, transcribeShortcut == .fn else { return false }
     }
     fnWasDown = isDown
+    if isDown && meetingShortcutAvailable {
+      switch machine.state {
+      case .toggleActive:
+        // Wait to see if the held Fn becomes Fn+M before stopping dictation.
+        fnToggleGesture = .stopOnRelease
+        return true
+      case .awaitingSecondTap:
+        fnToggleGesture = .justStarted
+      default: break
+      }
+    }
+    if !isDown {
+      let stopsToggle = fnToggleGesture == .stopOnRelease
+      fnToggleGesture = .none
+      if stopsToggle {
+        if case .toggleActive = machine.state {
+          dispatch(.fnDown)
+          dispatch(.fnUp)
+        }
+        return true
+      }
+    }
     return dispatch(isDown ? .fnDown : .fnUp)
   }
 
   func interceptTranscribeShortcut(type: CGEventType, event: CGEvent) -> Bool {
     let code = UInt16(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode))
-    var flags = event.flags
     if type == .flagsChanged && TranscribeShortcut.isFnKey(code) {
-      fnModifierDown = flags.contains(.maskSecondaryFn)
+      fnModifierDown = event.flags.contains(.maskSecondaryFn)
     }
-    if fnModifierDown { flags.insert(.maskSecondaryFn) } else { flags.remove(.maskSecondaryFn) }
+    let flags = shortcutFlags(from: event.flags)
 
     switch type {
     case .keyDown:
@@ -125,6 +149,20 @@ public final class DictationController {
       return false
     default:
       return false
+    }
+  }
+
+  func shortcutFlags(from flags: CGEventFlags) -> CGEventFlags {
+    fnModifierDown ? flags.union(.maskSecondaryFn) : flags.subtracting(.maskSecondaryFn)
+  }
+
+  func handleMeetingShortcut(keyCode: Int64) {
+    let gesture = fnToggleGesture
+    fnToggleGesture = .none
+    if gesture == .justStarted, case .toggleActive = machine.state {
+      dispatch(.keyDown(keyCode: machine.config.cancelKeyCode))
+    } else if machine.isEngaged {
+      dispatch(.keyDown(keyCode: keyCode))
     }
   }
 

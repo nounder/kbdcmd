@@ -5,6 +5,10 @@ import InputMethodKit
 
 public class KeyListener {
   public static let shared = KeyListener()
+  static let meetingTranscriptShortcut = TranscribeShortcut(
+    keyCode: UInt16(kVK_ANSI_M), flags: .maskSecondaryFn, keyName: "M")
+  var openMeetingTranscript: (@MainActor () -> Void)?
+  private var meetingShortcutInput = TranscribeShortcutInput()
 
   public var capsLockShortcutsEnabled =
     UserDefaults.standard.object(forKey: "capsLockShortcutsEnabled") as? Bool ?? true {
@@ -310,6 +314,8 @@ public class KeyListener {
   func stopListening() {
     eventTap?.stop()
     eventTap = nil
+    openMeetingTranscript = nil
+    meetingShortcutInput = TranscribeShortcutInput()
     cancelOverlayShow()
     sequenceBuffer.removeAll()
     DistributedNotificationCenter.default().removeObserver(self)
@@ -324,25 +330,29 @@ public class KeyListener {
 
   private static func handleEvent(type: CGEventType, event: CGEvent) -> Bool {
     let dictation = DictationController.shared
-    if dictation.isEditingTranscribeShortcut && (type == .keyDown || type == .keyUp || type == .flagsChanged) {
-      // Finish tracking any key claimed before editing, then let the recorder receive events.
-      if dictation.interceptTranscribeShortcut(type: type, event: event) { return true }
-      if type == .flagsChanged && TranscribeShortcut.isFnKey(
-        UInt16(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode))
-      ) {
-        _ = dictation.handleFnFlagChange(isDown: event.flags.contains(.maskSecondaryFn))
-      }
-      return false
-    }
+    let editingShortcut = dictation.isEditingTranscribeShortcut
+      && (type == .keyDown || type == .keyUp || type == .flagsChanged)
 
     if dictation.interceptTranscribeShortcut(type: type, event: event) {
-      if type == .keyDown {
+      if type == .keyDown && !editingShortcut {
         Self.shared.cancelOverlayShow()
         if OverlayManager.shared.isWindowSwitcherVisible {
           OverlayManager.shared.hideActive()
         }
       }
       return true
+    }
+    if Self.shared.interceptMeetingShortcut(type: type, event: event, dictation: dictation) {
+      return true
+    }
+
+    if editingShortcut {
+      if type == .flagsChanged && TranscribeShortcut.isFnKey(
+        UInt16(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode))
+      ) {
+        _ = dictation.handleFnFlagChange(isDown: event.flags.contains(.maskSecondaryFn))
+      }
+      return false
     }
 
     // Delegate overlay event handling to OverlayManager
@@ -355,7 +365,9 @@ public class KeyListener {
     if type == .flagsChanged {
       if TranscribeShortcut.isFnKey(UInt16(truncatingIfNeeded: keyCode)) {
         let isDown = event.flags.contains(.maskSecondaryFn)
-        if DictationController.shared.handleFnFlagChange(isDown: isDown) {
+        if dictation.handleFnFlagChange(
+          isDown: isDown, meetingShortcutAvailable: Self.shared.openMeetingTranscript != nil
+        ) {
           return true
         }
       } else if DictationController.shared.isEngaged {
@@ -421,6 +433,32 @@ public class KeyListener {
     }
 
     return false
+  }
+
+  private func interceptMeetingShortcut(
+    type: CGEventType, event: CGEvent, dictation: DictationController
+  ) -> Bool {
+    guard let openMeetingTranscript, type == .keyDown || type == .keyUp,
+      event.getIntegerValueField(.eventSourceUnixProcessID) != Int64(getpid())
+    else { return false }
+    let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
+    let code = UInt16(truncatingIfNeeded: keyCode)
+    if type == .keyUp { return meetingShortcutInput.keyUp(code) != .ignored }
+
+    let shortcut = dictation.isEditingTranscribeShortcut ? nil : Self.meetingTranscriptShortcut
+    let result = meetingShortcutInput.keyDown(
+      code, flags: dictation.shortcutFlags(from: event.flags),
+      isRepeat: event.getIntegerValueField(.keyboardEventAutorepeat) != 0, shortcut: shortcut)
+    if result == .pressed {
+      // Discard the tentative Fn dictation before opening the window.
+      dictation.handleMeetingShortcut(keyCode: keyCode)
+      cancelOverlayShow()
+      DispatchQueue.main.async {
+        OverlayManager.shared.hideActive()
+        openMeetingTranscript()
+      }
+    }
+    return result != .ignored
   }
 
   func keybindingFlags(for flags: CGEventFlags) -> CGEventFlags {
