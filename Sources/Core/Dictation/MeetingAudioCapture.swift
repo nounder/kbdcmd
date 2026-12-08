@@ -1,4 +1,5 @@
 import Accelerate
+import AppKit
 import AVFoundation
 import CoreMedia
 import Foundation
@@ -159,6 +160,30 @@ public final class MeetingAudioCapture: NSObject, SCStreamOutput, SCStreamDelega
 
   @MainActor
   public func start(applicationPID: pid_t, microphoneUID: String?) async throws {
+    guard let application = NSRunningApplication(processIdentifier: applicationPID) else {
+      throw DictationError.invalidAudio("Open the call in the selected app and try again.")
+    }
+    try await start(application: application, microphoneUID: microphoneUID)
+  }
+
+  @MainActor
+  public func start(application: NSRunningApplication, microphoneUID: String?) async throws {
+    let processID = application.processIdentifier
+    let launchDate = application.launchDate
+    let bundleID = application.bundleIdentifier
+    let bundleURL = application.bundleURL
+    func isSameApplicationRunning() -> Bool {
+      guard !application.isTerminated,
+        let current = NSRunningApplication(processIdentifier: processID),
+        !current.isTerminated
+      else { return false }
+      return current == application
+        && current.launchDate == launchDate
+        && current.bundleIdentifier == bundleID
+        && current.bundleURL == bundleURL
+    }
+    let appClosed = DictationError.invalidAudio("The selected app has closed. Select it again to start capture.")
+    guard isSameApplicationRunning() else { throw appClosed }
     guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else {
       throw DictationError.invalidAudio("Allow Kbdcmd in System Settings → Privacy & Security → Screen & System Audio Recording, then reopen Kbdcmd.")
     }
@@ -171,7 +196,10 @@ public final class MeetingAudioCapture: NSObject, SCStreamOutput, SCStreamDelega
     try Task.checkCancellation()
 
     let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
-    guard let app = content.applications.first(where: { $0.processID == applicationPID }),
+    guard isSameApplicationRunning() else { throw appClosed }
+    guard let app = content.applications.first(where: {
+      $0.processID == processID && (bundleID == nil || $0.bundleIdentifier == bundleID)
+    }),
       let display = content.displays.first
     else {
       throw DictationError.invalidAudio("Open the call in the selected app and try again.")
@@ -189,6 +217,7 @@ public final class MeetingAudioCapture: NSObject, SCStreamOutput, SCStreamDelega
     }
 
     try Task.checkCancellation()
+    guard isSameApplicationRunning() else { throw appClosed }
     let stream = SCStream(filter: filter, configuration: config, delegate: self)
     try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: audioQueue)
     if microphoneUID != nil {
@@ -200,6 +229,10 @@ public final class MeetingAudioCapture: NSObject, SCStreamOutput, SCStreamDelega
     } catch {
       self.stream = nil
       throw error
+    }
+    guard isSameApplicationRunning() else {
+      await stop()
+      throw appClosed
     }
   }
 

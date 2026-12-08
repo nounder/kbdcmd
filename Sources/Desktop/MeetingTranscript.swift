@@ -38,7 +38,7 @@ final class MeetingTranscription: ObservableObject {
   @Published private(set) var preview: [MeetingTranscriptLine] = []
   @Published private(set) var error: String?
   @Published var microphone = true
-  @Published var selectedPID: pid_t?
+  @Published var selectedApplication: NSRunningApplication?
   @Published var showsTimestamps = UserDefaults.standard.bool(forKey: MeetingTranscription.timestampsKey) {
     didSet { UserDefaults.standard.set(showsTimestamps, forKey: Self.timestampsKey) }
   }
@@ -59,9 +59,12 @@ final class MeetingTranscription: ObservableObject {
   }
 
   func startSelectedApplication() {
-    guard phase == .idle, let selectedPID,
-      let application = NSRunningApplication(processIdentifier: selectedPID), !application.isTerminated
-    else { return }
+    guard phase == .idle, let application = selectedApplication else { return }
+    guard !application.isTerminated else {
+      selectedApplication = nil
+      error = "The selected app has closed. Select it again to start capture."
+      return
+    }
     do {
       let microphoneUID = microphone ? try MicrophoneDevices.selectedUID() : nil
       beginCapture(Session(
@@ -124,7 +127,7 @@ final class MeetingTranscription: ObservableObject {
         try await transcriber.prepare(precision: session.precision)
         try Task.checkCancellation()
         try await capture.start(
-          applicationPID: session.application.processIdentifier, microphoneUID: session.microphoneUID)
+          application: session.application, microphoneUID: session.microphoneUID)
         try Task.checkCancellation()
 
         previousTranscript = nil
@@ -314,10 +317,10 @@ struct MeetingTranscriptView: View {
   private var sourceControls: some View {
     VStack(alignment: .leading, spacing: 5) {
       HStack(spacing: 10) {
-        Picker("Speaker audio", selection: $meeting.selectedPID) {
-          Text("Choose an app").tag(nil as pid_t?)
-          ForEach(applications, id: \.processIdentifier) { app in
-            Text(app.localizedName ?? "Unnamed app").tag(Optional(app.processIdentifier))
+        Picker("Speaker audio", selection: $meeting.selectedApplication) {
+          Text("Choose an app").tag(nil as NSRunningApplication?)
+          ForEach(applications, id: \.self) { app in
+            Text(app.localizedName ?? "Unnamed app").tag(Optional(app))
           }
         }
         Toggle("Include microphone", isOn: $meeting.microphone)
@@ -452,7 +455,7 @@ struct MeetingTranscriptView: View {
       if meeting.phase == .idle {
         Button("Start", action: meeting.startSelectedApplication)
         .buttonStyle(.borderedProminent)
-        .disabled(meeting.selectedPID == nil)
+        .disabled(meeting.selectedApplication == nil)
       } else if meeting.phase == .preparing {
         Button("Cancel", action: meeting.stop)
       } else {
@@ -478,8 +481,12 @@ struct MeetingTranscriptView: View {
     }.sorted {
       ($0.localizedName ?? "").localizedStandardCompare($1.localizedName ?? "") == .orderedAscending
     }
-    if meeting.phase == .idle && !applications.contains(where: { $0.processIdentifier == meeting.selectedPID }) {
-      meeting.selectedPID = nil
+    if meeting.phase == .idle, let selected = meeting.selectedApplication,
+      selected.isTerminated || !applications.contains(where: {
+        $0 == selected && $0.launchDate == selected.launchDate
+      })
+    {
+      meeting.selectedApplication = nil
     }
   }
 }

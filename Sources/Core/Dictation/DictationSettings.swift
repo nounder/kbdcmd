@@ -46,6 +46,7 @@ public enum DictationSettings {
   }
 
   public enum InsertMode: String, CaseIterable, Identifiable {
+    // Keep the stored "paste" value for users who chose clipboard delivery.
     case paste
     case type
 
@@ -53,7 +54,7 @@ public enum DictationSettings {
 
     public var label: String {
       switch self {
-      case .paste: return "Clipboard paste"
+      case .paste: return "Copy manually"
       case .type: return "Direct insertion"
       }
     }
@@ -123,7 +124,7 @@ public enum DictationSettings {
   }
 
   public static var insertMode: InsertMode {
-    get { InsertMode(rawValue: defaults.string(forKey: "dictation.insertMode") ?? "") ?? .paste }
+    get { InsertMode(rawValue: defaults.string(forKey: "dictation.insertMode") ?? "") ?? .type }
     set { defaults.set(newValue.rawValue, forKey: "dictation.insertMode") }
   }
 
@@ -142,7 +143,27 @@ public enum DictationSettings {
 
   public static var hotwords: [String] {
     get { defaults.stringArray(forKey: "dictation.hotwords") ?? [] }
-    set { defaults.set(newValue, forKey: "dictation.hotwords") }
+    set {
+      guard (try? validateHotwords(newValue)) != nil else { return }
+      defaults.set(newValue, forKey: "dictation.hotwords")
+    }
+  }
+
+  public static func validateHotwords(_ phrases: [String]) throws {
+    guard phrases.count <= 64 else {
+      throw DictationError.processingFailed("Custom vocabulary accepts up to 64 phrases.")
+    }
+    var totalBytes = 0
+    for phrase in phrases {
+      let bytes = phrase.utf8.prefix(129).count
+      guard bytes <= 128 else {
+        throw DictationError.processingFailed("Each hotword must fit in 128 UTF-8 bytes.")
+      }
+      totalBytes += bytes
+    }
+    guard totalBytes <= 4_096 else {
+      throw DictationError.processingFailed("Custom vocabulary must fit in 4,096 UTF-8 bytes.")
+    }
   }
 
   public static var hotwordBoost: Float {

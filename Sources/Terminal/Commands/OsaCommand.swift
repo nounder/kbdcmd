@@ -75,16 +75,32 @@ struct OsaCommand: ParsableCommand {
   private func loadSdef(at appURL: URL) throws -> Sdef? {
     let resourcesURL = appURL.appendingPathComponent("Contents/Resources")
 
-    let fileManager = FileManager.default
-    guard let contents = try? fileManager.contentsOfDirectory(at: resourcesURL, includingPropertiesForKeys: nil),
-          let sdefURL = contents.first(where: { $0.pathExtension == "sdef" }) else {
+    guard let contents = FileManager.default.enumerator(
+      at: resourcesURL, includingPropertiesForKeys: nil, options: [.skipsSubdirectoryDescendants]
+    ),
+      let sdefURL = contents.lazy.compactMap({ $0 as? URL }).first(where: { $0.pathExtension == "sdef" })
+    else {
       return nil
     }
-    guard let xmlString = try? String(contentsOf: sdefURL, encoding: .utf8) else {
-      throw ValidationError("Failed to read sdef file")
+    let limit = 4 * 1_024 * 1_024
+    let descriptor = open(sdefURL.path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+    guard descriptor >= 0 else { throw ValidationError("Could not open the scripting dictionary.") }
+    let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+    defer { try? file.close() }
+    var status = stat()
+    guard fstat(descriptor, &status) == 0, (status.st_mode & S_IFMT) == S_IFREG else {
+      throw ValidationError("The scripting dictionary must be a regular file.")
     }
+    guard status.st_size <= limit else { throw ValidationError("The scripting dictionary exceeds 4 MiB.") }
 
-    return SdefParser().parse(xmlString)
+    var data = Data()
+    while let chunk = try file.read(upToCount: min(64 * 1_024, limit - data.count + 1)), !chunk.isEmpty {
+      guard chunk.count <= limit - data.count else {
+        throw ValidationError("The scripting dictionary exceeds 4 MiB.")
+      }
+      data.append(chunk)
+    }
+    return try SdefParser().parse(data)
   }
 
   private func resolveApplication(_ appName: String) throws -> URL {
@@ -271,6 +287,7 @@ struct OsaCommand: ParsableCommand {
 }
 
 private class SdefParser: NSObject, XMLParserDelegate {
+  private var elementsRemaining = 50_000
   private var commands: [String: OsaCommand.Sdef.Command] = [:]
   private var properties: [String: OsaCommand.Sdef.Property] = [:]
   private var classes: [String: OsaCommand.Sdef.Class] = [:]
@@ -281,18 +298,26 @@ private class SdefParser: NSObject, XMLParserDelegate {
   private var currentCommandParams: [String: OsaCommand.Sdef.Command.Parameter] = [:]
   private var currentCommandResult: String?
 
-  func parse(_ xml: String) -> OsaCommand.Sdef {
-    guard let data = xml.data(using: .utf8) else {
-      return OsaCommand.Sdef(commands: [:], properties: [:], classes: [:])
-    }
+  func parse(_ data: Data) throws -> OsaCommand.Sdef {
     let parser = XMLParser(data: data)
     parser.delegate = self
-    parser.parse()
+    parser.shouldResolveExternalEntities = false
+    guard parser.parse(), elementsRemaining >= 0 else {
+      let message = elementsRemaining < 0
+        ? "The scripting dictionary exceeds 50,000 XML elements."
+        : "Could not parse the scripting dictionary."
+      throw ValidationError(message)
+    }
     return OsaCommand.Sdef(commands: commands, properties: properties, classes: classes)
   }
 
   func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
               qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
+    elementsRemaining -= 1
+    guard elementsRemaining >= 0 else {
+      parser.abortParsing()
+      return
+    }
     switch elementName {
     case "class":
       if let name = attributeDict["name"] {

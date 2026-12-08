@@ -6,7 +6,7 @@ final class DictationOverlayModel: ObservableObject {
     case listening
     case transcribing
     case error(String)
-    case insertionFailed(String)
+    case copyAvailable(String)
   }
 
   @Published var phase: Phase = .listening
@@ -67,11 +67,14 @@ final class DictationOverlayController: @unchecked Sendable {
     }
   }
 
-  func showInsertionFailure(transcript: String) {
+  func showTranscriptForCopy(_ transcript: String, manual: Bool) {
     pendingTranscript = transcript
     model.committedText = ""
     model.volatileText = ""
-    model.phase = .insertionFailed("Couldn’t confirm insertion. Check the field or copy the transcript.")
+    let message = manual
+      ? "Copy the transcript to paste it yourself."
+      : "Couldn’t confirm insertion. Check the field or copy the transcript."
+    model.phase = .copyAvailable(message)
     present(interactive: true)
   }
 
@@ -80,7 +83,7 @@ final class DictationOverlayController: @unchecked Sendable {
     let pasteboard = NSPasteboard.general
     pasteboard.clearContents()
     guard pasteboard.setString(pendingTranscript, forType: .string) else {
-      model.phase = .insertionFailed("Couldn’t copy the transcript. Try again.")
+      model.phase = .copyAvailable("Couldn’t copy the transcript. Try again.")
       return
     }
     hide()
@@ -167,12 +170,12 @@ struct DictationOverlayView: View {
   private static let footerPadding: CGFloat = 6
 
   private var capsuleWidth: CGFloat {
-    if case .insertionFailed = model.phase { return 330 }
+    if case .copyAvailable = model.phase { return 330 }
     return Self.capsuleWidth
   }
 
   private var capsuleHeight: CGFloat? {
-    if case .insertionFailed = model.phase { return nil }
+    if case .copyAvailable = model.phase { return nil }
     return transcriptHeight + Self.transcriptBottomPadding + WaveformBars.height + 2 * Self.footerPadding
   }
 
@@ -203,7 +206,7 @@ struct DictationOverlayView: View {
           .foregroundStyle(.primary)
           .lineLimit(2)
       }
-    case .insertionFailed(let message):
+    case .copyAvailable(let message):
       VStack(alignment: .leading, spacing: 0) {
         VStack(alignment: .leading, spacing: 4) {
           Text("Transcript ready")

@@ -4,6 +4,17 @@ import Foundation
 import Synchronization
 
 public enum Subprocess {
+  public enum CaptureError: LocalizedError {
+    case outputLimitExceeded(stream: String, limit: Int)
+
+    public var errorDescription: String? {
+      switch self {
+      case .outputLimitExceeded(let stream, let limit):
+        return "Helper \(stream) exceeded the \(limit)-byte capture limit."
+      }
+    }
+  }
+
   public struct Output {
     public let stdout: Data
     public let stderr: Data
@@ -11,6 +22,10 @@ public enum Subprocess {
   }
 
   public static func run(executable: String, arguments: [String], input: Data? = nil) throws -> Output {
+    try run(executable: executable, arguments: arguments, input: input, outputLimit: 8 * 1_024 * 1_024)
+  }
+
+  static func run(executable: String, arguments: [String], input: Data?, outputLimit: Int) throws -> Output {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: executable)
     process.arguments = arguments
@@ -31,14 +46,25 @@ public enum Subprocess {
     try process.run()
 
     let readers = DispatchGroup()
-    let captured = Mutex((stdout: Result<Data, Error>.success(Data()), stderr: Result<Data, Error>.success(Data())))
-    DispatchQueue.global().async(group: readers) {
-      let result = drain(stdout.fileHandleForReading)
-      captured.withLock { $0.stdout = result }
+    let captured = Mutex(CapturedOutput())
+    func capture(_ pipe: Pipe, stream: String, at key: WritableKeyPath<CapturedOutput, Data>) {
+      do {
+        let data = try drain(pipe.fileHandleForReading, stream: stream, limit: outputLimit)
+        captured.withLock { $0[keyPath: key] = data }
+      } catch {
+        let failedFirst = captured.withLock { state in
+          guard state.firstError == nil else { return false }
+          state.firstError = error
+          return true
+        }
+        if failedFirst, process.isRunning { process.terminate() }
+      }
     }
     DispatchQueue.global().async(group: readers) {
-      let result = drain(stderr.fileHandleForReading)
-      captured.withLock { $0.stderr = result }
+      capture(stdout, stream: "stdout", at: \.stdout)
+    }
+    DispatchQueue.global().async(group: readers) {
+      capture(stderr, stream: "stderr", at: \.stderr)
     }
 
     // Read both pipes while the caller writes input and while the child exits.
@@ -50,15 +76,29 @@ public enum Subprocess {
     process.waitUntilExit()
     readers.wait()
 
-    try inputResult.get()
     return try captured.withLock {
-      Output(stdout: try $0.stdout.get(), stderr: try $0.stderr.get(), status: process.terminationStatus)
+      if let error = $0.firstError { throw error }
+      try inputResult.get()
+      return Output(stdout: $0.stdout, stderr: $0.stderr, status: process.terminationStatus)
     }
   }
 
-  private static func drain(_ handle: FileHandle) -> Result<Data, Error> {
+  private struct CapturedOutput {
+    var stdout = Data()
+    var stderr = Data()
+    var firstError: Error?
+  }
+
+  private static func drain(_ handle: FileHandle, stream: String, limit: Int) throws -> Data {
     defer { try? handle.close() }
-    return Result { try handle.readToEnd() ?? Data() }
+    var data = Data()
+    while let chunk = try handle.read(upToCount: 64 * 1_024), !chunk.isEmpty {
+      guard chunk.count <= limit - data.count else {
+        throw CaptureError.outputLimitExceeded(stream: stream, limit: limit)
+      }
+      data.append(chunk)
+    }
+    return data
   }
 
   private static func write(_ input: Data, to handle: FileHandle) throws {

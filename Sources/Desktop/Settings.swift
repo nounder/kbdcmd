@@ -141,10 +141,24 @@ class SettingsStore: ObservableObject {
 
   @Published var hotwordsText: String {
     didSet {
-      DictationSettings.hotwords = Self.parseHotwords(hotwordsText)
-      applyHotwordsToLoadedModel()
+      guard hotwordsText.utf8.prefix(8_193).count <= 8_192 else {
+        hotwordError = "Custom vocabulary is too large."
+        return
+      }
+      let phrases = Self.parseHotwords(hotwordsText)
+      do {
+        try DictationSettings.validateHotwords(phrases)
+        hotwordError = nil
+        DictationSettings.hotwords = phrases
+        applyHotwordsToLoadedModel()
+      } catch {
+        hotwordError = error.localizedDescription
+      }
     }
   }
+
+  @Published private(set) var hotwordError: String?
+  private var hotwordUpdateTask: Task<Void, Never>?
 
   @Published var hotwordBoost: Float {
     didSet {
@@ -165,7 +179,14 @@ class SettingsStore: ObservableObject {
     self.modelUnloadDelay = DictationSettings.modelUnloadDelay
     self.muteSystemAudioWhileListening = DictationSettings.muteSystemAudioWhileListening
     self.inverseTextNormalization = DictationSettings.inverseTextNormalization
-    self.hotwordsText = DictationSettings.hotwords.joined(separator: "\n")
+    let savedHotwords = DictationSettings.hotwords
+    do {
+      try DictationSettings.validateHotwords(savedHotwords)
+      self.hotwordsText = savedHotwords.joined(separator: "\n")
+    } catch {
+      self.hotwordsText = ""
+      self.hotwordError = "The saved vocabulary exceeds the current limits. Enter a smaller list to replace it."
+    }
     self.hotwordBoost = DictationSettings.hotwordBoost
   }
 
@@ -176,10 +197,13 @@ class SettingsStore: ObservableObject {
   }
 
   private func applyHotwordsToLoadedModel() {
-    let phrases = Self.parseHotwords(hotwordsText)
+    let phrases = DictationSettings.hotwords
     let boost = hotwordBoost
-    Task {
-      guard await ParakeetTranscriber.shared.isPrepared else { return }
+    hotwordUpdateTask?.cancel()
+    hotwordUpdateTask = Task {
+      guard (try? await Task.sleep(for: .milliseconds(200))) != nil,
+        await ParakeetTranscriber.shared.isPrepared
+      else { return }
       try? await ParakeetTranscriber.shared.setHotwords(phrases, boost: boost)
     }
   }
@@ -276,8 +300,8 @@ struct SettingsView: View {
           }
           .disabled(!settings.dictationEnabled)
           rowDivider
-          settingRow("Insert text using", detail: insertionModeDescription) {
-            Picker("Insert text using", selection: $settings.dictationInsertMode) {
+          settingRow("Transcript delivery", detail: insertionModeDescription) {
+            Picker("Transcript delivery", selection: $settings.dictationInsertMode) {
               ForEach(DictationSettings.InsertMode.allCases) { mode in
                 Text(mode.label).tag(mode)
               }
@@ -353,6 +377,11 @@ struct SettingsView: View {
                 RoundedRectangle(cornerRadius: 8)
                   .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
               }
+            if let error = settings.hotwordError {
+              Text(error)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
           }
           .padding(16)
           rowDivider
@@ -561,7 +590,7 @@ struct SettingsView: View {
 
   private var insertionModeDescription: String {
     switch settings.dictationInsertMode {
-    case .paste: return "Paste into the active field and leave the transcript on the clipboard."
+    case .paste: return "Show Copy transcript after each recording so you can paste it yourself."
     case .type: return "Keep the clipboard untouched. Copy the transcript if the field doesn’t support direct insertion."
     }
   }

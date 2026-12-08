@@ -449,13 +449,11 @@ public final class DictationController {
         try Task.checkCancellation()
         try await MainActor.run {
           guard !Task.isCancelled, self.isCurrentSession(generation) else { return }
-          let inserted = insertMode == .paste
-            ? try TextInserter.paste(text, into: target)
-            : try TextInserter.insertDirectly(text, into: target)
+          let inserted = try insertMode == .type && TextInserter.insertDirectly(text, into: target)
           if inserted {
             self.overlay.hide()
           } else {
-            self.overlay.showInsertionFailure(transcript: text)
+            self.overlay.showTranscriptForCopy(text, manual: insertMode == .paste)
           }
           self.invalidateSession()
           self.dispatch(.sessionCompleted)
