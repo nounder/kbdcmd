@@ -67,11 +67,13 @@ final class DictationOverlayController: @unchecked Sendable {
     }
   }
 
-  func showInsertionFailure(transcript: String) {
+  func showInsertionFailure(
+    transcript: String, message: String = "Couldn’t confirm insertion. Check the field or copy the transcript."
+  ) {
     pendingTranscript = transcript
     model.committedText = ""
     model.volatileText = ""
-    model.phase = .insertionFailed("Couldn’t confirm insertion. Check the field or copy the transcript.")
+    model.phase = .insertionFailed(message)
     present(interactive: true)
   }
 

@@ -85,7 +85,7 @@ The Kbdcmd menu bar menu shows the model status. The **NVIDIA Parakeet TDT v3** 
 - **Unload** frees memory and keeps the downloaded files. The **Unload model** picker controls automatic unloading after inactivity and defaults to five minutes.
 - **Delete files…** frees disk space. Use **Download** when you want the model again.
 
-Downloads come from a pinned model revision. Kbdcmd verifies the model files as it copies them into a private temporary directory. Loading needs disk space for that copy until the model is unloaded. If verification fails, use **Download** to repair the cache.
+Downloads come from a pinned model revision. Kbdcmd verifies a private snapshot of the compiled model and reuses its path across launches so Core ML can reuse its cached preparation. On volumes that support copy-on-write cloning, the snapshot shares the model’s disk blocks. Other volumes need space for a copy. **Delete files…** also removes the verified snapshots.
 
 When dictation is enabled, Kbdcmd preloads the downloaded model at app launch unless **Unload model** is set to **Immediately**. Turning dictation off disables **Load** and the automatic unload picker. You can still download or delete the files and manually unload a loaded model. If dictation is off when a download finishes, the files are saved and the model stays unloaded.
 

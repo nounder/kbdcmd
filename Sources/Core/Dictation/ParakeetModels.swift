@@ -37,7 +37,8 @@ struct ParakeetModels {
     from directory: URL, precision: ParakeetEncoderPrecision, onVerified: () -> Void
   ) throws -> ParakeetModels {
     let snapshot = try ParakeetModelCache.LoadSnapshot(
-      cache: directory, files: ParakeetModelManifest.files(for: precision))
+      cache: directory, files: ParakeetModelManifest.files(for: precision),
+      key: "\(ParakeetModelManifest.revision)-\(precision.rawValue)")
     guard let vocabularyData = snapshot.vocabularyData else {
       throw DictationError.modelIntegrityFailed("missing vocabulary in the manifest")
     }

@@ -55,9 +55,11 @@ public actor ParakeetTranscriber {
     }
     _ = unloadIfIdle()
     let directory = ModelDownloader.modelsDirectory()
-    if FileManager.default.fileExists(atPath: directory.path) {
-      try ParakeetModelCache.requireDirectory(directory)
-      try FileManager.default.removeItem(at: directory)
+    try ParakeetModelCache.deleteSnapshots {
+      if FileManager.default.fileExists(atPath: directory.path) {
+        try ParakeetModelCache.requireDirectory(directory)
+        try FileManager.default.removeItem(at: directory)
+      }
     }
     DictationModelStatus.shared.set(.notDownloaded)
   }
