@@ -760,11 +760,20 @@ struct SnapshotCommand: ParsableCommand {
         case .dictionary(let dict):
             return "{\(dict.count) keys}"
         case .cgPoint(let x, let y):
-            return "(\(Int(x)), \(Int(y)))"
+            guard let bounds = CGRect(x: x, y: y, width: 0, height: 0).integerBounds else {
+                return "(out of range)"
+            }
+            return "(\(bounds.x), \(bounds.y))"
         case .cgSize(let w, let h):
-            return "\(Int(w))×\(Int(h))"
+            guard let bounds = CGRect(x: 0, y: 0, width: w, height: h).integerBounds else {
+                return "(out of range)"
+            }
+            return "\(bounds.width)×\(bounds.height)"
         case .cgRect(let x, let y, let w, let h):
-            return "(\(Int(x)), \(Int(y))) \(Int(w))×\(Int(h))"
+            guard let bounds = CGRect(x: x, y: y, width: w, height: h).integerBounds else {
+                return "(out of range)"
+            }
+            return "(\(bounds.x), \(bounds.y)) \(bounds.width)×\(bounds.height)"
         case .cfRange(let loc, let len):
             return "[\(loc):\(len)]"
         case .elementReference(let ref):

@@ -144,6 +144,17 @@ private struct CFRangeValue: Encodable {
   }
 }
 
+private struct DictionaryValue: Encodable {
+  static let tag = "org.libred.kbdcmd.AXDictionary"
+  let type: String
+  let value: [String: AXSnapshotValue]
+
+  enum CodingKeys: String, CodingKey {
+    case type = "@type"
+    case value
+  }
+}
+
 extension AXSnapshotValue {
   public func encode(to encoder: Encoder) throws {
     switch self {
@@ -164,7 +175,11 @@ extension AXSnapshotValue {
       try container.encode(value)
     case .dictionary(let value):
       var container = encoder.singleValueContainer()
-      try container.encode(value)
+      if Self.decodeSpecialDictionary(value) != nil || Self.hasReservedDictionaryTag(value) {
+        try container.encode(DictionaryValue(type: DictionaryValue.tag, value: value))
+      } else {
+        try container.encode(value)
+      }
     case .elementReference(let ref):
       var container = encoder.singleValueContainer()
       try container.encode(["@id": ref])
@@ -202,6 +217,14 @@ extension AXSnapshotValue {
   }
 
   public init(from decoder: Decoder) throws {
+    if let dictionary = try? decoder.container(keyedBy: DictionaryValue.CodingKeys.self),
+      (try? dictionary.decode(String.self, forKey: .type)) == DictionaryValue.tag,
+      let payload = try? dictionary.decode([String: AXSnapshotValue].self, forKey: .value)
+    {
+      self = .dictionary(payload)
+      return
+    }
+
     if let range = try? decoder.container(keyedBy: CFRangeValue.CodingKeys.self),
       (try? range.decode(String.self, forKey: .type)) == "CFRange"
     {
@@ -252,6 +275,11 @@ extension AXSnapshotValue {
       in: singleValueContainer,
       debugDescription: "Unsupported AXSnapshotValue representation"
     )
+  }
+
+  private static func hasReservedDictionaryTag(_ dictionary: [String: AXSnapshotValue]) -> Bool {
+    guard case .string(let tag) = dictionary["@type"] else { return false }
+    return tag == "CFRange" || tag == DictionaryValue.tag
   }
 
   private static func decodeSpecialDictionary(_ dictionary: [String: AXSnapshotValue])

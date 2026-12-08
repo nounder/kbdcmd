@@ -22,6 +22,9 @@ private final class AXRegistry {
   private var boundsCache: [ObjectIdentifier: CGRect?] = [:]
   private var childrenCache: [ObjectIdentifier: [AXUIElement]] = [:]
   private var attrCache: [ObjectIdentifier: [String: AnyObject?]] = [:]
+  private var attributeBudget = AXAttributeBudget()
+
+  var attributesIncomplete: Bool { attributeBudget.isIncomplete }
 
   func getActions(_ element: AXUIElement) -> [String] {
     let key = ObjectIdentifier(element)
@@ -29,12 +32,13 @@ private final class AXRegistry {
       return cached
     }
     var names: CFArray?
-    guard AXUIElementCopyActionNames(element, &names) == .success,
-          let actionNames = names as? [String] else {
+    guard attributeBudget.takeValue(),
+          AXUIElementCopyActionNames(element, &names) == .success,
+          let actionNames = names as NSArray? else {
       actionsCache[key] = []
       return []
     }
-    let result = actionNames
+    let result = attributeBudget.names(actionNames)
       .compactMap { $0.split(whereSeparator: { $0.isWhitespace }).first.map(String.init) }
       .filter { $0.hasPrefix("AX") && isTreeName($0) }
     actionsCache[key] = result
@@ -75,11 +79,7 @@ private final class AXRegistry {
       return cached
     }
     let attr = visibleOnly ? kAXVisibleChildrenAttribute : kAXChildrenAttribute
-    var result = budget.children(of: element, depth: depth, attribute: attr)
-    // Fallback to all children if visible children returns empty
-    if visibleOnly && result.isEmpty {
-      result = budget.children(of: element, depth: depth)
-    }
+    let result = budget.children(of: element, depth: depth, attribute: attr)
     childrenCache[key] = result
     return result
   }
@@ -89,13 +89,27 @@ private final class AXRegistry {
     if let elementCache = attrCache[key], elementCache.keys.contains(attr) {
       return elementCache[attr] ?? nil
     }
-    var value: AnyObject?
-    let success = AXUIElementCopyAttributeValue(element, attr as CFString, &value) == .success
+    var rawValue: CFTypeRef?
+    let value: AnyObject?
+    if attributeBudget.takeValue(),
+       AXUIElementCopyAttributeValue(element, attr as CFString, &rawValue) == .success,
+       let rawValue
+    {
+      if let text = rawValue as? NSString {
+        value = attributeBudget.text(text).map { $0 as NSString }
+      } else if CFGetTypeID(rawValue) == AXValueGetTypeID() || rawValue is NSNumber {
+        value = rawValue
+      } else {
+        value = nil
+      }
+    } else {
+      value = nil
+    }
     if attrCache[key] == nil {
       attrCache[key] = [:]
     }
-    attrCache[key]![attr] = success ? value : nil
-    return success ? value : nil
+    attrCache[key]![attr] = .some(value)
+    return value
   }
 }
 
@@ -131,7 +145,7 @@ struct TreeCommand: AsyncParsableCommand {
         kbdcmd tree                    # Walk focused window (indent format)
         kbdcmd tree --format xml       # Walk focused window (XML format)
         kbdcmd tree --max-depth 5      # Limit traversal to 5 levels deep
-        kbdcmd tree --all-windows      # Walk entire app
+        kbdcmd tree --all-windows --invisible  # Walk entire app
         kbdcmd tree --title "My Doc"   # Walk window with matching title
         kbdcmd tree --pid 12345        # Walk window by process ID
       """
@@ -194,7 +208,7 @@ struct TreeCommand: AsyncParsableCommand {
   @Flag(name: .shortAndLong, help: "Show all elements without filtering (enables --scrollbar --tiny --empty --invisible)")
   var verbose: Bool = false
 
-  @Flag(name: .long, help: "Include invisible/offscreen children (default: visible only)")
+  @Flag(name: .long, help: "Include all children. By default, use only children the app reports as visible.")
   var invisible: Bool = false
 
   @MainActor
@@ -404,8 +418,8 @@ struct TreeCommand: AsyncParsableCommand {
     }
 
     let (nodes, _) = traverseRecursive(element: root, depth: 0, nodeId: "#0")
-    if budget.isIncomplete || (maxDepth ?? 100) > depthLimit {
-      FileHandle.standardError.write(Data("Accessibility tree reached its traversal limit. Output may be incomplete.\n".utf8))
+    if budget.isIncomplete || registry.attributesIncomplete || (maxDepth ?? 100) > depthLimit {
+      FileHandle.standardError.write(Data("Accessibility tree reached a traversal or attribute limit. Output may be incomplete.\n".utf8))
     }
     return nodes
   }
