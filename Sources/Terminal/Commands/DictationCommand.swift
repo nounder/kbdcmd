@@ -17,22 +17,42 @@ struct DictationCommand: AsyncParsableCommand {
     var text: [String] = []
 
     func run() throws {
-      let input =
-        text.isEmpty
-        ? (readLines() ?? "")
-        : text.joined(separator: " ")
-      for line in input.split(separator: "\n", omittingEmptySubsequences: false) {
-        let normalized = InverseTextNormalizer.normalize(String(line))
-        print(TerminalText.escapeForTerminal(normalized, fileDescriptor: STDOUT_FILENO))
+      if text.isEmpty {
+        try normalizeStandardInput()
+      } else {
+        for line in text.joined(separator: " ").split(separator: "\n", omittingEmptySubsequences: false) {
+          printNormalized(String(line))
+        }
       }
     }
 
-    private func readLines() -> String? {
-      var buffer = ""
-      while let line = readLine(strippingNewline: false) {
-        buffer += line
+    private func normalizeStandardInput() throws {
+      let limit = 64 * 1_024
+      var line: [UInt8] = []
+      while true {
+        let byte = fgetc(stdin)
+        switch byte {
+        case EOF:
+          guard ferror(stdin) == 0 else { throw ValidationError("Could not read standard input.") }
+          printNormalized(String(decoding: line, as: UTF8.self))
+          return
+        case 0x0A:
+          if line.last == 0x0D { line.removeLast() }
+          printNormalized(String(decoding: line, as: UTF8.self))
+          line.removeAll(keepingCapacity: true)
+        default:
+          guard line.count < limit else {
+            throw ValidationError("Input line exceeded the \(limit)-byte limit.")
+          }
+          line.append(UInt8(byte))
+        }
       }
-      return buffer.isEmpty ? nil : buffer
+    }
+
+    private func printNormalized(_ line: String) {
+      let normalized = InverseTextNormalizer.normalize(line)
+      print(TerminalText.escapeForTerminal(normalized, fileDescriptor: STDOUT_FILENO))
+      fflush(stdout)
     }
   }
 

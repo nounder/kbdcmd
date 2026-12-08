@@ -59,7 +59,9 @@ struct WindowListCommand: ParsableCommand {
 
                 let position = axWindow.get(Ax.topLeftCornerAttr)
 
-                guard let size = axWindow.get(Ax.sizeAttr) else {
+                guard let rawSize = axWindow.get(Ax.sizeAttr),
+                      let size = SizeOutput(rawSize)
+                else {
                     continue
                 }
 
@@ -80,8 +82,8 @@ struct WindowListCommand: ParsableCommand {
                     appName: appName,
                     bundleId: app.bundleIdentifier,
                     pid: Int(app.processIdentifier),
-                    position: position.map { PointOutput(x: $0.x, y: $0.y) },
-                    size: SizeOutput(width: size.width, height: size.height),
+                    position: position.flatMap(PointOutput.init),
+                    size: size,
                     isMinimized: isMinimized,
                     zIndex: zIndexMap[windowId]
                 )
@@ -133,9 +135,23 @@ struct WindowOutput: Codable {
 struct PointOutput: Codable {
     let x: Double
     let y: Double
+
+    init?(_ point: CGPoint) {
+        guard point.x.isFinite, point.y.isFinite else { return nil }
+        x = point.x
+        y = point.y
+    }
 }
 
 struct SizeOutput: Codable {
     let width: Double
     let height: Double
+
+    init?(_ size: CGSize) {
+        guard size.width.isFinite, size.height.isFinite, size.width >= 0, size.height >= 0 else {
+            return nil
+        }
+        width = size.width
+        height = size.height
+    }
 }

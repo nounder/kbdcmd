@@ -26,6 +26,7 @@ public class KeyListener {
 
   private var eventTap: KeyboardEventTap?
   private var sequenceBuffer: [KeyPress] = []
+  private var snippetTarget: TextInserter.Target?
   private var lastKeyPressTime: Date = Date()
   private var overlayShowTimer: Timer?
 
@@ -318,6 +319,7 @@ public class KeyListener {
     meetingShortcutInput = TranscribeShortcutInput()
     cancelOverlayShow()
     sequenceBuffer.removeAll()
+    snippetTarget = nil
     DistributedNotificationCenter.default().removeObserver(self)
     stopCapsLockMonitoring()
   }
@@ -355,12 +357,21 @@ public class KeyListener {
       return false
     }
 
+    let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
+    if type == .keyDown, dictation.isEngaged,
+      keyCode == DictationSettings.cancelShortcut.rawValue,
+      dictation.handleKeyDown(keyCode: keyCode)
+    {
+      if keyCode == Key.Named.escape.rawValue {
+        OverlayManager.shared.hideActive()
+      }
+      return true
+    }
+
     // Delegate overlay event handling to OverlayManager
     if OverlayManager.shared.interceptEvent(type: type, event: event) {
       return true
     }
-
-    let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
 
     if type == .flagsChanged {
       if TranscribeShortcut.isFnKey(UInt16(truncatingIfNeeded: keyCode)) {
@@ -488,6 +499,7 @@ public class KeyListener {
 
   func shortcutFeatureDidChange(_ feature: ShortcutFeature, isEnabled: Bool) {
     sequenceBuffer.removeAll()
+    snippetTarget = nil
     guard !isEnabled else { return }
     if feature == .appSwitching { cancelOverlayShow() }
     OverlayManager.shared.hideOverlay(for: feature)
@@ -555,34 +567,52 @@ public class KeyListener {
     }
     lastKeyPressTime = currentTime
 
+    if sequenceBuffer.isEmpty {
+      snippetTarget = nil
+    } else if snippetTarget?.isStillFocused() == false {
+      snippetTarget = nil
+    }
     sequenceBuffer.append(KeyPress(key: key, flags: flags))
 
     let result = Keybindings.shared.matchSequence(sequenceBuffer)
 
     switch result {
     case .complete(let action, let sequence, let consume):
+      let target = snippetTarget
+      snippetTarget = nil
       sequenceBuffer.removeAll()
       DispatchQueue.main.async { [weak self] in
         guard self?.eventTap?.isActive == true else { return }
-        action(sequence)
+        var matchedSequence = sequence
+        if let target, let first = matchedSequence.first {
+          matchedSequence[0] = KeyPress(key: first.key, flags: first.flags, snippetTarget: target)
+        }
+        action(matchedSequence)
       }
       // Return consume flag: if consume=true, prevent event from reaching app
       // if consume=false, let the event pass through to the app
       return consume
 
     case .partial:
+      if sequenceBuffer.count == 1, ShortcutFeature.dateSnippets.isEnabled,
+        flags.isDisjoint(with: [.maskCommand, .maskControl, .maskAlternate, .maskCmdRight])
+      {
+        snippetTarget = TextInserter.Target.capture()
+      }
       // Waiting for more keys in sequence, don't consume event
       return false
 
     case .noMatch:
       // Not a sequence, reset and let key through
       sequenceBuffer.removeAll()
+      snippetTarget = nil
       return false
     }
   }
 
   public static func keyCodeToString(keyCode: Int, event: CGEvent) -> String? {
     guard
+      let code = UInt16(exactly: keyCode),
       let inputSource = TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue(),
       let layoutData = TISGetInputSourceProperty(inputSource, kTISPropertyUnicodeKeyLayoutData),
       let keyboardLayout = unsafeBitCast(layoutData, to: CFData.self) as Data?
@@ -604,9 +634,9 @@ public class KeyListener {
 
       UCKeyTranslate(
         layoutPtr,
-        UInt16(keyCode),
+        code,
         UInt16(kUCKeyActionDown),
-        UInt32(modifiers >> 16),
+        UInt32((modifiers >> 16) & 0xFF),
         UInt32(LMGetKbdType()),
         OptionBits(kUCKeyTranslateNoDeadKeysMask),
         &deadKeyState,

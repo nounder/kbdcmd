@@ -277,6 +277,17 @@ struct FnStateMachineTests {
     #expect(machine.state == .idle)
   }
 
+  @Test mutating func autoWithBothGesturesDisabledNeverStartsCapture() {
+    machine.config.holdEnabled = false
+    machine.config.doubleTapEnabled = false
+    for event: FnStateMachine.Event in [.fnDown, .holdTimerFired, .fnUp, .fnDown, .fnUp] {
+      let output = send(event, at: 0)
+      #expect(output.effects.isEmpty)
+      #expect(!output.consumeEvent)
+      #expect(machine.state == .idle)
+    }
+  }
+
   @Test mutating func holdDisabledStillAllowsDoubleTap() {
     machine.config.holdEnabled = false
     let first = pressFn(downAt: 0, upAt: 0.4)

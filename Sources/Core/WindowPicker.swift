@@ -90,6 +90,7 @@ public class WindowPicker {
             [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
 
         var windows: [PickerWindowInfo] = []
+        var accessibilityWindows: [pid_t: [CGWindowID: AXUIElement]] = [:]
 
         guard let windowList = windowsInfo as? [[String: Any]] else {
             return windows
@@ -138,7 +139,11 @@ public class WindowPicker {
             let bounds = CGRect(x: x, y: y, width: width, height: height)
 
             // Get window metadata from accessibility API
-            let metadata = getWindowMetadata(windowId: id, pid: pid)
+            if accessibilityWindows[pid] == nil {
+                accessibilityWindows[pid] = indexedWindows(pid: pid)
+            }
+            guard let targetWindow = accessibilityWindows[pid]?[id] else { continue }
+            let metadata = getWindowMetadata(targetWindow)
 
             // Skip windows that don't pass accessibility filters (overlays, dialogs, etc.)
             guard let axElement = metadata.element else {
@@ -174,9 +179,7 @@ public class WindowPicker {
         return windows
     }
 
-    private func getWindowMetadata(windowId: CGWindowID, pid: pid_t)
-        -> (title: String?, element: AXUIElement?)
-    {
+    private func indexedWindows(pid: pid_t) -> [CGWindowID: AXUIElement] {
         let axApp = AXUIElementCreateApplication(pid)
 
         var axValue: AnyObject?
@@ -185,14 +188,21 @@ public class WindowPicker {
                 == .success,
             let axWindows = axValue as? [AXUIElement]
         else {
-            return (nil, nil)
+            return [:]
         }
 
-        guard let targetWindow = axWindows.first(where: { $0.containingWindowId() == windowId })
-        else {
-            return (nil, nil)
+        var indexed: [CGWindowID: AXUIElement] = [:]
+        for window in axWindows {
+            if let id = window.containingWindowId(), indexed[id] == nil {
+                indexed[id] = window
+            }
         }
+        return indexed
+    }
 
+    private func getWindowMetadata(_ targetWindow: AXUIElement)
+        -> (title: String?, element: AXUIElement?)
+    {
         // Filter out non-interactive windows (following WindowChangePublisher pattern)
         var subroleValue: AnyObject?
         if AXUIElementCopyAttributeValue(

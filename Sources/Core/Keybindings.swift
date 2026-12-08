@@ -64,11 +64,22 @@ public enum Modifier: Hashable {
 public struct KeyPress {
   public let key: Key
   public let flags: CGEventFlags
+  let snippetTarget: TextInserter.Target?
 
   public init(key: Key, flags: CGEventFlags = CGEventFlags(rawValue: 0)) {
+    self.init(key: key, flags: flags, snippetTarget: nil)
+  }
+
+  init(key: Key, flags: CGEventFlags, snippetTarget: TextInserter.Target?) {
     self.key = key
     self.flags = flags
+    self.snippetTarget = snippetTarget
   }
+}
+
+private func shortcutCharacter(_ character: Character) -> Character {
+  let uppercase = String(character).uppercased()
+  return uppercase.count == 1 ? uppercase.first ?? character : character
 }
 
 private struct KeyInSequence: Hashable {
@@ -78,7 +89,7 @@ private struct KeyInSequence: Hashable {
   init(_ press: KeyPress, modifierMask: UInt64) {
     switch press.key {
     case .character(let char):
-      self.key = .character(Character(String(char).uppercased()))
+      self.key = .character(shortcutCharacter(char))
     case .named:
       self.key = press.key
     }
@@ -189,22 +200,17 @@ public class Keybindings {
     let seq = Array(sequence)
     guard !seq.isEmpty else { return }
 
-    let firstMasked = seq[0].flags.rawValue & modifierMask
-    let firstHasModifiers = firstMasked != 0
-
-    if firstHasModifiers {
-      for i in 1..<seq.count {
-        let masked = seq[i].flags.rawValue & modifierMask
-        guard masked == 0 else {
-          print("ERROR: Only first key in sequence can have modifiers")
-          return
-        }
-      }
+    guard seq.dropFirst().allSatisfy({ $0.flags.rawValue & modifierMask == 0 }) else {
+      print("ERROR: Only first key in sequence can have modifiers")
+      return
     }
 
-    let expandedSequences = expandEitherInSequence(seq)
-
-    for expanded in expandedSequences {
+    // Only the first key can expand, with at most two sides for each of four modifiers.
+    let first = seq[0]
+    let alternatives = hasEitherModifier(first.flags) ? expandEitherFlags(first.flags) : [first.flags]
+    for flags in alternatives {
+      var expanded = seq
+      expanded[0] = KeyPress(key: first.key, flags: flags)
       var node = sequenceRoot
       for press in expanded {
         let element = KeyInSequence(press, modifierMask: modifierMask)
@@ -330,11 +336,11 @@ public class Keybindings {
   // MARK: - App Keybinding Management
 
   public func assignAppKeybinding(character: Character, appPath: String) {
-    let upperLetter = Character(String(character).uppercased())
+    let upperLetter = shortcutCharacter(character)
 
     // If this app already has a different keybinding, remove it
     if let existingKey = getKeybindingForApp(appPath), existingKey != upperLetter {
-      keybindings.removeValue(forKey: existingKey)
+      removeLiveBinding(for: existingKey)
     }
 
     // Clean up window observer if this letter was assigned to a window
@@ -346,9 +352,7 @@ public class Keybindings {
     keybindings[upperLetter] = .appActivation(appPath: appPath)
 
     // Register the keybinding with right command
-    register([KeyPress(key: .character(upperLetter), flags: .maskCmdRight)], feature: .appSwitching) { _ in
-      Self.openBoundApp(appPath)
-    }
+    registerAppShortcut(letter: upperLetter, appPath: appPath)
 
     // Save to disk
     saveKeybindings()
@@ -379,7 +383,7 @@ public class Keybindings {
   public func assignWindowKeybinding(
     character: Character, windowId: CGWindowID, includeMinimized: Bool = false
   ) {
-    let upperLetter = Character(String(character).uppercased())
+    let upperLetter = shortcutCharacter(character)
     debugLog(
       "Assigning window \(windowId) to key '\(upperLetter)', includeMinimized: \(includeMinimized)")
 
@@ -452,17 +456,37 @@ public class Keybindings {
   }
 
   public func removeKeybinding(forLetter letter: Character) {
-    let upperLetter = Character(String(letter).uppercased())
+    let upperLetter = shortcutCharacter(letter)
 
     // Clean up window observer if this was a window keybinding
     if case .windowActivation(let windowId, _, _) = keybindings[upperLetter] {
       stopMonitoringWindow(windowId)
     }
 
-    keybindings.removeValue(forKey: upperLetter)
+    removeLiveBinding(for: upperLetter)
 
     // If it was an app keybinding, update persistence
     saveKeybindings()
+  }
+
+  private func removeLiveBinding(for letter: Character) {
+    guard keybindings.removeValue(forKey: letter) != nil else { return }
+    let press = KeyPress(key: .character(letter), flags: .maskCmdRight)
+    let key = KeyInSequence(press, modifierMask: modifierMask)
+    guard let node = sequenceRoot.children[key] else { return }
+    if node.children.isEmpty {
+      sequenceRoot.children.removeValue(forKey: key)
+    } else {
+      node.action = nil
+      node.sequence = nil
+    }
+  }
+
+  private func registerAppShortcut(letter: Character, appPath: String) {
+    register([KeyPress(key: .character(letter), flags: .maskCmdRight)], feature: .appSwitching) { [weak self] _ in
+      guard self?.keybindings[letter] == .appActivation(appPath: appPath) else { return }
+      Self.openBoundApp(appPath)
+    }
   }
 
   public func getKeybindings() -> [Character: KeybindingAction] {
@@ -592,10 +616,10 @@ public class Keybindings {
 
       // Restore keybindings
       for item in file.items {
-        let uppercase = item.letter.uppercased()
         guard Self.isAbsoluteAppPath(item.appPath),
-          item.letter.count == 1, uppercase.count == 1, let upperLetter = uppercase.first
+          item.letter.count == 1, let letter = item.letter.first
         else { continue }
+        let upperLetter = shortcutCharacter(letter)
         
         if let windowId = item.windowId {
           // This is a window keybinding
@@ -623,9 +647,7 @@ public class Keybindings {
           keybindings[upperLetter] = .appActivation(appPath: item.appPath)
 
           // Register the keybinding
-          register([KeyPress(key: .character(upperLetter), flags: .maskCmdRight)], feature: .appSwitching) { _ in
-            Self.openBoundApp(item.appPath)
-          }
+          registerAppShortcut(letter: upperLetter, appPath: item.appPath)
         }
       }
       
@@ -679,37 +701,6 @@ public class Keybindings {
     guard let url = boundAppURL(path) else { return }
     let ignoreMinimized = !UserDefaults.standard.bool(forKey: "includeMinimizedWindows")
     _ = try? ApplicationManager.openOrFocus(url.path, ignoreMinimized: ignoreMinimized)
-  }
-
-  private func expandEitherInSequence(_ sequence: [KeyPress]) -> [[KeyPress]] {
-    var hasEither = false
-    for press in sequence {
-      if hasEitherModifier(press.flags) {
-        hasEither = true
-        break
-      }
-    }
-
-    if !hasEither {
-      return [sequence]
-    }
-
-    var results: [[KeyPress]] = [[]]
-
-    for press in sequence {
-      if hasEitherModifier(press.flags) {
-        let expansions = expandEitherFlags(press.flags)
-        results = results.flatMap { partial in
-          expansions.map { expandedFlags in
-            partial + [KeyPress(key: press.key, flags: expandedFlags)]
-          }
-        }
-      } else {
-        results = results.map { $0 + [press] }
-      }
-    }
-
-    return results
   }
 
   private func hasEitherModifier(_ flags: CGEventFlags) -> Bool {

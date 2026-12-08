@@ -4,6 +4,19 @@ import Testing
 @testable import Core
 
 struct MeetingAudioBufferTests {
+  @Test func extremeResumeOffsetsKeepTimelineArithmeticRepresentable() {
+    let negative = MeetingAudioCapture(startingAtSample: .min)
+    #expect(negative.endSample == 0)
+
+    var upper = MeetingAudioBuffer(startingAtSample: .max)
+    append([0.25], from: .call, to: &upper, at: 10_000)
+    let snapshot = upper.snapshot(finishing: true)
+    #expect(snapshot.elapsedSample(atEncoderFrame: .max) == .max)
+    #expect(upper.endSample == .max)
+    upper.consume(snapshot.frameCount)
+    #expect(upper.endSample == .max)
+  }
+
   @Test func keepsOverlappingSourcesSeparateOnTheSameTimeline() {
     var buffer = MeetingAudioBuffer()
     let origin: Int64 = 10_000

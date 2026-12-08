@@ -31,11 +31,17 @@ struct ParakeetModels {
   let decoder: MLModel
   let joint: MLModel
   let tokenizer: ParakeetTokenizer
+  private let snapshot: ParakeetModelCache.LoadSnapshot
 
   static func load(
     from directory: URL, precision: ParakeetEncoderPrecision, onVerified: () -> Void
   ) throws -> ParakeetModels {
-    let verification = try ParakeetModelCache.verify(at: directory, files: ParakeetModelManifest.files(for: precision))
+    let snapshot = try ParakeetModelCache.LoadSnapshot(
+      cache: directory, files: ParakeetModelManifest.files(for: precision),
+      key: "\(ParakeetModelManifest.revision)-\(precision.rawValue)")
+    guard let vocabularyData = snapshot.vocabularyData else {
+      throw DictationError.modelIntegrityFailed("missing vocabulary in the manifest")
+    }
     onVerified()
 
     let preprocessorConfig = MLModelConfiguration()
@@ -43,28 +49,19 @@ struct ParakeetModels {
     let aneConfig = MLModelConfiguration()
     aneConfig.computeUnits = .cpuAndNeuralEngine
 
-    // Core ML opens the paths itself, so recheck their identities between loads.
-    func loadVerifiedModel(_ name: String, config: MLModelConfiguration) throws -> MLModel {
-      try verification.requireUnchanged()
-      return try loadModel(named: name, in: directory, config: config)
-    }
-
-    let preprocessor = try loadVerifiedModel(ParakeetModelFiles.preprocessor, config: preprocessorConfig)
-    let encoder = try loadVerifiedModel(precision.encoderFileName, config: aneConfig)
-    let decoder = try loadVerifiedModel(ParakeetModelFiles.decoder, config: aneConfig)
-    let joint = try loadVerifiedModel(ParakeetModelFiles.joint, config: aneConfig)
-    try verification.requireUnchanged()
-    let tokenizer = try ParakeetTokenizer(
-      vocabularyFile: directory.appendingPathComponent(ParakeetModelFiles.vocabulary))
+    let stagedDirectory = snapshot.directory
+    let preprocessor = try loadModel(named: ParakeetModelFiles.preprocessor, in: stagedDirectory, config: preprocessorConfig)
+    let encoder = try loadModel(named: precision.encoderFileName, in: stagedDirectory, config: aneConfig)
+    let decoder = try loadModel(named: ParakeetModelFiles.decoder, in: stagedDirectory, config: aneConfig)
+    let joint = try loadModel(named: ParakeetModelFiles.joint, in: stagedDirectory, config: aneConfig)
+    let tokenizer = try ParakeetTokenizer(vocabularyData: vocabularyData)
 
     try validate(model: preprocessor, name: "preprocessor", inputs: ["audio_signal", "audio_length"])
     try validate(model: decoder, name: "decoder", inputs: ["targets", "target_length", "h_in", "c_in"])
     try validate(model: joint, name: "joint", inputs: ["encoder_step", "decoder_step"])
-    try verification.requireUnchanged()
-
     return ParakeetModels(
       preprocessor: preprocessor, encoder: encoder, decoder: decoder, joint: joint,
-      tokenizer: tokenizer)
+      tokenizer: tokenizer, snapshot: snapshot)
   }
 
   private static func loadModel(named name: String, in directory: URL, config: MLModelConfiguration) throws -> MLModel {

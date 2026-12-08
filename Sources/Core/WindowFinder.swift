@@ -72,21 +72,34 @@ public enum WindowFinder {
     return findWindowAndApp(pid: app.processIdentifier)
   }
 
+  public struct AmbiguousWindowTitle: LocalizedError {
+    let title: String
+
+    public var errorDescription: String? {
+      "Multiple windows match \(TerminalText.quoteField(title)). Use --cgid to select a window."
+    }
+  }
+
   public static func findWindowAndApp(title titleFilter: String) -> (
     window: AXUIElement, app: NSRunningApplication
   )? {
-    for app in NSWorkspace.shared.runningApplications {
-      guard app.activationPolicy == .regular else { continue }
+    try? uniqueWindowAndApp(title: titleFilter)
+  }
 
-      let match = standardWindows(of: app).first {
-        !($0.get(Ax.minimizedAttr) ?? false)
-          && ($0.get(Ax.titleAttr) ?? "").localizedCaseInsensitiveContains(titleFilter)
-      }
-      if let window = match {
-        return (window, app)
+  public static func uniqueWindowAndApp(title titleFilter: String) throws -> (
+    window: AXUIElement, app: NSRunningApplication
+  )? {
+    var match: (window: AXUIElement, app: NSRunningApplication)?
+    for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular {
+      for window in standardWindows(of: app)
+        where window.get(Ax.minimizedAttr) != true
+          && (window.get(Ax.titleAttr) ?? "").localizedCaseInsensitiveContains(titleFilter)
+      {
+        guard match == nil else { throw AmbiguousWindowTitle(title: titleFilter) }
+        match = (window, app)
       }
     }
-    return nil
+    return match
   }
 
   public static func findWindowAndApp(pid: pid_t) -> (

@@ -1,8 +1,20 @@
+import Foundation
 import Testing
 
 @testable import Core
 
 struct WindowFinderTests {
+  @Test func installedBundleSelectionRejectsNamesakesAndIdentifierCollisions() {
+    let system = URL(fileURLWithPath: "/System/Applications/Example.app", isDirectory: true)
+    let other = URL(fileURLWithPath: "/Applications/Other.app", isDirectory: true)
+
+    #expect(ApplicationManager.uniqueBundle(named: [system], identified: [system]) == system)
+    #expect(ApplicationManager.uniqueBundle(named: [], identified: [system]) == system)
+    #expect(ApplicationManager.uniqueBundle(named: [system, other], identified: []) == nil)
+    #expect(ApplicationManager.uniqueBundle(named: [system], identified: [other]) == nil)
+    #expect(ApplicationManager.uniqueBundle(named: [], identified: [system, other]) == nil)
+  }
+
   @Test func exactNamesAndBundleIDsBeatPartialMatches() throws {
     let apps: [(name: String?, bundleID: String?)] = [
       ("TextEdit Helpers", "example.TextEdit.Helpers"),

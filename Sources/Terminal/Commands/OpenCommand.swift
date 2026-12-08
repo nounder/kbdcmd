@@ -20,7 +20,7 @@ struct OpenCommand: AsyncParsableCommand {
       if appPath.contains("/") {
         print("No valid application bundle at \(name)")
       } else {
-        print("Could not find installed application \(name). For a local bundle, pass an explicit path such as ./MyApp.app.")
+        print("Could not resolve application \(name) unambiguously. Use a bundle ID or explicit .app path.")
       }
       return
     }

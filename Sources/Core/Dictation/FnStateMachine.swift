@@ -22,6 +22,14 @@ public struct FnStateMachine {
     public var shortcutBehavior: DictationSettings.ShortcutBehavior = .auto
     public var cancelKeyCode: Int64 = 53
 
+    var hasEnabledGesture: Bool {
+      switch shortcutBehavior {
+      case .auto: return holdEnabled || doubleTapEnabled
+      case .hold: return holdEnabled
+      case .toggle: return true
+      }
+    }
+
     public init() {}
   }
 
@@ -154,11 +162,7 @@ public struct FnStateMachine {
   private mutating func handleIdle(
     _ event: Event, at now: TimeInterval, modelAvailable: Bool
   ) -> Output {
-    guard event == .fnDown,
-      config.shortcutBehavior != .hold || config.holdEnabled
-    else {
-      return .passThrough()
-    }
+    guard event == .fnDown, config.hasEnabledGesture else { return .passThrough() }
     guard modelAvailable else {
       // Wait for release to distinguish a standalone Fn press from a combo.
       state = .awaitingModelSetup

@@ -55,9 +55,11 @@ public actor ParakeetTranscriber {
     }
     _ = unloadIfIdle()
     let directory = ModelDownloader.modelsDirectory()
-    if FileManager.default.fileExists(atPath: directory.path) {
-      try ParakeetModelCache.requireDirectory(directory)
-      try FileManager.default.removeItem(at: directory)
+    try ParakeetModelCache.deleteSnapshots {
+      if FileManager.default.fileExists(atPath: directory.path) {
+        try ParakeetModelCache.requireDirectory(directory)
+        try FileManager.default.removeItem(at: directory)
+      }
     }
     DictationModelStatus.shared.set(.notDownloaded)
   }
@@ -111,6 +113,7 @@ public actor ParakeetTranscriber {
   /// a useful starting point, while larger values increase false positives.
   /// Call this after `prepare`. Passing an empty array disables biasing.
   public func setHotwords(_ phrases: [String], boost: Float = 4) throws {
+    try DictationSettings.validateHotwords(phrases)
     guard boost.isFinite, boost > 0 else {
       throw DictationError.processingFailed("Hotword boost must be a positive finite number")
     }
@@ -124,12 +127,14 @@ public actor ParakeetTranscriber {
     }
 
     var sequences: [[Int]] = []
+    var seen: Set<[Int]> = []
     for phrase in phrases {
+      try Task.checkCancellation()
       guard let tokens = tokenizer.encodePhrase(phrase) else {
         throw DictationError.processingFailed(
-          "Hotword cannot be represented by the Parakeet vocabulary: \(phrase)")
+          "Hotword cannot be represented by the Parakeet vocabulary: \(TerminalText.quoteField(phrase))")
       }
-      if !sequences.contains(tokens) {
+      if seen.insert(tokens).inserted {
         sequences.append(tokens)
       }
     }

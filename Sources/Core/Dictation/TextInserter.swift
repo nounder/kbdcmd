@@ -5,16 +5,18 @@ import Foundation
 public enum TextInserter {
   private static let transientType = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
   private static let concealedType = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
-  @MainActor private static var transcriptChangeCount: Int?
+  private static let dictationTranscriptType = NSPasteboard.PasteboardType("org.libred.kbdcmd.dictation-transcript")
 
   enum InsertionError: LocalizedError {
     case secureField
     case secureInput
+    case protectedClipboard
 
     var errorDescription: String? {
       switch self {
       case .secureField: return "Kbdcmd doesn’t insert dictation into secure text fields."
       case .secureInput: return "Secure keyboard input is active. Finish entering sensitive text and try again."
+      case .protectedClipboard: return "The clipboard contains a protected item. Choose Copy transcript to replace it."
       }
     }
   }
@@ -27,7 +29,7 @@ public enum TextInserter {
     static func capture() -> Self? {
       guard let processID = frontmostProcessID else { return nil }
       let app = AXUIElementCreateApplication(processID)
-      // Capture runs before audio teardown, on the keyboard event's run loop.
+      // Capture runs on the keyboard event's run loop.
       guard AXUIElementSetMessagingTimeout(app, 0.02) == .success,
         let window = app.get(Ax.focusedWindowAttr),
         let element = app.get(Ax.focusedUIElementAttr),
@@ -66,12 +68,14 @@ public enum TextInserter {
     }
   }
 
-  static func insertDirectly(_ text: String, into target: Target?) throws -> Bool {
+  static func insertDirectly(
+    _ text: String, into target: Target?, secureInputEnabled: () -> Bool = IsSecureEventInputEnabled
+  ) throws -> Bool {
     guard !text.isEmpty else { return true }
+    try requireNonSecureInput(secureInputEnabled())
     guard let target, target.isStillFocused() else { return false }
-    try requireNonSecureInput(IsSecureEventInputEnabled())
     let element = target.element
-    try requireNonSecureField(element.get(Ax.subroleAttr))
+    guard try isNonSecureField(element) else { return false }
     guard element.get(Ax.enabledAttr) != false else { return false }
 
     let attribute = kAXSelectedTextAttribute as CFString
@@ -79,12 +83,21 @@ public enum TextInserter {
     guard AXUIElementIsAttributeSettable(element, attribute, &settable) == .success,
       settable.boolValue, target.isStillFocused()
     else { return false }
-    try requireNonSecureInput(IsSecureEventInputEnabled())
+    try requireNonSecureInput(secureInputEnabled())
     return AXUIElementSetAttributeValue(element, attribute, text as CFString) == .success
   }
 
   static func hasProtectedClipboardContents(_ items: [NSPasteboardItem]) -> Bool {
-    items.contains { $0.types.contains(concealedType) || $0.types.contains(transientType) }
+    items.contains { item in
+      item.types.contains(concealedType)
+        || (item.types.contains(transientType) && !item.types.contains(dictationTranscriptType))
+    }
+  }
+
+  struct PasteDestination {
+    let isFocused: () -> Bool
+    let isNonSecure: () throws -> Bool
+    let sendPaste: () throws -> Void
   }
 
   @MainActor
@@ -92,39 +105,60 @@ public enum TextInserter {
     _ text: String, into target: Target?, using pasteboard: NSPasteboard = .general,
     secureInputEnabled: () -> Bool = IsSecureEventInputEnabled
   ) throws -> Bool {
+    let destination = target.flatMap { target -> PasteDestination? in
+      guard target.processID == frontmostProcessID else { return nil }
+      return PasteDestination(
+        isFocused: { target.isStillFocused() },
+        isNonSecure: { try isNonSecureField(target.element) },
+        sendPaste: { try KeyEmitter.emit(Keystroke(.char("v"), .cmd), to: target.processID) })
+    }
+    return try paste(text, to: destination, using: pasteboard, secureInputEnabled: secureInputEnabled)
+  }
+
+  @MainActor
+  static func paste(
+    _ text: String, to destination: PasteDestination?, using pasteboard: NSPasteboard,
+    secureInputEnabled: () -> Bool
+  ) throws -> Bool {
     guard !text.isEmpty else { return true }
     try requireNonSecureInput(secureInputEnabled())
-    guard let target, target.processID == frontmostProcessID else { return false }
+    guard let destination else { return false }
 
     let originalChangeCount = pasteboard.changeCount
     let items = pasteboard.pasteboardItems ?? []
-    let isGeneralPasteboard = pasteboard.name == NSPasteboard.Name.general
-    let isOurTranscript = isGeneralPasteboard && transcriptChangeCount == originalChangeCount
-    guard isOurTranscript || !hasProtectedClipboardContents(items) else { return false }
-    guard target.isStillFocused() else { return false }
-    try requireNonSecureField(target.element.get(Ax.subroleAttr))
+    guard !hasProtectedClipboardContents(items) else { throw InsertionError.protectedClipboard }
+    guard destination.isFocused(), try destination.isNonSecure() else { return false }
     guard pasteboard.changeCount == originalChangeCount else { return false }
     try requireNonSecureInput(secureInputEnabled())
 
     let item = NSPasteboardItem()
     item.setString(text, forType: .string)
     item.setString("", forType: transientType)
+    item.setString("", forType: dictationTranscriptType)
     let changeCount = pasteboard.clearContents()
     guard pasteboard.writeObjects([item]) else { return false }
-    if isGeneralPasteboard { transcriptChangeCount = changeCount }
-
-    guard target.isStillFocused(), pasteboard.changeCount == changeCount else { return false }
+    guard destination.isFocused(), pasteboard.changeCount == changeCount else { return false }
     try requireNonSecureInput(secureInputEnabled())
     do {
-      try KeyEmitter.emit(Keystroke(.char("v"), .cmd), to: target.processID)
+      try destination.sendPaste()
     } catch {
       return false
     }
     return true
   }
 
-  static func requireNonSecureField(_ subrole: String?) throws {
+  private static func isNonSecureField(_ element: AXUIElement) throws -> Bool {
+    var value: CFTypeRef?
+    let status = AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &value)
+    return try isNonSecureField(subrole: value as? String, status: status)
+  }
+
+  static func isNonSecureField(subrole: String?, status: AXError) throws -> Bool {
+    // A provider can report an absent subrole on a normal field.
+    if status == .attributeUnsupported || status == .noValue { return subrole == nil }
+    guard status == .success, let subrole else { return false }
     if subrole == kAXSecureTextFieldSubrole { throw InsertionError.secureField }
+    return true
   }
 
   private static func requireNonSecureInput(_ enabled: Bool) throws {

@@ -81,7 +81,12 @@ public class WindowManager {
       return
     }
 
-    let axApp = AXUIElementCreateApplication(frontmostApp.processIdentifier)
+    cycleAppWindows(for: frontmostApp)
+  }
+
+  func cycleAppWindows(for app: NSRunningApplication) {
+    guard !app.isTerminated else { return }
+    let axApp = AXUIElementCreateApplication(app.processIdentifier)
 
     var axValue: AnyObject?
     let result = AXUIElementCopyAttributeValue(

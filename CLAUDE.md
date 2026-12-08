@@ -64,8 +64,8 @@ center calculation needed).
 # Click at coordinates (auto-raises window at that point)
 .build/debug/kbdcmd perform click @500,400
 
-# Click center of bounds copied from tree output
-.build/debug/kbdcmd perform click @500,400,100,50
+# Click the center of bounds copied from Music's tree output
+.build/debug/kbdcmd perform click @500,400,100,50 --app Music
 
 # Double-click
 .build/debug/kbdcmd perform click @500,400 --double
@@ -125,7 +125,7 @@ center calculation needed).
 # Example output line: <button bounds="500,400,100,50" description="Play" action:AXPress />
 
 # 2. Click it by passing the bounds directly (clicks the center)
-.build/debug/kbdcmd perform click @500,400,100,50
+.build/debug/kbdcmd perform click @500,400,100,50 --app Music
 ```
 
 #### Hover to Reveal Hidden Buttons (e.g., Music app)
@@ -137,7 +137,7 @@ Some apps show buttons only on hover. Use move, wait, then click:
 # Find in output: <group bounds="590,592,248,345" description="Discovery Station" action:AXPress>
 
 # 2. Hover over its center
-.build/debug/kbdcmd perform move @590,592,248,345
+.build/debug/kbdcmd perform move @590,592,248,345 --app Music
 
 # 3. Wait for hover effect and find the revealed button
 sleep 0.1
@@ -145,21 +145,21 @@ sleep 0.1
 # Now shows: <button bounds="797,828,32,32" description="Play" action:AXPress />
 
 # 4. Click the button
-.build/debug/kbdcmd perform click @797,828,32,32
+.build/debug/kbdcmd perform click @797,828,32,32 --app Music
 ```
 
 #### Search in an App
 ```bash
 # 1. Click on search field
-.build/debug/kbdcmd perform click @848,317
+.build/debug/kbdcmd perform click @848,317 --app AppName
 
 # 2. Type search query
 sleep 0.1
-.build/debug/kbdcmd perform type "search term"
+.build/debug/kbdcmd perform type "search term" --app AppName
 
 # 3. Press Enter to submit
 sleep 0.1
-.build/debug/kbdcmd perform key return
+.build/debug/kbdcmd perform key return --app AppName
 
 # 4. Wait for results and inspect
 sleep 1
@@ -172,12 +172,12 @@ sleep 1
 .build/debug/kbdcmd tree --app Music
 
 # Click Next Page to scroll right
-.build/debug/kbdcmd perform click @1262,599
+.build/debug/kbdcmd perform click @1262,599 --app Music
 
 # Or use arrow keys after clicking in the scrollable area
-.build/debug/kbdcmd perform click @700,500
+.build/debug/kbdcmd perform click @700,500 --app Music
 sleep 0.1
-.build/debug/kbdcmd perform key down
+.build/debug/kbdcmd perform key down --app Music
 ```
 
 #### Navigate Sidebar Items
@@ -189,12 +189,12 @@ Sidebar rows often use `AXShowDefaultUI` instead of `AXPress`. Use click:
 # Example: <outline-row bounds="327,343,183,32" action:AXShowDefaultUI>
 
 # Click on it
-.build/debug/kbdcmd perform click @327,343,183,32
+.build/debug/kbdcmd perform click @327,343,183,32 --app Music
 ```
 
 ### Tips
 
-1. **Auto window detection**: `click` and `move` automatically detect and raise the window at the given coordinates. No need for `--app` unless you want to be explicit.
+1. **App targeting**: When using coordinates from `tree --app`, pass the same `--app` to `click` or `move`. Without it, the command selects whichever window is at the coordinates.
 
 2. **Coordinates**: pass bounds from tree output as `@x,y,w,h` and the center is clicked automatically. `@x,y` clicks the exact point.
 

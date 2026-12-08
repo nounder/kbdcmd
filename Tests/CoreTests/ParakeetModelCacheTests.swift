@@ -37,6 +37,76 @@ struct ParakeetModelCacheTests {
     }
   }
 
+  @Test func copiesVerifiedFilesAndRetainsTheVerifiedVocabularyBytes() throws {
+    try withTemporaryDirectory { cache in
+      let file = try writeArtifact(in: cache)
+      let vocabulary = ModelArtifact(path: ParakeetModelFiles.vocabulary, byteSize: 3, sha256: artifact.sha256)
+      let vocabularyURL = try vocabulary.location(in: cache)
+      let original = Data("abc".utf8)
+      try original.write(to: vocabularyURL)
+
+      let root = cache.appendingPathComponent("snapshots", isDirectory: true)
+      let snapshot = try ParakeetModelCache.LoadSnapshot(
+        cache: cache, files: [artifact, vocabulary], key: "fixture", root: root)
+      try Data("new".utf8).write(to: file)
+      #expect(try Data(contentsOf: artifact.location(in: snapshot.directory)) == original)
+      #expect(snapshot.vocabularyData == original)
+
+      let reused = try ParakeetModelCache.LoadSnapshot(
+        cache: cache, files: [artifact, vocabulary], key: "fixture", root: root)
+      #expect(reused.directory == snapshot.directory)
+      #expect(try Data(contentsOf: artifact.location(in: reused.directory)) == original)
+      try Data("new".utf8).write(to: vocabularyURL)
+      #expect(throws: DictationError.self) {
+        try ParakeetModelCache.LoadSnapshot(cache: cache, files: [artifact, vocabulary], key: "fixture", root: root)
+      }
+    }
+  }
+
+  @Test func repairsAnInvalidSnapshotAfterItsLeaseEnds() throws {
+    try withTemporaryDirectory { cache in
+      _ = try writeArtifact(in: cache)
+      let root = cache.appendingPathComponent("snapshots", isDirectory: true)
+      let stagedFile: URL
+      do {
+        let snapshot = try ParakeetModelCache.LoadSnapshot(
+          cache: cache, files: [artifact], key: "repair", root: root)
+        stagedFile = try artifact.location(in: snapshot.directory)
+      }
+      try FileManager.default.removeItem(at: stagedFile)
+      try Data("new".utf8).write(to: stagedFile)
+      let repaired = try ParakeetModelCache.LoadSnapshot(
+        cache: cache, files: [artifact], key: "repair", root: root)
+      #expect(try artifact.location(in: repaired.directory) == stagedFile)
+      #expect(try Data(contentsOf: stagedFile) == Data("abc".utf8))
+    }
+  }
+
+  @Test func deletionPreservesFilesUntilTheLastSnapshotLeaseEnds() throws {
+    try withTemporaryDirectory { cache in
+      _ = try writeArtifact(in: cache)
+      let root = cache.appendingPathComponent("snapshots", isDirectory: true)
+      let staged: URL
+      do {
+        let snapshot = try ParakeetModelCache.LoadSnapshot(
+          cache: cache, files: [artifact], key: "leased", root: root)
+        staged = snapshot.directory
+        withExtendedLifetime(snapshot) {
+          #expect(throws: DictationError.self) {
+            try ParakeetModelCache.deleteSnapshots(in: root) {
+              Issue.record("Deletion ran while a model held a shared lease")
+            }
+          }
+          #expect(FileManager.default.fileExists(atPath: staged.path))
+        }
+      }
+
+      try ParakeetModelCache.deleteSnapshots(in: root) {}
+      #expect(!FileManager.default.fileExists(atPath: staged.path))
+      #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent(".lock").path))
+    }
+  }
+
   @Test func rejectsUnexpectedFilesInCompiledModel() throws {
     try withTemporaryDirectory { cache in
       let file = try writeArtifact(in: cache)

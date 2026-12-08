@@ -267,6 +267,7 @@ extension AXSnapshot {
     var siblingStack: [[MutableNode]] = [[]]
     var rootNode: MutableNode?
     var nodeCount = 0
+    var attributeBudget = AXAttributeBudget()
 
     for (element, depth) in elements {
       guard ContinuousClock.now < deadline else {
@@ -290,15 +291,15 @@ extension AXSnapshot {
 
       // Collect data with timing
       let attributes = timings.measure("attributes", nodeId) {
-        collectAttributes(element: element, elementIdRegistry: elementIdRegistry, deadline: deadline)
+        collectAttributes(element: element, elementIdRegistry: elementIdRegistry, deadline: deadline, budget: &attributeBudget)
       }
 
       let parameterized = timings.measure("parameterized", nodeId) {
-        ContinuousClock.now < deadline ? collectParameterizedAttributes(element: element) : []
+        ContinuousClock.now < deadline ? collectParameterizedAttributes(element: element, budget: &attributeBudget) : []
       }
 
       let actions = timings.measure("actions", nodeId) {
-        ContinuousClock.now < deadline ? collectActions(element: element, deadline: deadline) : []
+        ContinuousClock.now < deadline ? collectActions(element: element, deadline: deadline, budget: &attributeBudget) : []
       }
 
       let geometry = timings.measure("geometry", nodeId) {
@@ -340,7 +341,7 @@ extension AXSnapshot {
 
     }
 
-    if incomplete || ContinuousClock.now >= deadline { onLimitReached() }
+    if incomplete || attributeBudget.isIncomplete || ContinuousClock.now >= deadline { onLimitReached() }
     let root = rootNode ?? MutableNode(id: "#0", parent: nil, prevSibling: nil,
       attributes: [:], parameterizedAttributes: [], actions: [], bounds: nil, zIndex: nil)
 
@@ -455,7 +456,8 @@ private func composeId(parentId: String?, index: Int) -> String {
 
 /// Collects all attributes from an element
 private func collectAttributes(
-  element: AXUIElement, elementIdRegistry: AXElementIdRegistry, deadline: ContinuousClock.Instant
+  element: AXUIElement, elementIdRegistry: AXElementIdRegistry, deadline: ContinuousClock.Instant,
+  budget: inout AXAttributeBudget
 )
   -> [String: AXSnapshotValue]
 {
@@ -463,8 +465,8 @@ private func collectAttributes(
 
   // Get the list of attributes this element actually has
   var names: CFArray?
-  guard AXUIElementCopyAttributeNames(element, &names) == .success,
-    let attributeNames = names as? [String]
+  guard budget.takeValue(), AXUIElementCopyAttributeNames(element, &names) == .success,
+    let attributeNames = names as NSArray?
   else {
     return result
   }
@@ -475,20 +477,21 @@ private func collectAttributes(
     kAXSelectedChildrenAttribute, kAXRowsAttribute, kAXVisibleRowsAttribute, kAXSelectedRowsAttribute,
     kAXColumnsAttribute, kAXWindowsAttribute]
   var seen: Set<String> = []
-  for name in Array(attributeNames.prefix(256)) + getStandardAccessibilityAttributes() {
+  for name in budget.names(attributeNames) + getStandardAccessibilityAttributes() {
     guard ContinuousClock.now < deadline else { break }
     guard seen.insert(name).inserted else { continue }
+    guard budget.takeValue() else { break }
     var value: AnyObject?
     if limitedArrays.contains(name) {
       var values: CFArray?
-      if AXUIElementCopyAttributeValues(element, name as CFString, 0, 1_024, &values) == .success {
+      if AXUIElementCopyAttributeValues(element, name as CFString, 0, 1_025, &values) == .success {
         value = values
       }
     } else {
       _ = AXUIElementCopyAttributeValue(element, name as CFString, &value)
     }
     if let value {
-      result[name] = convertValue(value, elementIdRegistry: elementIdRegistry)
+      result[name] = convertValue(value, elementIdRegistry: elementIdRegistry, budget: &budget)
     }
   }
 
@@ -666,34 +669,37 @@ private func getStandardAccessibilityAttributes() -> [String] {
 }
 
 /// Collects parameterized attribute names
-private func collectParameterizedAttributes(element: AXUIElement) -> [String] {
+private func collectParameterizedAttributes(element: AXUIElement, budget: inout AXAttributeBudget) -> [String] {
   var names: CFArray?
-  guard AXUIElementCopyParameterizedAttributeNames(element, &names) == .success,
-    let attributeNames = names as? [String]
+  guard budget.takeValue(), AXUIElementCopyParameterizedAttributeNames(element, &names) == .success,
+    let attributeNames = names as NSArray?
   else {
     return []
   }
 
-  return attributeNames
+  return budget.names(attributeNames)
 }
 
 /// Collects available actions for an element
-private func collectActions(element: AXUIElement, deadline: ContinuousClock.Instant) -> [AXSnapshotAction] {
+private func collectActions(
+  element: AXUIElement, deadline: ContinuousClock.Instant, budget: inout AXAttributeBudget
+) -> [AXSnapshotAction] {
   var names: CFArray?
-  guard AXUIElementCopyActionNames(element, &names) == .success,
-    let actionNames = names as? [String]
+  guard budget.takeValue(), AXUIElementCopyActionNames(element, &names) == .success,
+    let actionNames = names as NSArray?
   else {
     return []
   }
 
-  return actionNames.prefix(256).compactMap { name in
+  let boundedNames = budget.names(actionNames)
+  return boundedNames.compactMap { name in
     guard ContinuousClock.now < deadline else { return nil }
     var descriptionRef: CFString?
     let description: String?
     if AXUIElementCopyActionDescription(element, name as CFString, &descriptionRef) == .success,
-      let desc = descriptionRef as String?
+      let desc = descriptionRef as NSString?
     {
-      description = desc
+      description = budget.text(desc)
     } else {
       description = nil
     }
@@ -728,17 +734,20 @@ private func collectGeometry(
 }
 
 /// Converts an AnyObject value to AXSnapshotValue
-private func convertValue(_ value: AnyObject, elementIdRegistry: AXElementIdRegistry, depth: Int = 0)
-  -> AXSnapshotValue
+private func convertValue(
+  _ value: AnyObject, elementIdRegistry: AXElementIdRegistry, budget: inout AXAttributeBudget,
+  depth: Int = 0
+) -> AXSnapshotValue?
 {
-  // Handle nil
-  if value is NSNull || depth >= 16 {
+  if depth >= 16 {
+    budget.markIncomplete()
     return .null
   }
+  if value is NSNull { return .null }
 
   // Handle String
-  if let str = value as? String {
-    return .string(str)
+  if let str = value as? NSString {
+    return budget.text(str).map(AXSnapshotValue.string)
   }
 
   // Handle NSNumber (could be bool or numeric)
@@ -753,7 +762,7 @@ private func convertValue(_ value: AnyObject, elementIdRegistry: AXElementIdRegi
 
   // Handle URL
   if let url = value as? URL {
-    return .url(url.absoluteString)
+    return budget.text(url.absoluteString as NSString).map(AXSnapshotValue.url)
   }
 
   // Handle Date
@@ -763,8 +772,10 @@ private func convertValue(_ value: AnyObject, elementIdRegistry: AXElementIdRegi
   }
 
   // Handle Data
-  if let data = value as? Data {
-    return .data(data.base64EncodedString())
+  if let data = value as? NSData {
+    let length = budget.takePayload(data.length, limit: 3_072)
+    guard length > 0 || data.length == 0 else { return nil }
+    return .data(data.subdata(with: NSRange(location: 0, length: length)).base64EncodedString())
   }
 
   // Handle AXValue (CGPoint, CGSize, CGRect, CFRange)
@@ -812,31 +823,39 @@ private func convertValue(_ value: AnyObject, elementIdRegistry: AXElementIdRegi
 
   // Handle NSAttributedString
   if let attrString = value as? NSAttributedString {
-    return .attributedString(attrString.description)
+    return budget.text(attrString.string as NSString).map(AXSnapshotValue.attributedString)
   }
 
-  // Handle CGPath
+  // CGPath descriptions can materialize every path segment. Retain its bounds instead.
   if CFGetTypeID(value as CFTypeRef) == CGPath.typeID {
     let path = value as! CGPath
-    return .cgPath(String(describing: path))
+    return budget.text("Bounds: \(path.boundingBox)" as NSString).map(AXSnapshotValue.cgPath)
   }
 
-  // Handle Array
-  if let array = value as? [AnyObject] {
-    return .array(array.prefix(1_024).map { convertValue($0, elementIdRegistry: elementIdRegistry, depth: depth + 1) })
+  if let array = value as? NSArray {
+    if array.count > 1_024 { budget.markIncomplete() }
+    var result: [AXSnapshotValue] = []
+    for index in 0..<min(array.count, 1_024) {
+      guard budget.takeValue() else { break }
+      let item = array.object(at: index) as AnyObject
+      result.append(convertValue(item, elementIdRegistry: elementIdRegistry, budget: &budget, depth: depth + 1) ?? .null)
+    }
+    return .array(result)
   }
 
-  // Handle Dictionary
-  if let dict = value as? [AnyHashable: AnyObject] {
+  if let dict = value as? NSDictionary {
+    if dict.count > 1_024 { budget.markIncomplete() }
     var result: [String: AXSnapshotValue] = [:]
-    for (key, val) in dict.prefix(1_024) {
-      if let keyStr = key as? String {
-        result[keyStr] = convertValue(val, elementIdRegistry: elementIdRegistry, depth: depth + 1)
+    let keys = dict.keyEnumerator()
+    for _ in 0..<min(dict.count, 1_024) {
+      guard budget.takeValue(), let key = keys.nextObject() else { break }
+      if let key = key as? NSString, let name = budget.nameIfFits(key), let item = dict.object(forKey: key) {
+        result[name] = convertValue(item as AnyObject, elementIdRegistry: elementIdRegistry, budget: &budget, depth: depth + 1)
       }
     }
     return .dictionary(result)
   }
 
-  // Fallback: convert to string description
-  return .unknown(String(describing: value))
+  // Avoid generating arbitrary descriptions of provider values.
+  return .unknown(String(describing: type(of: value)))
 }

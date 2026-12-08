@@ -142,7 +142,27 @@ public enum DictationSettings {
 
   public static var hotwords: [String] {
     get { defaults.stringArray(forKey: "dictation.hotwords") ?? [] }
-    set { defaults.set(newValue, forKey: "dictation.hotwords") }
+    set {
+      guard (try? validateHotwords(newValue)) != nil else { return }
+      defaults.set(newValue, forKey: "dictation.hotwords")
+    }
+  }
+
+  public static func validateHotwords(_ phrases: [String]) throws {
+    guard phrases.count <= 64 else {
+      throw DictationError.processingFailed("Custom vocabulary accepts up to 64 phrases.")
+    }
+    var totalBytes = 0
+    for phrase in phrases {
+      let bytes = phrase.utf8.prefix(129).count
+      guard bytes <= 128 else {
+        throw DictationError.processingFailed("Each hotword must fit in 128 UTF-8 bytes.")
+      }
+      totalBytes += bytes
+    }
+    guard totalBytes <= 4_096 else {
+      throw DictationError.processingFailed("Custom vocabulary must fit in 4,096 UTF-8 bytes.")
+    }
   }
 
   public static var hotwordBoost: Float {

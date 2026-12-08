@@ -445,7 +445,7 @@ class AXInterface {
         elementType = "button"
       }
       debugLog(
-        "Processing \(elementType) '\(TerminalText.escapeControls(finalTitle))' at frame: \(frame), enabled: \(attributes.enabled ?? true)"
+        "Processing \(elementType) at frame: \(frame), enabled: \(attributes.enabled ?? true)"
       )
       if let scrollArea = currentScrollArea {
         debugLog("Current scroll area: \(scrollArea)")
@@ -453,12 +453,7 @@ class AXInterface {
     }
 
     // Apply visibility filters using context state
-    if isElementVisible(
-      frame: frame,
-      screenBounds: allScreenBounds,
-      windowFrame: windowFrame,
-      title: finalTitle)
-    {
+    if isElementVisible(frame: frame, screenBounds: allScreenBounds) {
 
       if isButton || isTab || isTextField || isCheckBox || isTextArea || isPopUpButton || isMenuItem
         || isClickableGroup
@@ -481,7 +476,7 @@ class AXInterface {
         } else {
           elementType = "button"
         }
-        debugLog("Adding \(elementType) '\(TerminalText.escapeControls(finalTitle))' to clickable elements")
+        debugLog("Adding \(elementType) to clickable elements")
       }
 
       let clickable = ClickableElement(
@@ -514,7 +509,7 @@ class AXInterface {
       } else {
         elementType = "Button"
       }
-      debugLog("\(elementType) '\(TerminalText.escapeControls(finalTitle))' filtered out by visibility check")
+      debugLog("\(elementType) filtered out by visibility check")
     }
 
     // Recursively process all children
@@ -730,15 +725,14 @@ class AXInterface {
   /// - Parameters:
   ///   - frame: Element's frame in screen coordinates
   ///   - screenBounds: Array of all screen bounds
-  ///   - windowFrame: Window frame in screen coordinates
-  ///   - title: Element title (for debug logging)
   /// - Returns: true if element should be displayed
   private func isElementVisible(
     frame: CGRect,
-    screenBounds: [CGRect],
-    windowFrame: CGRect?,
-    title: String
+    screenBounds: [CGRect]
   ) -> Bool {
+    guard frame.origin.x.isFinite, frame.origin.y.isFinite,
+      frame.width.isFinite, frame.height.isFinite
+    else { return false }
     // First check: Is element on screen (for elements with screen coordinates)
     let isOnScreen = screenBounds.contains { $0.intersects(frame) }
 
@@ -748,36 +742,25 @@ class AXInterface {
 
       // Calculate visible percentage
       let elementArea = frame.width * frame.height
-      guard elementArea > 0 else {
-        debugLog("Filtering out '\(TerminalText.escapeControls(title))' - zero area element")
-        return false
-      }
+      guard elementArea.isFinite, elementArea > 0 else { return false }
 
       let visibleArea = intersection.width * intersection.height
-      let visibilityPercentage = visibleArea / elementArea
-
-      let isVisible = visibilityPercentage >= 0.5
-
-      if isVisible {
-        debugLog(
-          "Including '\(TerminalText.escapeControls(title))' - element at \(frame) is \(Int(visibilityPercentage * 100))% visible in scroll area \(scrollArea)"
-        )
-      } else {
-        debugLog(
-          "Filtering out '\(TerminalText.escapeControls(title))' - element at \(frame) is only \(Int(visibilityPercentage * 100))% visible (< 50%) in scroll area \(scrollArea)"
-        )
-      }
+      guard visibleArea.isFinite else { return false }
+      let visibility = visibleArea / elementArea
+      guard visibility.isFinite else { return false }
+      let isVisible = visibility >= 0.5
+      debugLog("Element at \(frame) visible in scroll area: \(isVisible)")
 
       return isVisible
     }
 
     // No scroll container - use screen bounds check
     if isOnScreen {
-      debugLog("Including '\(TerminalText.escapeControls(title))' - element at \(frame) is on screen")
+      debugLog("Including element at \(frame) is on screen")
       return true
     }
 
-    debugLog("Filtering out '\(TerminalText.escapeControls(title))' - off screen at \(frame)")
+    debugLog("Filtering out offscreen element at \(frame)")
     return false
   }
 
@@ -879,36 +862,41 @@ class AXInterface {
 
   // MARK: - Static Methods
 
-  /// Collects all visible clickable elements from the frontmost application window
-  static func collectClickableElements() -> [ClickableElement] {
-    guard let frontmostApp = NSWorkspace.shared.frontmostApplication else {
-      debugLog("No frontmost app")
-      return []
+  struct HintTarget {
+    let processID: pid_t
+    let window: AXUIElement
+
+    static func capture() -> Self? {
+      guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
+      let axApp = AXUIElementCreateApplication(app.processIdentifier)
+      guard let window = axApp.get(Ax.focusedWindowAttr) else { return nil }
+      return Self(processID: app.processIdentifier, window: window)
     }
 
-    let axApp = AXUIElementCreateApplication(frontmostApp.processIdentifier)
-
-    // Enhanced UI mode may help expose more web content in some browsers
-    axApp.set(Ax.enhancedUserInterfaceAttr, true)
-
-    guard let focusedWindow = axApp.get(Ax.focusedWindowAttr) else {
-      debugLog("No focused window")
-      return []
+    func isStillFocused() -> Bool {
+      guard NSWorkspace.shared.frontmostApplication?.processIdentifier == processID else { return false }
+      let axApp = AXUIElementCreateApplication(processID)
+      guard AXUIElementSetMessagingTimeout(axApp, 0.02) == .success,
+        let focusedWindow = axApp.get(Ax.focusedWindowAttr), CFEqual(focusedWindow, window)
+      else { return false }
+      return NSWorkspace.shared.frontmostApplication?.processIdentifier == processID
     }
 
-    // Create interface instance and collect elements
-    let interface = AXInterface(root: focusedWindow)
-    return interface.collectClickableElements()
+    func collectClickableElements() -> [ClickableElement] {
+      AXUIElementCreateApplication(processID).set(Ax.enhancedUserInterfaceAttr, true)
+      return AXInterface(root: window).collectClickableElements()
+    }
   }
 
   /// Performs a click action on the given element
-  static func clickElement(_ element: ClickableElement) -> Bool {
+  static func clickElement(_ element: ClickableElement, in target: HintTarget) -> Bool {
     // Try actions in priority order: press first, then open
     let actionsToTry: [String] = [kAXPressAction as String, "AXOpen"]
     
     for action in actionsToTry {
       // Only try actions that the element supports
       guard element.actions.contains(action) else { continue }
+      guard target.isStillFocused() else { return false }
       
       let result = AXUIElementPerformAction(element.axElement, action as CFString)
       

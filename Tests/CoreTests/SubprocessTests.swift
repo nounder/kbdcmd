@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 
-import Core
+@testable import Core
 
 struct SubprocessTests {
   @Test func drainsBothOutputStreamsWhileSendingInput() throws {
@@ -23,5 +23,14 @@ struct SubprocessTests {
     #expect(result.status == 1)
     #expect(result.stdout.isEmpty)
     #expect(result.stderr.isEmpty)
+  }
+
+  @Test(arguments: ["stdout", "stderr"]) func stopsWhenEitherOutputStreamExceedsTheLimit(stream: String) {
+    let program = stream == "stdout"
+      ? #"BEGIN { for (i = 0; i < 5000; i++) print "fixture" }"#
+      : #"BEGIN { for (i = 0; i < 5000; i++) print "fixture" > "/dev/stderr" }"#
+    #expect(throws: Subprocess.CaptureError.self) {
+      try Subprocess.run(executable: "/usr/bin/awk", arguments: [program], input: nil, outputLimit: 1_024)
+    }
   }
 }

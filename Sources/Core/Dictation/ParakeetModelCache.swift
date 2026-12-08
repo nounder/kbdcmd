@@ -18,20 +18,11 @@ struct ModelArtifact {
     return components.reduce(directory) { $0.appendingPathComponent($1) }
   }
 
-  func verify(at url: URL) throws {
+  func verify(at url: URL, consume: (Data) throws -> Void = { _ in }) throws {
     do {
-      let descriptor = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-      guard descriptor >= 0 else {
-        throw DictationError.modelIntegrityFailed("could not open \(path)")
-      }
+      let descriptor = try openRegularFile(at: url)
       let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
       defer { try? handle.close() }
-      var entry = stat()
-      guard fstat(descriptor, &entry) == 0, entry.st_mode & S_IFMT == S_IFREG,
-        entry.st_size == byteSize
-      else {
-        throw DictationError.modelIntegrityFailed("unexpected file type or size for \(path)")
-      }
 
       var hash = SHA256()
       var bytesRead = 0
@@ -41,20 +32,187 @@ struct ModelArtifact {
           throw DictationError.modelIntegrityFailed("unexpected file size for \(path)")
         }
         hash.update(data: chunk)
+        try consume(chunk)
       }
       let actual = hash.finalize().map { String(format: "%02x", $0) }.joined()
       guard bytesRead == byteSize, actual == sha256 else {
         throw DictationError.modelIntegrityFailed("SHA-256 mismatch for \(path)")
       }
+    } catch let error as ParakeetModelCache.SnapshotWriteError {
+      throw error
     } catch let error as DictationError {
       throw error
     } catch {
       throw DictationError.modelIntegrityFailed("could not read \(path): \(error.localizedDescription)")
     }
   }
+
+  func cloneVerified(from source: URL, into destination: URL) throws -> Bool {
+    let descriptor = try openRegularFile(at: source)
+    defer { close(descriptor) }
+    // Clone from the opened file and verify the private clone Core ML will read.
+    guard fclonefileat(descriptor, AT_FDCWD, destination.path, UInt32(CLONE_NOOWNERCOPY)) == 0 else {
+      let code = errno
+      if code == ENOTSUP || code == EXDEV || code == ENOSYS { return false }
+      throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+    }
+    guard chmod(destination.path, 0o400) == 0 else {
+      throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+    }
+    try verify(at: destination)
+    return true
+  }
+
+  private func openRegularFile(at url: URL) throws -> Int32 {
+    let descriptor = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+    guard descriptor >= 0 else {
+      throw DictationError.modelIntegrityFailed("could not open \(path)")
+    }
+    var entry = stat()
+    guard fstat(descriptor, &entry) == 0, entry.st_mode & S_IFMT == S_IFREG,
+      entry.st_size == byteSize
+    else {
+      close(descriptor)
+      throw DictationError.modelIntegrityFailed("unexpected file type or size for \(path)")
+    }
+    return descriptor
+  }
 }
 
 enum ParakeetModelCache {
+  struct SnapshotWriteError: LocalizedError {
+    let underlying: Error
+    var errorDescription: String? { "Could not stage verified model data: \(underlying.localizedDescription)" }
+  }
+
+  // Keep the compiled model path stable so Core ML can reuse device specialization.
+  private static var snapshotRoot: URL {
+    FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+      .appendingPathComponent("org.libred.kbdcmd.verified-models", isDirectory: true)
+  }
+
+  /// Holds a shared lease while Core ML may read the staged files.
+  final class LoadSnapshot {
+    let directory: URL
+    let vocabularyData: Data?
+    private let lease: FileHandle
+
+    init(cache: URL, files: [ModelArtifact], key: String, root: URL = ParakeetModelCache.snapshotRoot) throws {
+      lease = try ParakeetModelCache.openSnapshotLease(in: root, operation: LOCK_SH)
+      directory = root.appendingPathComponent(key, isDirectory: true)
+      try ParakeetModelCache.requireDirectory(cache)
+      if let vocabulary = files.first(where: { $0.path == ParakeetModelFiles.vocabulary }) {
+        var data = Data()
+        try vocabulary.verify(at: vocabulary.location(in: cache)) { data.append($0) }
+        vocabularyData = data
+      } else {
+        vocabularyData = nil
+      }
+
+      let compiled = files.filter { $0.path != ParakeetModelFiles.vocabulary }
+      if FileManager.default.fileExists(atPath: directory.path) {
+        do {
+          try ParakeetModelCache.verify(at: directory, files: compiled)
+        } catch {
+          // Repair only while no other loader is using the files.
+          try ParakeetModelCache.lockSnapshot(lease, operation: LOCK_EX | LOCK_NB)
+          if (try? ParakeetModelCache.verify(at: directory, files: compiled)) == nil {
+            try ParakeetModelCache.stageSnapshot(from: cache, files: compiled, at: directory, replacing: true)
+          }
+          try ParakeetModelCache.lockSnapshot(lease, operation: LOCK_SH)
+        }
+      } else {
+        try ParakeetModelCache.stageSnapshot(from: cache, files: compiled, at: directory, replacing: false)
+      }
+    }
+  }
+
+  static func deleteSnapshots(in root: URL = snapshotRoot, _ body: () throws -> Void) throws {
+    let lease = try openSnapshotLease(in: root, operation: LOCK_EX | LOCK_NB)
+    defer { try? lease.close() }
+    try body()
+    for entry in try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+      where entry.lastPathComponent != ".lock"
+    {
+      try FileManager.default.removeItem(at: entry)
+    }
+  }
+
+  private static func openSnapshotLease(in root: URL, operation: Int32) throws -> FileHandle {
+    if mkdir(root.path, 0o700) != 0, errno != EEXIST {
+      throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+    }
+    try requireDirectory(root)
+    var entry = stat()
+    guard lstat(root.path, &entry) == 0, entry.st_uid == geteuid(), entry.st_mode & 0o077 == 0 else {
+      throw DictationError.processingFailed("the verified model staging directory is unsafe")
+    }
+    let lockPath = root.appendingPathComponent(".lock").path
+    let descriptor = open(lockPath, O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0o600)
+    guard descriptor >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+    let lease = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+    guard fstat(descriptor, &entry) == 0, entry.st_mode & S_IFMT == S_IFREG else {
+      throw DictationError.processingFailed("the verified model lock is unsafe")
+    }
+    try lockSnapshot(lease, operation: operation)
+    return lease
+  }
+
+  private static func lockSnapshot(_ lease: FileHandle, operation: Int32) throws {
+    while flock(lease.fileDescriptor, operation) != 0 {
+      let code = errno
+      if code == EINTR { continue }
+      if code == EWOULDBLOCK {
+        throw DictationError.processingFailed("another process is using the model")
+      }
+      throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+    }
+  }
+
+  private static func stageSnapshot(
+    from cache: URL, files: [ModelArtifact], at destination: URL, replacing: Bool
+  ) throws {
+    let root = destination.deletingLastPathComponent()
+    var template = root.appendingPathComponent(".staging.XXXXXX").path.utf8CString
+    let path = template.withUnsafeMutableBufferPointer { buffer in
+      buffer.baseAddress.flatMap { mkdtemp($0) }.map { String(cString: $0) }
+    }
+    guard let path else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+    let staged = URL(fileURLWithPath: path, isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: staged) }
+    for file in files {
+      let source = try file.location(in: cache)
+      let target = try file.location(in: staged)
+      try requireDirectory(source.deletingLastPathComponent())
+      try createDirectory(target.deletingLastPathComponent())
+      if try file.cloneVerified(from: source, into: target) { continue }
+
+      let descriptor = open(target.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+      guard descriptor >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+      let output = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+      try file.verify(at: source) { chunk in
+        do {
+          try output.write(contentsOf: chunk)
+        } catch {
+          throw SnapshotWriteError(underlying: error)
+        }
+      }
+      guard fchmod(descriptor, 0o400) == 0 else {
+        throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+      }
+      try output.close()
+    }
+
+    if replacing {
+      try publish(staged, at: destination)
+    } else if renamex_np(staged.path, destination.path, UInt32(RENAME_EXCL)) != 0 {
+      let code = errno
+      guard code == EEXIST else { throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO) }
+      // Another loader published a snapshot while this one was being staged.
+      try verify(at: destination, files: files)
+    }
+  }
+
   struct ChangedDuringLoad: LocalizedError {
     var errorDescription: String? { "Model files changed during verification or loading. Try again." }
   }

@@ -195,7 +195,7 @@ private struct MenuBarContent: View {
   }
 
   var body: some View {
-    Text("Kbdcmd v0.5.0")
+    Text("Kbdcmd v0.6.0")
     Text("Model: \(modelDescription)")
     Divider()
     Button("Meeting Transcript…") {

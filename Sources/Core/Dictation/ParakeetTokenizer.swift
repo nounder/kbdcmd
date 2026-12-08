@@ -7,8 +7,7 @@ struct ParakeetTokenizer {
     self.vocabulary = vocabulary
   }
 
-  init(vocabularyFile url: URL) throws {
-    let data = try Data(contentsOf: url)
+  init(vocabularyData data: Data) throws {
     let json = try JSONSerialization.jsonObject(with: data)
     var vocabulary: [Int: String] = [:]
     if let array = json as? [String] {
@@ -22,10 +21,10 @@ struct ParakeetTokenizer {
         }
       }
     } else {
-      throw DictationError.processingFailed("Unrecognized vocabulary format in \(url.lastPathComponent)")
+      throw DictationError.processingFailed("Unrecognized Parakeet vocabulary format")
     }
     guard !vocabulary.isEmpty else {
-      throw DictationError.processingFailed("Empty vocabulary in \(url.lastPathComponent)")
+      throw DictationError.processingFailed("Empty Parakeet vocabulary")
     }
     self.vocabulary = vocabulary
   }

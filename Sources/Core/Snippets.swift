@@ -9,13 +9,6 @@ public final class Snippets {
       | CGEventFlags.maskCmdLeft.rawValue | CGEventFlags.maskCmdRight.rawValue
   }()
 
-  private static func deleteCharacters(count: Int) {
-    guard count > 0 else { return }
-    for _ in 0..<count {
-      KeyboardSimulator.simulateKeyPress(keyCode: backspaceKeyCode, flags: [])
-    }
-  }
-
   private static func typedCharacterCount(in sequence: [KeyPress]) -> Int {
     var count = 0
     for press in sequence {
@@ -33,11 +26,19 @@ public final class Snippets {
   }
 
   public static func expandSnippet(for sequence: [KeyPress], insert text: String) {
-    let toDelete = typedCharacterCount(in: sequence)
-    deleteCharacters(count: toDelete)
+    expandSnippet(for: sequence, insert: text, into: TextInserter.Target.capture())
+  }
+
+  static func expandSnippet(for sequence: [KeyPress], insert text: String, into target: TextInserter.Target?) {
+    guard let target else { return }
+    for _ in 0..<typedCharacterCount(in: sequence) {
+      guard target.isStillFocused() else { return }
+      KeyboardSimulator.simulateKeyPress(keyCode: backspaceKeyCode, flags: [], to: target.processID)
+    }
     for ch in text {
+      guard target.isStillFocused() else { return }
       if let keyCode = KeyListener.stringToKeyCode(char: String(ch)) {
-        KeyboardSimulator.simulateKeyPress(keyCode: keyCode, flags: [])
+        KeyboardSimulator.simulateKeyPress(keyCode: keyCode, flags: [], to: target.processID)
       }
     }
   }

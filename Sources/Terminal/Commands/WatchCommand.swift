@@ -255,7 +255,7 @@ private final class NotificationWatcher {
     let appName = app.localizedName ?? "Unknown"
 
     // Check if app matches query filter (if filtering by app)
-    if let filter = queryFilter, !filter.matchesApp(appName) {
+    if let filter = queryFilter, !filter.matchesApp(appName, deadline: deadline) {
       return
     }
 
@@ -292,9 +292,9 @@ private final class NotificationWatcher {
     if isLaunch {
       let displayedName = TerminalText.escapeControls(appName)
       if verbose {
-        output("[\(timestamp())] Launch detected: \(displayedName) (pid: \(pid)) - \(elementCount) elements")
+        diagnostic("[\(timestamp())] Launch detected: \(displayedName) (pid: \(pid)) - \(elementCount) elements")
       } else {
-        output("[\(timestamp())] Launch detected: \(displayedName)")
+        diagnostic("[\(timestamp())] Launch detected: \(displayedName)")
       }
     }
   }
@@ -368,7 +368,7 @@ private final class NotificationWatcher {
       let elementCount = traverseAndRegister(root: element, entry: entry)
       if verbose {
         let appName = NSRunningApplication(processIdentifier: pid)?.localizedName ?? "Unknown"
-        output("[\(timestamp())] New window in \(TerminalText.escapeControls(appName)) - registered \(elementCount) elements")
+        diagnostic("[\(timestamp())] New window in \(TerminalText.escapeControls(appName)) - registered \(elementCount) elements")
       }
     }
 
@@ -392,17 +392,15 @@ private final class NotificationWatcher {
 
     // Apply query filter before outputting
     if let filter = queryFilter {
-      guard filter.matches(notif) else { return }
+      guard filter.matches(notif, deadline: deadline) else { return }
     }
 
-    if jsonOutput {
-      output(notif.formatJSON(fields: fields))
-    } else {
-      output(notif.format(fields: fields))
-    }
+    let message = jsonOutput ? notif.formatJSON(fields: fields) : notif.format(fields: fields)
+    if let deadline, ContinuousClock.now >= deadline { return }
+    output(message)
 
     // Check if we should stop (after outputting the matching event)
-    if let untilFilter = untilFilter, untilFilter.matches(notif) {
+    if let untilFilter = untilFilter, untilFilter.matches(notif, deadline: deadline) {
       shouldStop = true
     }
   }
@@ -473,6 +471,10 @@ private final class NotificationWatcher {
   private func output(_ message: String) {
     print(message)
     fflush(stdout)
+  }
+
+  private func diagnostic(_ message: String) {
+    FileHandle.standardError.write(Data((message + "\n").utf8))
   }
 }
 
@@ -562,36 +564,27 @@ private struct QueryFilter {
     let op: MatchOperator
     let pattern: String
 
-    func matches(_ notification: WatchNotification) -> Bool {
+    func matches(_ notification: WatchNotification, deadline: ContinuousClock.Instant?) -> Bool {
       guard let value = notification.field(field) else { return false }
-      return matchesValue(value)
+      return matchesValue(value, deadline: deadline)
     }
 
-    func matchesValue(_ value: String) -> Bool {
+    func matchesValue(_ value: String, deadline: ContinuousClock.Instant?) -> Bool {
+      if let deadline, ContinuousClock.now >= deadline { return false }
       switch op {
       case .equals:
         return value == pattern
       case .notEquals:
         return value != pattern
       case .glob:
-        return matchesGlob(value: value, glob: pattern)
+        return WatchGlob.matches(value, pattern: pattern, deadline: deadline) == true
       case .notGlob:
-        return !matchesGlob(value: value, glob: pattern)
+        return WatchGlob.matches(value, pattern: pattern, deadline: deadline) == false
       case .greaterThan:
         return (Double(value) ?? 0) > (Double(pattern) ?? 0)
       case .lessThan:
         return (Double(value) ?? 0) < (Double(pattern) ?? 0)
       }
-    }
-
-    private func matchesGlob(value: String, glob: String) -> Bool {
-      let regex = NSRegularExpression.escapedPattern(for: glob)
-        .replacingOccurrences(of: "\\*", with: ".*")
-        .replacingOccurrences(of: "\\?", with: ".")
-      guard let regex = try? NSRegularExpression(pattern: "^\(regex)$") else {
-        return false
-      }
-      return regex.firstMatch(in: value, range: NSRange(value.startIndex..., in: value)) != nil
     }
   }
 
@@ -647,14 +640,14 @@ private struct QueryFilter {
     throw NSError(domain: "QueryFilter", code: 1, userInfo: [NSLocalizedDescriptionKey: "Invalid query condition: '\(condition)'. Use operators: =, !=, ~, !~, >, <"])
   }
 
-  func matches(_ notification: WatchNotification) -> Bool {
-    conditions.allSatisfy { $0.matches(notification) }
+  func matches(_ notification: WatchNotification, deadline: ContinuousClock.Instant?) -> Bool {
+    conditions.allSatisfy { $0.matches(notification, deadline: deadline) }
   }
 
-  func matchesApp(_ appName: String) -> Bool {
+  func matchesApp(_ appName: String, deadline: ContinuousClock.Instant?) -> Bool {
     let appConditions = conditions.filter { $0.field == "app" }
     guard !appConditions.isEmpty else { return true }
-    return appConditions.allSatisfy { $0.matchesValue(appName) }
+    return appConditions.allSatisfy { $0.matchesValue(appName, deadline: deadline) }
   }
 
   var usedFields: Set<String> {
