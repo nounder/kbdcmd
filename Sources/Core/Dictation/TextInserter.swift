@@ -3,6 +3,10 @@ import Carbon
 import Foundation
 
 public enum TextInserter {
+  private static let transientType = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
+  private static let concealedType = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
+  @MainActor private static var transcriptChangeCount: Int?
+
   enum InsertionError: LocalizedError {
     case secureField
     case secureInput
@@ -47,16 +51,18 @@ public enum TextInserter {
 
   static var frontmostProcessID: pid_t? { NSWorkspace.shared.frontmostApplication?.processIdentifier }
 
+  // Clipboard paste must run on the main thread for layout-dependent key emission.
   @MainActor
   public static func insert(
     _ text: String, mode: DictationSettings.InsertMode = DictationSettings.insertMode
   ) {
     guard !text.isEmpty else { return }
+    let target = Target.capture()
     switch mode {
     case .paste:
-      DictationOverlayController.shared.showTranscriptForCopy(text, manual: true)
+      _ = try? paste(text, into: target)
     case .type:
-      _ = try? insertDirectly(text, into: Target.capture())
+      _ = try? insertDirectly(text, into: target)
     }
   }
 
@@ -77,6 +83,46 @@ public enum TextInserter {
     else { return false }
     try requireNonSecureInput(secureInputEnabled())
     return AXUIElementSetAttributeValue(element, attribute, text as CFString) == .success
+  }
+
+  static func hasProtectedClipboardContents(_ items: [NSPasteboardItem]) -> Bool {
+    items.contains { $0.types.contains(concealedType) || $0.types.contains(transientType) }
+  }
+
+  @MainActor
+  static func paste(
+    _ text: String, into target: Target?, using pasteboard: NSPasteboard = .general,
+    secureInputEnabled: () -> Bool = IsSecureEventInputEnabled
+  ) throws -> Bool {
+    guard !text.isEmpty else { return true }
+    try requireNonSecureInput(secureInputEnabled())
+    guard let target, target.processID == frontmostProcessID else { return false }
+
+    let originalChangeCount = pasteboard.changeCount
+    let items = pasteboard.pasteboardItems ?? []
+    let isGeneralPasteboard = pasteboard.name == NSPasteboard.Name.general
+    let isOurTranscript = isGeneralPasteboard && transcriptChangeCount == originalChangeCount
+    guard isOurTranscript || !hasProtectedClipboardContents(items) else { return false }
+    guard target.isStillFocused() else { return false }
+    guard try isNonSecureField(target.element) else { return false }
+    guard pasteboard.changeCount == originalChangeCount else { return false }
+    try requireNonSecureInput(secureInputEnabled())
+
+    let item = NSPasteboardItem()
+    item.setString(text, forType: .string)
+    item.setString("", forType: transientType)
+    let changeCount = pasteboard.clearContents()
+    guard pasteboard.writeObjects([item]) else { return false }
+    if isGeneralPasteboard { transcriptChangeCount = changeCount }
+
+    guard target.isStillFocused(), pasteboard.changeCount == changeCount else { return false }
+    try requireNonSecureInput(secureInputEnabled())
+    do {
+      try KeyEmitter.emit(Keystroke(.char("v"), .cmd), to: target.processID)
+    } catch {
+      return false
+    }
+    return true
   }
 
   private static func isNonSecureField(_ element: AXUIElement) throws -> Bool {

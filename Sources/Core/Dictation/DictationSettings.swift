@@ -46,7 +46,6 @@ public enum DictationSettings {
   }
 
   public enum InsertMode: String, CaseIterable, Identifiable {
-    // Keep the stored "paste" value for users who chose clipboard delivery.
     case paste
     case type
 
@@ -54,7 +53,7 @@ public enum DictationSettings {
 
     public var label: String {
       switch self {
-      case .paste: return "Copy manually"
+      case .paste: return "Clipboard paste"
       case .type: return "Direct insertion"
       }
     }
@@ -124,7 +123,7 @@ public enum DictationSettings {
   }
 
   public static var insertMode: InsertMode {
-    get { InsertMode(rawValue: defaults.string(forKey: "dictation.insertMode") ?? "") ?? .type }
+    get { InsertMode(rawValue: defaults.string(forKey: "dictation.insertMode") ?? "") ?? .paste }
     set { defaults.set(newValue.rawValue, forKey: "dictation.insertMode") }
   }
 

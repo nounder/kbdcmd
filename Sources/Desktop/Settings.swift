@@ -300,8 +300,8 @@ struct SettingsView: View {
           }
           .disabled(!settings.dictationEnabled)
           rowDivider
-          settingRow("Transcript delivery", detail: insertionModeDescription) {
-            Picker("Transcript delivery", selection: $settings.dictationInsertMode) {
+          settingRow("Insert text using", detail: insertionModeDescription) {
+            Picker("Insert text using", selection: $settings.dictationInsertMode) {
               ForEach(DictationSettings.InsertMode.allCases) { mode in
                 Text(mode.label).tag(mode)
               }
@@ -590,7 +590,7 @@ struct SettingsView: View {
 
   private var insertionModeDescription: String {
     switch settings.dictationInsertMode {
-    case .paste: return "Show Copy transcript after each recording so you can paste it yourself."
+    case .paste: return "Paste into the original focused field and leave the transcript on the clipboard."
     case .type: return "Keep the clipboard untouched. Copy the transcript if the field doesn’t support direct insertion."
     }
   }
