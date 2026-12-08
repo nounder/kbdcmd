@@ -4,8 +4,8 @@ import os
 
 // Drives FnStateMachine from the CGEvent tap and executes its effects. All
 // handle* methods are called from the tap callback on the main run loop and
-// keep synchronous work short. Recording completion snapshots the current
-// focus before dispatching microphone teardown.
+// keep synchronous work short. Each recording keeps the insertion target
+// captured when it starts.
 public final class DictationController {
   public static let shared = DictationController()
 
@@ -30,6 +30,7 @@ public final class DictationController {
   private var previewTask: Task<Void, Never>?
   private var sessionGeneration: UInt = 0
   private var sessionMicrophoneUID: String?
+  private var sessionTarget: TextInserter.Target?
   private var startCueGeneration = 0
   private var isStartCuePlaying = false
   // Bumped per session so a cancelled preview loop that is already awaiting a
@@ -213,6 +214,7 @@ public final class DictationController {
     switch effect {
     case .startCapture:
       invalidateSession()
+      sessionTarget = TextInserter.Target.capture()
       warmModelSoon()
       startCaptureSoon()
     case .showModelUnavailable:
@@ -306,6 +308,7 @@ public final class DictationController {
   private func invalidateSession() {
     sessionGeneration &+= 1
     sessionMicrophoneUID = nil
+    sessionTarget = nil
     let oldPreview = previewGeneration
     previewGeneration &+= 1
     previewTask?.cancel()
@@ -380,7 +383,7 @@ public final class DictationController {
 
   private func finishSession(toggle: Bool) {
     let generation = sessionGeneration
-    let target = TextInserter.Target.capture()
+    let target = sessionTarget
     previewTask?.cancel()
     previewTask = nil
     invalidateStartCue()

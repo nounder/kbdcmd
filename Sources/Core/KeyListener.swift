@@ -355,12 +355,21 @@ public class KeyListener {
       return false
     }
 
+    let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
+    if type == .keyDown, dictation.isEngaged,
+      keyCode == DictationSettings.cancelShortcut.rawValue,
+      dictation.handleKeyDown(keyCode: keyCode)
+    {
+      if keyCode == Key.Named.escape.rawValue {
+        OverlayManager.shared.hideActive()
+      }
+      return true
+    }
+
     // Delegate overlay event handling to OverlayManager
     if OverlayManager.shared.interceptEvent(type: type, event: event) {
       return true
     }
-
-    let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
 
     if type == .flagsChanged {
       if TranscribeShortcut.isFnKey(UInt16(truncatingIfNeeded: keyCode)) {

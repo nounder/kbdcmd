@@ -105,6 +105,13 @@ final class MeetingTranscription: ObservableObject {
       return
     }
     error = nil
+    // Keep the previous transcript available if the new capture never starts.
+    var previousTranscript: [MeetingTranscriptLine]?
+    if !resuming {
+      previousTranscript = committed
+      committed = []
+      preview = []
+    }
     phase = resuming ? .resuming : .preparing
     self.session = session
     let capture = MeetingAudioCapture(startingAtSample: resuming ? resumeAtSample : 0)
@@ -120,7 +127,7 @@ final class MeetingTranscription: ObservableObject {
           applicationPID: session.application.processIdentifier, microphoneUID: session.microphoneUID)
         try Task.checkCancellation()
 
-        if !resuming { committed = [] }
+        previousTranscript = nil
         preview = []
         phase = .transcribing
         startMeters(capture)
@@ -184,6 +191,7 @@ final class MeetingTranscription: ObservableObject {
       } else {
         self.session = nil
         phase = .idle
+        if let previousTranscript { committed = previousTranscript }
       }
     }
   }

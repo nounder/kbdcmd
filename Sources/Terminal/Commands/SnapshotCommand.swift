@@ -18,7 +18,8 @@ struct SnapshotCommand: ParsableCommand {
               Text: AXSelectedText, AXNumberOfCharacters
               Navigation: AXParent, AXChildren, AXURL
 
-            Use --full to include all ~110 standard attributes in output.
+            JSON includes role, subrole, title, and identifier attributes by default.
+            Use --attributes to select other attributes or --full to include all available attributes.
             See ATTRIBUTE_COLLECTION.md for complete attribute list.
             """
     )
@@ -265,17 +266,17 @@ struct SnapshotCommand: ParsableCommand {
             return nil
         }
 
-        guard let attributes = attributes else {
-            return nil
+        if let attributes {
+            let filtered = attributes.split(separator: ",")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            if !filtered.isEmpty { return Set(filtered) }
         }
 
-        let filtered =
-            attributes
-            .split(separator: ",")
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
-
-        return filtered.isEmpty ? nil : Set(filtered)
+        if format == .json {
+            return [kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXIdentifierAttribute]
+        }
+        return nil
     }
 
     private func printTextOutput(snapshot: AXSnapshot, attributeFilter: Set<String>?) {
