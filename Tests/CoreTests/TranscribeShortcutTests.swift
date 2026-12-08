@@ -1,5 +1,6 @@
 import Carbon
 import CoreGraphics
+import Foundation
 import Testing
 
 @testable import Core
@@ -17,6 +18,23 @@ struct TranscribeShortcutTests {
   }
 
   private let space: UInt16 = 49
+
+  @Test func storedShortcutsRoundTrip() throws {
+    let custom = try #require(TranscribeShortcut(keyCode: space, flags: .maskAlternate, keyName: "Space"))
+    for shortcut in [TranscribeShortcut.fn, custom] {
+      let data = try JSONEncoder().encode(shortcut)
+      #expect(try JSONDecoder().decode(TranscribeShortcut.self, from: data) == shortcut)
+    }
+  }
+
+  @Test func invalidSavedShortcutFallsBackToFn() {
+    let defaults = UserDefaults.standard
+    let key = "dictation.transcribeShortcut"
+    let previous = defaults.object(forKey: key)
+    defer { defaults.set(previous, forKey: key) }
+    defaults.set(Data(#"{"keyCode":49,"modifierMask":0,"keyName":"Space"}"#.utf8), forKey: key)
+    #expect(DictationSettings.transcribeShortcut == .fn)
+  }
 
   @Test func matchesOnlyConfiguredModifiersAndKey() throws {
     let shortcut = try #require(TranscribeShortcut(keyCode: space, flags: .maskAlternate, keyName: "Space"))

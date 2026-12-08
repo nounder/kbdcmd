@@ -122,6 +122,10 @@ public final class DictationController {
   }
 
   func interceptTranscribeShortcut(type: CGEventType, event: CGEvent) -> Bool {
+    if machine.state != .idle && !isEnabled {
+      deactivate()
+      return false
+    }
     let code = UInt16(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode))
     if type == .flagsChanged && TranscribeShortcut.isFnKey(code) {
       fnModifierDown = event.flags.contains(.maskSecondaryFn)
@@ -179,7 +183,10 @@ public final class DictationController {
 
   @discardableResult
   private func dispatch(_ event: FnStateMachine.Event) -> Bool {
-    guard isEnabled else { return false }
+    guard isEnabled else {
+      if machine.state != .idle { deactivate() }
+      return false
+    }
     machine.config.holdEnabled = DictationSettings.holdEnabled
     machine.config.doubleTapEnabled = DictationSettings.doubleTapEnabled
     machine.config.shortcutBehavior = DictationSettings.shortcutBehavior

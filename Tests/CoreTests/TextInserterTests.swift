@@ -11,9 +11,16 @@ struct TextInserterTests {
 
   @Test func secureFieldsSurfaceAnInsertionError() throws {
     #expect(throws: TextInserter.InsertionError.secureField) {
-      try TextInserter.requireNonSecureField(kAXSecureTextFieldSubrole)
+      try TextInserter.isNonSecureField(subrole: kAXSecureTextFieldSubrole, status: .success)
     }
-    try TextInserter.requireNonSecureField(nil)
+    #expect(try TextInserter.isNonSecureField(subrole: nil, status: .attributeUnsupported))
+  }
+
+  @Test func failedSubroleReadsDoNotAuthorizeInsertion() throws {
+    for status: AXError in [.cannotComplete, .invalidUIElement, .noValue, .failure, .success] {
+      #expect(try !TextInserter.isNonSecureField(subrole: nil, status: status))
+    }
+    #expect(try TextInserter.isNonSecureField(subrole: "AXSearchField", status: .success))
   }
 
   @MainActor @Test func secureKeyboardInputBlocksClipboardInsertion() throws {

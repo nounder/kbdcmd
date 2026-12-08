@@ -27,7 +27,7 @@ public enum TextInserter {
     static func capture() -> Self? {
       guard let processID = frontmostProcessID else { return nil }
       let app = AXUIElementCreateApplication(processID)
-      // Capture runs before audio teardown, on the keyboard event's run loop.
+      // Capture runs on the keyboard event's run loop.
       guard AXUIElementSetMessagingTimeout(app, 0.02) == .success,
         let window = app.get(Ax.focusedWindowAttr),
         let element = app.get(Ax.focusedUIElementAttr),
@@ -71,7 +71,7 @@ public enum TextInserter {
     guard let target, target.isStillFocused() else { return false }
     try requireNonSecureInput(IsSecureEventInputEnabled())
     let element = target.element
-    try requireNonSecureField(element.get(Ax.subroleAttr))
+    guard try isNonSecureField(element) else { return false }
     guard element.get(Ax.enabledAttr) != false else { return false }
 
     let attribute = kAXSelectedTextAttribute as CFString
@@ -102,7 +102,7 @@ public enum TextInserter {
     let isOurTranscript = isGeneralPasteboard && transcriptChangeCount == originalChangeCount
     guard isOurTranscript || !hasProtectedClipboardContents(items) else { return false }
     guard target.isStillFocused() else { return false }
-    try requireNonSecureField(target.element.get(Ax.subroleAttr))
+    guard try isNonSecureField(target.element) else { return false }
     guard pasteboard.changeCount == originalChangeCount else { return false }
     try requireNonSecureInput(secureInputEnabled())
 
@@ -123,8 +123,17 @@ public enum TextInserter {
     return true
   }
 
-  static func requireNonSecureField(_ subrole: String?) throws {
+  private static func isNonSecureField(_ element: AXUIElement) throws -> Bool {
+    var value: CFTypeRef?
+    let status = AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &value)
+    return try isNonSecureField(subrole: value as? String, status: status)
+  }
+
+  static func isNonSecureField(subrole: String?, status: AXError) throws -> Bool {
+    if status == .attributeUnsupported { return true }
+    guard status == .success, let subrole else { return false }
     if subrole == kAXSecureTextFieldSubrole { throw InsertionError.secureField }
+    return true
   }
 
   private static func requireNonSecureInput(_ enabled: Bool) throws {

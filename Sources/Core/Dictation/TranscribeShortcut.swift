@@ -30,6 +30,29 @@ public struct TranscribeShortcut: Codable, Equatable {
     self.keyName = keyName
   }
 
+  private enum CodingKeys: String, CodingKey { case keyCode, modifierMask, keyName }
+
+  public init(from decoder: Decoder) throws {
+    let values = try decoder.container(keyedBy: CodingKeys.self)
+    let mask = try values.decode(UInt64.self, forKey: .modifierMask)
+    let name = try values.decode(String.self, forKey: .keyName)
+    if let code = try values.decodeIfPresent(UInt16.self, forKey: .keyCode) {
+      guard let shortcut = Self(keyCode: code, flags: CGEventFlags(rawValue: mask), keyName: name),
+        shortcut.modifierMask == mask
+      else {
+        throw DecodingError.dataCorruptedError(
+          forKey: .modifierMask, in: values, debugDescription: "Invalid custom dictation shortcut")
+      }
+      self = shortcut
+    } else {
+      guard mask == 0, name == Self.fn.keyName else {
+        throw DecodingError.dataCorruptedError(
+          forKey: .keyCode, in: values, debugDescription: "Invalid Fn dictation shortcut")
+      }
+      self = .fn
+    }
+  }
+
   public var label: String {
     let modifiers = CGEventFlags(rawValue: modifierMask)
     let names = Self.modifierNames.compactMap { modifiers.contains($0.0) ? $0.1 : nil }
