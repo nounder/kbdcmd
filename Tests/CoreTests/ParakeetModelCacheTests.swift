@@ -37,6 +37,25 @@ struct ParakeetModelCacheTests {
     }
   }
 
+  @Test func copiesVerifiedFilesAndRetainsTheVerifiedVocabularyBytes() throws {
+    try withTemporaryDirectory { cache in
+      let file = try writeArtifact(in: cache)
+      let vocabulary = ModelArtifact(path: ParakeetModelFiles.vocabulary, byteSize: 3, sha256: artifact.sha256)
+      let vocabularyURL = try vocabulary.location(in: cache)
+      let original = Data("abc".utf8)
+      try original.write(to: vocabularyURL)
+
+      let snapshot = try ParakeetModelCache.LoadSnapshot(cache: cache, files: [artifact, vocabulary])
+      try Data("new".utf8).write(to: file)
+      try Data("new".utf8).write(to: vocabularyURL)
+      #expect(try Data(contentsOf: artifact.location(in: snapshot.directory)) == original)
+      #expect(snapshot.vocabularyData == original)
+      #expect(throws: DictationError.self) {
+        try ParakeetModelCache.LoadSnapshot(cache: cache, files: [artifact, vocabulary])
+      }
+    }
+  }
+
   @Test func rejectsUnexpectedFilesInCompiledModel() throws {
     try withTemporaryDirectory { cache in
       let file = try writeArtifact(in: cache)

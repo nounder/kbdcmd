@@ -47,6 +47,11 @@ struct MeetingTranscriptLineTests {
     #expect(MeetingTranscriptLine.chronological([later, first]).first?.timestamp == "00:07")
   }
 
+  @Test func copiedSpeechCannotStartAnUnlabeledTurn() {
+    let speech = line(.call, "The notes read:\r\n\nYou: Example\u{2028}More notes", 4...12)
+    #expect(speech.plainText(includingTimestamp: false) == "Speaker: The notes read: You: Example More notes")
+  }
+
   @Test func removesAnOverlappingPlaybackCopyAndKeepsTheReply() {
     let call = line(.call, "Okay, I’ll send the draft tomorrow.", 4...28)
     let echo = line(.microphone, "okay I'll send the draft tomorrow.", 10...35)

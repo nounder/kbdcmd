@@ -1,3 +1,4 @@
+import ApplicationServices
 import ArgumentParser
 import Carbon
 import Cocoa
@@ -153,6 +154,7 @@ struct KeyboardCommand: ParsableCommand {
   final class MonitorState {
     var hidManager: IOHIDManager?
     var eventTap: CFMachPort?
+    var eventTapDisabledByUser = false
     var cgRunLoopSource: CFRunLoopSource?
     var inputSourceObserver: NSObjectProtocol?
 
@@ -342,15 +344,20 @@ struct KeyboardCommand: ParsableCommand {
         options: .listenOnly,
         eventsOfInterest: eventMask,
         callback: { proxy, type, event, refcon in
-          if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            if let refcon = refcon {
-              let state = Unmanaged<MonitorState>.fromOpaque(refcon).takeUnretainedValue()
-              if let tap = state.eventTap {
-                CGEvent.tapEnable(tap: tap, enable: true)
-              }
+          let state = refcon.map { Unmanaged<MonitorState>.fromOpaque($0).takeUnretainedValue() }
+          if type == .tapDisabledByUserInput {
+            state?.eventTapDisabledByUser = true
+            return Unmanaged.passUnretained(event)
+          }
+          if type == .tapDisabledByTimeout {
+            if let state, !state.eventTapDisabledByUser, let tap = state.eventTap,
+              CFMachPortIsValid(tap), AXIsProcessTrusted()
+            {
+              CGEvent.tapEnable(tap: tap, enable: true)
             }
             return Unmanaged.passUnretained(event)
           }
+          guard state?.eventTapDisabledByUser != true else { return Unmanaged.passUnretained(event) }
           let _ = KeyboardCommand.handleCGEvent(proxy: proxy, type: type, event: event)
           return Unmanaged.passUnretained(event)
         },

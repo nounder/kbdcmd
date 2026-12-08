@@ -31,32 +31,54 @@ class WindowChangePublisher: ObservableObject {
 
   private var axObservers: [AXObserver] = []
   private var workspaceObservers: [NSObjectProtocol] = []
-  private var refreshPending = false
+  private var refreshPending: DispatchWorkItem?
+  private var refreshInProgress = false
+  private var refreshNeeded = false
+  private var monitoringGeneration: UInt = 0
+  private var isMonitoring = false
   private let backgroundQueue = DispatchQueue(
     label: "com.kbdcmd.windowPublisher", qos: .userInitiated)
 
   func startMonitoring() {
-    refreshNow()
+    guard !isMonitoring else { return }
+    isMonitoring = true
+    monitoringGeneration &+= 1
+    if refreshInProgress {
+      refreshNeeded = true
+    } else {
+      refreshNow()
+    }
     setupWorkspaceNotifications()
     setupAccessibilityObservers()
   }
 
   func stopMonitoring() {
+    isMonitoring = false
+    refreshPending?.cancel()
+    refreshPending = nil
+    refreshNeeded = false
     removeWorkspaceNotifications()
     removeAccessibilityObservers()
   }
 
   private func refresh() {
-    guard !refreshPending else { return }
-    refreshPending = true
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
-      guard let self = self else { return }
-      self.refreshPending = false
+    guard isMonitoring else { return }
+    refreshNeeded = true
+    guard refreshPending == nil, !refreshInProgress else { return }
+    let generation = monitoringGeneration
+    let work = DispatchWorkItem { [weak self] in
+      guard let self, self.isMonitoring, self.monitoringGeneration == generation else { return }
+      self.refreshPending = nil
       self.refreshNow()
     }
+    refreshPending = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
   }
 
   private func refreshNow() {
+    refreshInProgress = true
+    refreshNeeded = false
+    let generation = monitoringGeneration
     // Perform heavy window querying on background queue to avoid blocking main thread
     backgroundQueue.async { [weak self] in
       guard let self = self else { return }
@@ -66,7 +88,10 @@ class WindowChangePublisher: ObservableObject {
 
       // Update @Published property on main thread for UI binding
       DispatchQueue.main.async {
-        self.windowGroups = groups
+        self.refreshInProgress = false
+        guard self.isMonitoring else { return }
+        if self.monitoringGeneration == generation { self.windowGroups = groups }
+        if self.refreshNeeded { self.refresh() }
       }
     }
   }

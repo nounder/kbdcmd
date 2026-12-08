@@ -53,7 +53,7 @@ public class Scrolling {
         scrollWheelEvent2Source: nil,
         units: units,
         wheelCount: 1,
-        wheel1: Int32(amount),
+        wheel1: Int32(clamping: amount),
         wheel2: 0,
         wheel3: 0
       )
@@ -67,30 +67,31 @@ public class Scrolling {
   /// Scrolls down by the specified number of units
   /// - Parameter units: Number of units to scroll (positive value)
   func scrollDown(_ units: Int = 10) {
-    scroll(-abs(units))
+    scroll(-Int(clamping: units.magnitude))
   }
 
   /// Scrolls up by the specified number of units
   /// - Parameter units: Number of units to scroll (positive value)
   func scrollUp(_ units: Int = 10) {
-    scroll(abs(units))
+    scroll(Int(clamping: units.magnitude))
   }
 
   /// Performs smooth continuous scrolling that remains fluid when additional requests arrive.
   /// - Parameters:
-  ///   - amount: Total pixels to scroll. Positive scrolls up, negative scrolls down
+  ///   - amount: Total pixels to scroll, within the signed 32-bit scroll event range.
+  ///     Positive scrolls up, negative scrolls down.
   ///   - duration: Base animation time hint used to calibrate scrolling speed
   public func smoothScroll(_ amount: Int, duration: TimeInterval = 0.20) {
-    guard amount != 0 else { return }
+    guard amount != 0, Int32(exactly: amount) != nil else { return }
 
-    let safeDuration = max(duration, 0.01)
+    let safeDuration = duration.isFinite ? max(duration, 0.01) : 0.20
     DispatchQueue.main.async {
       self.enqueueScroll(amount: amount, duration: safeDuration)
     }
   }
 
   private func enqueueScroll(amount: Int, duration: TimeInterval) {
-    let magnitude = Double(abs(amount))
+    let magnitude = Double(amount.magnitude)
     let speedHint = magnitude / duration
     let amountDouble = Double(amount)
 
@@ -154,23 +155,22 @@ public class Scrolling {
     let rawDelta = state.velocity * clampedDelta
     state.pending += rawDelta
 
-    var emit = 0
+    var pendingPixels: Double = 0
     if abs(state.pending) >= 1.0 {
-      emit = Int(state.pending.rounded(.towardZero))
+      pendingPixels = state.pending.rounded(.towardZero)
     } else if abs(state.pending) >= 0.3 {
-      emit = state.pending > 0 ? 1 : -1
+      pendingPixels = state.pending > 0 ? 1 : -1
     }
 
     if remaining > 0 {
-      emit = min(emit, Int(floor(remaining)))
-      if emit < 0 { emit = 0 }
+      pendingPixels = max(0, min(pendingPixels, floor(remaining)))
     } else if remaining < 0 {
-      emit = max(emit, Int(ceil(remaining)))
-      if emit > 0 { emit = 0 }
+      pendingPixels = min(0, max(pendingPixels, ceil(remaining)))
     } else {
-      emit = 0
+      pendingPixels = 0
     }
 
+    let emit = Int(exactly: pendingPixels) ?? 0
     if emit != 0 {
       state.pending -= Double(emit)
       state.delivered += Double(emit)

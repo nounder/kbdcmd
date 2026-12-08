@@ -612,6 +612,7 @@ public class KeyListener {
 
   public static func keyCodeToString(keyCode: Int, event: CGEvent) -> String? {
     guard
+      let code = UInt16(exactly: keyCode),
       let inputSource = TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue(),
       let layoutData = TISGetInputSourceProperty(inputSource, kTISPropertyUnicodeKeyLayoutData),
       let keyboardLayout = unsafeBitCast(layoutData, to: CFData.self) as Data?
@@ -633,9 +634,9 @@ public class KeyListener {
 
       UCKeyTranslate(
         layoutPtr,
-        UInt16(keyCode),
+        code,
         UInt16(kUCKeyActionDown),
-        UInt32(modifiers >> 16),
+        UInt32((modifiers >> 16) & 0xFF),
         UInt32(LMGetKbdType()),
         OptionBits(kUCKeyTranslateNoDeadKeysMask),
         &deadKeyState,

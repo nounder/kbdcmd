@@ -27,7 +27,9 @@ public struct MeetingAudioWindow: Sendable {
   public let revision: UInt
 
   func elapsedSample(atEncoderFrame frame: Int) -> Int {
-    max(captureStartSample, bufferStartSample + frame * ParakeetConstants.samplesPerEncoderFrame)
+    let (offset, overflow) = max(0, frame).multipliedReportingOverflow(by: ParakeetConstants.samplesPerEncoderFrame)
+    guard !overflow else { return Int.max }
+    return max(captureStartSample, MeetingAudioBuffer.advance(bufferStartSample, by: offset))
   }
 }
 
@@ -48,12 +50,17 @@ struct MeetingAudioBuffer {
   private(set) var exceededCapacity = false
 
   init(startingAtSample: Int = 0) {
-    captureStartSample = startingAtSample
+    captureStartSample = max(0, startingAtSample)
     // The leading alignment space comes before this capture's elapsed time.
-    bufferStartSample = startingAtSample - Self.alignmentPadding
+    bufferStartSample = captureStartSample - Self.alignmentPadding
   }
 
-  var endSample: Int { max(captureStartSample, bufferStartSample + endOffset) }
+  static func advance(_ sample: Int, by offset: Int) -> Int {
+    let (advanced, overflow) = sample.addingReportingOverflow(offset)
+    return overflow ? Int.max : advanced
+  }
+
+  var endSample: Int { max(captureStartSample, Self.advance(bufferStartSample, by: endOffset)) }
 
   mutating func append(
     _ samples: UnsafeBufferPointer<Float>, from source: MeetingAudioSource, at timestamp: CMTime
@@ -73,9 +80,10 @@ struct MeetingAudioBuffer {
       return
     }
 
-    firstFrame = origin
     let start = Int(offset)
     let end = start + samples.count
+    guard !origin.addingReportingOverflow(Int64(end)).overflow else { return }
+    firstFrame = origin
     let gap = end - (pending[source]?.count ?? 0)
     if gap > 0 {
       pending[source, default: []].append(contentsOf: repeatElement(0, count: gap))
@@ -119,7 +127,7 @@ struct MeetingAudioBuffer {
       if let available = pending[source]?.count { pending[source]?.removeFirst(min(count, available)) }
     }
     endOffset -= count
-    bufferStartSample += count
+    bufferStartSample = Self.advance(bufferStartSample, by: count)
     self.firstFrame = firstFrame + Int64(count)
     revision &+= 1
   }
@@ -147,6 +155,11 @@ public final class MeetingAudioCapture: NSObject, SCStreamOutput, SCStreamDelega
     commonFormat: .pcmFormatFloat32, sampleRate: Double(MeetingAudioBuffer.sampleRate),
     channels: 1, interleaved: false)!
   private var stream: SCStream?
+  private var isStarting = false
+  private var isStopping = false
+  private let startingAtSample: Int
+  // The callback queue keeps its own stream identity so late samples can be ignored.
+  private var audioStream: SCStream?
   private var converters: [SCStreamOutputType: AVAudioConverter] = [:]
   private var audio: MeetingAudioBuffer
   private var levels: [MeetingAudioSource: AudioLevel] = [:]
@@ -154,6 +167,7 @@ public final class MeetingAudioCapture: NSObject, SCStreamOutput, SCStreamDelega
   private var acceptingAudio = true
 
   public init(startingAtSample: Int = 0) {
+    self.startingAtSample = startingAtSample
     audio = MeetingAudioBuffer(startingAtSample: startingAtSample)
     super.init()
   }
@@ -168,6 +182,19 @@ public final class MeetingAudioCapture: NSObject, SCStreamOutput, SCStreamDelega
 
   @MainActor
   public func start(application: NSRunningApplication, microphoneUID: String?) async throws {
+    guard !isStarting, !isStopping, stream == nil else {
+      throw DictationError.invalidAudio("Stop the current audio capture before starting another.")
+    }
+    isStarting = true
+    defer { isStarting = false }
+    audioQueue.sync {
+      audio = MeetingAudioBuffer(startingAtSample: startingAtSample)
+      converters.removeAll()
+      levels.removeAll()
+      streamFailure = nil
+      audioStream = nil
+      acceptingAudio = true
+    }
     let processID = application.processIdentifier
     let launchDate = application.launchDate
     let bundleID = application.bundleIdentifier
@@ -218,17 +245,23 @@ public final class MeetingAudioCapture: NSObject, SCStreamOutput, SCStreamDelega
 
     try Task.checkCancellation()
     guard isSameApplicationRunning() else { throw appClosed }
+    guard audioQueue.sync(execute: { acceptingAudio }) else { throw CancellationError() }
     let stream = SCStream(filter: filter, configuration: config, delegate: self)
     try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: audioQueue)
     if microphoneUID != nil {
       try stream.addStreamOutput(self, type: .microphone, sampleHandlerQueue: audioQueue)
     }
     self.stream = stream
+    audioQueue.sync { audioStream = stream }
     do {
       try await stream.startCapture()
     } catch {
-      self.stream = nil
+      await stop()
       throw error
+    }
+    guard self.stream === stream else {
+      try? await stream.stopCapture()
+      throw CancellationError()
     }
     guard isSameApplicationRunning() else {
       await stop()
@@ -239,11 +272,15 @@ public final class MeetingAudioCapture: NSObject, SCStreamOutput, SCStreamDelega
   @MainActor
   public func stop() async {
     stopAcceptingAudio()
+    guard !isStopping else { return }
     if let stream {
+      isStopping = true
+      defer { isStopping = false }
       self.stream = nil
       try? await stream.stopCapture()
       try? stream.removeStreamOutput(self, type: .audio)
       try? stream.removeStreamOutput(self, type: .microphone)
+      audioQueue.sync { audioStream = nil }
     }
   }
 
@@ -277,11 +314,14 @@ public final class MeetingAudioCapture: NSObject, SCStreamOutput, SCStreamDelega
   }
 
   public func stream(_ stream: SCStream, didStopWithError error: any Error) {
-    audioQueue.async { self.streamFailure = error.localizedDescription }
+    audioQueue.async {
+      guard self.audioStream === stream else { return }
+      self.streamFailure = error.localizedDescription
+    }
   }
 
   public func stream(_ stream: SCStream, didOutputSampleBuffer buffer: CMSampleBuffer, of type: SCStreamOutputType) {
-    guard acceptingAudio, type == .audio || type == .microphone,
+    guard acceptingAudio, audioStream === stream, type == .audio || type == .microphone,
       buffer.isValid, buffer.numSamples > 0,
       let description = buffer.formatDescription,
       let frameCount = Int32(exactly: buffer.numSamples)

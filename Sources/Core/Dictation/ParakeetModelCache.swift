@@ -18,7 +18,7 @@ struct ModelArtifact {
     return components.reduce(directory) { $0.appendingPathComponent($1) }
   }
 
-  func verify(at url: URL) throws {
+  func verify(at url: URL, consume: (Data) throws -> Void = { _ in }) throws {
     do {
       let descriptor = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
       guard descriptor >= 0 else {
@@ -41,11 +41,14 @@ struct ModelArtifact {
           throw DictationError.modelIntegrityFailed("unexpected file size for \(path)")
         }
         hash.update(data: chunk)
+        try consume(chunk)
       }
       let actual = hash.finalize().map { String(format: "%02x", $0) }.joined()
       guard bytesRead == byteSize, actual == sha256 else {
         throw DictationError.modelIntegrityFailed("SHA-256 mismatch for \(path)")
       }
+    } catch let error as ParakeetModelCache.SnapshotWriteError {
+      throw error
     } catch let error as DictationError {
       throw error
     } catch {
@@ -55,6 +58,65 @@ struct ModelArtifact {
 }
 
 enum ParakeetModelCache {
+  struct SnapshotWriteError: LocalizedError {
+    let underlying: Error
+    var errorDescription: String? { "Could not stage verified model data: \(underlying.localizedDescription)" }
+  }
+
+  /// Owns the verified copy for as long as Core ML may read from it.
+  final class LoadSnapshot {
+    let directory: URL
+    let vocabularyData: Data?
+
+    init(cache: URL, files: [ModelArtifact]) throws {
+      let temporaryDirectory = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+      var template = temporaryDirectory.appendingPathComponent("kbdcmd-model.XXXXXX").path.utf8CString
+      let path = template.withUnsafeMutableBufferPointer { buffer in
+        buffer.baseAddress.flatMap { mkdtemp($0) }.map { String(cString: $0) }
+      }
+      guard let path else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+      directory = URL(fileURLWithPath: path, isDirectory: true)
+      var vocabulary: Data?
+      do {
+        try ParakeetModelCache.requireDirectory(cache)
+        for file in files {
+          let source = try file.location(in: cache)
+          try ParakeetModelCache.requireDirectory(source.deletingLastPathComponent())
+          if file.path == ParakeetModelFiles.vocabulary {
+            var data = Data()
+            try file.verify(at: source) { data.append($0) }
+            vocabulary = data
+            continue
+          }
+          let destination = try file.location(in: directory)
+          try ParakeetModelCache.createDirectory(destination.deletingLastPathComponent())
+          let descriptor = open(destination.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+          guard descriptor >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+          let output = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+          try file.verify(at: source) { chunk in
+            do {
+              try output.write(contentsOf: chunk)
+            } catch {
+              throw SnapshotWriteError(underlying: error)
+            }
+          }
+          guard fchmod(descriptor, 0o400) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+          }
+          try output.close()
+        }
+      } catch {
+        try? FileManager.default.removeItem(at: directory)
+        throw error
+      }
+      vocabularyData = vocabulary
+    }
+
+    deinit {
+      try? FileManager.default.removeItem(at: directory)
+    }
+  }
+
   struct ChangedDuringLoad: LocalizedError {
     var errorDescription: String? { "Model files changed during verification or loading. Try again." }
   }

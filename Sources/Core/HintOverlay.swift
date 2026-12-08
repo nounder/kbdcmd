@@ -289,7 +289,7 @@ extension HintOverlayView {
       .opacity(element.isEnabled ? 1.0 : 0.4)
       .contentShape(Rectangle())
       .onTapGesture {
-        debugLog("Tapped hint '\(hint)' for '\(element.title)'")
+        debugLog("Selected click hint")
         onElementClick(element)
       }
   }

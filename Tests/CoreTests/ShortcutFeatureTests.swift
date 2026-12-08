@@ -79,5 +79,28 @@ struct ShortcutFeatureTests {
 
     keybindings.removeKeybinding(forLetter: "B")
     #expect(match(newAppShortcut) == .none)
+
+    let unicodeShortcut = [KeyPress(key: .character("ß"), flags: .maskCmdRight)]
+    keybindings.assignAppKeybinding(character: "ß", appPath: "/Applications/Example.app")
+    #expect(match(unicodeShortcut) == .complete)
+    let reloaded = Keybindings(configDirectory: directory)
+    if case .complete = reloaded.matchSequence(unicodeShortcut) {
+      #expect(reloaded.getAppKeybindings()["ß"] == "/Applications/Example.app")
+    } else {
+      Issue.record("Expected the Unicode shortcut to survive reloading")
+    }
+
+    let invalidSequence = [
+      KeyPress(key: .character("X")),
+      KeyPress(key: .character("Y"), flags: [.maskShiftLeft, .maskShiftRight]),
+    ]
+    keybindings.register(invalidSequence) { _ in }
+    #expect(match(Array(invalidSequence.prefix(1))) == .none)
+  }
+
+  @Test func invalidLayoutKeyCodesAreRejected() throws {
+    let event = try #require(CGEvent(source: nil))
+    #expect(KeyListener.keyCodeToString(keyCode: -1, event: event) == nil)
+    #expect(KeyListener.keyCodeToString(keyCode: Int.max, event: event) == nil)
   }
 }

@@ -130,7 +130,7 @@ public actor ParakeetTranscriber {
       try Task.checkCancellation()
       guard let tokens = tokenizer.encodePhrase(phrase) else {
         throw DictationError.processingFailed(
-          "Hotword cannot be represented by the Parakeet vocabulary: \(phrase)")
+          "Hotword cannot be represented by the Parakeet vocabulary: \(TerminalText.quoteField(phrase))")
       }
       if seen.insert(tokens).inserted {
         sequences.append(tokens)

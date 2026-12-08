@@ -60,7 +60,7 @@ struct OsaCommand: ParsableCommand {
     let appURL = try resolveApplication(appName)
     guard let methodName = command else {
       guard let sdef = try loadSdef(at: appURL) else {
-        throw ValidationError("Application '\(appName)' does not have a scripting dictionary")
+        throw ValidationError("Application \(TerminalText.quoteField(appName)) does not have a scripting dictionary")
       }
       try listCommands(sdef)
       return
@@ -114,7 +114,7 @@ struct OsaCommand: ParsableCommand {
          isDirectory.boolValue {
         return url
       }
-      throw ValidationError("No application at \(appName)")
+      throw ValidationError("No application at \(TerminalText.quoteField(appName))")
     }
 
     guard let url = ApplicationManager.resolveTargetBundle(appName, allowSystemIdentifierAlias: true) else {

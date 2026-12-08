@@ -20,7 +20,9 @@ public struct MeetingTranscriptLine: Equatable, Sendable {
   }
 
   public func plainText(includingTimestamp: Bool) -> String {
-    includingTimestamp ? "\(timestamp) \(formattedText)" : formattedText
+    let body = text.split(whereSeparator: \.isNewline).joined(separator: " ")
+    let turn = "\(source.label): \(body)"
+    return includingTimestamp ? "\(timestamp) \(turn)" : turn
   }
 
   static func lines(
