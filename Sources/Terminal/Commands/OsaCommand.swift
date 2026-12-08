@@ -101,30 +101,10 @@ struct OsaCommand: ParsableCommand {
       throw ValidationError("No application at \(appName)")
     }
 
-    if let path = ApplicationManager.resolve(appName) {
-      return URL(fileURLWithPath: path).resolvingSymlinksInPath()
+    guard let url = ApplicationManager.resolveTargetBundle(appName, allowSystemIdentifierAlias: true) else {
+      throw ValidationError("Could not resolve application \(TerminalText.quoteField(appName)) unambiguously. Use a bundle ID or explicit .app path.")
     }
-
-    // Launch Services can also know about local bundles, so only use it for system apps.
-    if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.\(appName)")?.resolvingSymlinksInPath(),
-       url.path.hasPrefix("/System/") {
-      return url
-    }
-
-    // Search in additional system locations
-    let normalizedName = appName.hasSuffix(".app") ? appName : "\(appName).app"
-    let additionalPaths = [
-      "/System/Library/CoreServices",
-      "/System/Library/CoreServices/Applications",
-    ]
-    for searchPath in additionalPaths {
-      let appPath = (searchPath as NSString).appendingPathComponent(normalizedName)
-      if fileManager.fileExists(atPath: appPath) {
-        return URL(fileURLWithPath: appPath).resolvingSymlinksInPath()
-      }
-    }
-
-    throw ValidationError("Could not find installed application '\(appName)'. For a local bundle, pass an explicit path such as ./Example.app.")
+    return url
   }
 
   private func listCommands(_ sdef: Sdef) throws {

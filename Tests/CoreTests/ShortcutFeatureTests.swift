@@ -71,5 +71,13 @@ struct ShortcutFeatureTests {
     ShortcutFeature.appSwitching.isEnabled = true
     #expect(match(appShortcut) == .complete)
     #expect(match(hints) == .none)
+
+    let newAppShortcut = [KeyPress(key: .character("b"), flags: .maskCmdRight)]
+    keybindings.assignAppKeybinding(character: "B", appPath: "/Applications/Example.app")
+    #expect(match(appShortcut) == .none)
+    #expect(match(newAppShortcut) == .complete)
+
+    keybindings.removeKeybinding(forLetter: "B")
+    #expect(match(newAppShortcut) == .none)
   }
 }

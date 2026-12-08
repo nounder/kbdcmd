@@ -8,6 +8,7 @@ public class OverlayManager {
 
     private var activeOverlay: ActiveOverlay?
     private var windowChangePublisher: WindowChangePublisher?
+    private var hintFocusTimer: Timer?
 
     private enum ActiveOverlay {
         case hint(window: NSWindow)
@@ -35,17 +36,25 @@ public class OverlayManager {
     public func showHintOverlay() {
         guard ShortcutFeature.clickHints.isEnabled else { return }
         hideActive()
+        guard let target = AXInterface.HintTarget.capture() else { return }
         showHintLoading()
         guard case .hint(let loadingWindow) = activeOverlay else { return }
 
+        hintFocusTimer = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { [weak self] _ in
+            if !target.isStillFocused() { self?.hideActive() }
+        }
         DispatchQueue.global(qos: .userInitiated).async { [weak self, weak loadingWindow] in
-            let elements = AXInterface.collectClickableElements()
+            let elements = target.collectClickableElements()
 
             DispatchQueue.main.async {
                 guard let self, let loadingWindow,
                     case .hint(let window) = self.activeOverlay, window === loadingWindow
                 else { return }
-                self.updateHintOverlayWithElements(elements)
+                guard target.isStillFocused() else {
+                    self.hideActive()
+                    return
+                }
+                self.updateHintOverlayWithElements(elements, target: target)
             }
         }
     }
@@ -168,6 +177,8 @@ public class OverlayManager {
     /// Hides the currently active overlay
     public func hideActive() {
         guard let overlay = activeOverlay else { return }
+        hintFocusTimer?.invalidate()
+        hintFocusTimer = nil
 
         switch overlay {
         case .hint(let window), .keybindingAssignment(let window):
@@ -302,7 +313,7 @@ public class OverlayManager {
         activeOverlay = .hint(window: window)
     }
 
-    private func updateHintOverlayWithElements(_ elements: [ClickableElement]) {
+    private func updateHintOverlayWithElements(_ elements: [ClickableElement], target: AXInterface.HintTarget) {
         guard case .hint(let window) = activeOverlay else { return }
 
         let manager = HintManager(elements: elements)
@@ -312,7 +323,7 @@ public class OverlayManager {
             windowFrame: window.frame,
             hintManager: manager,
             onElementClick: { [weak self] element in
-                self?.clickElement(element)
+                self?.clickElement(element, in: target)
             },
             onDismiss: { [weak self] in
                 self?.hideActive()
@@ -324,13 +335,9 @@ public class OverlayManager {
         // Keep the same window, just update content
     }
 
-    private func clickElement(_ element: ClickableElement) {
-        _ = AXInterface.clickElement(element)
-        // Always dismiss the overlay after attempting to click, even if the action fails
-        // This ensures consistent behavior for both AXPress and AXOpen actions
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
-            self?.hideActive()
-        }
+    private func clickElement(_ element: ClickableElement, in target: AXInterface.HintTarget) {
+        _ = AXInterface.clickElement(element, in: target)
+        hideActive()
     }
 
     private func showOverlayWindow<Content: View>(with content: Content, type: OverlayType) {

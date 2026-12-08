@@ -879,36 +879,41 @@ class AXInterface {
 
   // MARK: - Static Methods
 
-  /// Collects all visible clickable elements from the frontmost application window
-  static func collectClickableElements() -> [ClickableElement] {
-    guard let frontmostApp = NSWorkspace.shared.frontmostApplication else {
-      debugLog("No frontmost app")
-      return []
+  struct HintTarget {
+    let processID: pid_t
+    let window: AXUIElement
+
+    static func capture() -> Self? {
+      guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
+      let axApp = AXUIElementCreateApplication(app.processIdentifier)
+      guard let window = axApp.get(Ax.focusedWindowAttr) else { return nil }
+      return Self(processID: app.processIdentifier, window: window)
     }
 
-    let axApp = AXUIElementCreateApplication(frontmostApp.processIdentifier)
-
-    // Enhanced UI mode may help expose more web content in some browsers
-    axApp.set(Ax.enhancedUserInterfaceAttr, true)
-
-    guard let focusedWindow = axApp.get(Ax.focusedWindowAttr) else {
-      debugLog("No focused window")
-      return []
+    func isStillFocused() -> Bool {
+      guard NSWorkspace.shared.frontmostApplication?.processIdentifier == processID else { return false }
+      let axApp = AXUIElementCreateApplication(processID)
+      guard AXUIElementSetMessagingTimeout(axApp, 0.02) == .success,
+        let focusedWindow = axApp.get(Ax.focusedWindowAttr), CFEqual(focusedWindow, window)
+      else { return false }
+      return NSWorkspace.shared.frontmostApplication?.processIdentifier == processID
     }
 
-    // Create interface instance and collect elements
-    let interface = AXInterface(root: focusedWindow)
-    return interface.collectClickableElements()
+    func collectClickableElements() -> [ClickableElement] {
+      AXUIElementCreateApplication(processID).set(Ax.enhancedUserInterfaceAttr, true)
+      return AXInterface(root: window).collectClickableElements()
+    }
   }
 
   /// Performs a click action on the given element
-  static func clickElement(_ element: ClickableElement) -> Bool {
+  static func clickElement(_ element: ClickableElement, in target: HintTarget) -> Bool {
     // Try actions in priority order: press first, then open
     let actionsToTry: [String] = [kAXPressAction as String, "AXOpen"]
     
     for action in actionsToTry {
       // Only try actions that the element supports
       guard element.actions.contains(action) else { continue }
+      guard target.isStillFocused() else { return false }
       
       let result = AXUIElementPerformAction(element.axElement, action as CFString)
       

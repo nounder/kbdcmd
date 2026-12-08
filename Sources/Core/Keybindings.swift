@@ -64,10 +64,16 @@ public enum Modifier: Hashable {
 public struct KeyPress {
   public let key: Key
   public let flags: CGEventFlags
+  let snippetTarget: TextInserter.Target?
 
   public init(key: Key, flags: CGEventFlags = CGEventFlags(rawValue: 0)) {
+    self.init(key: key, flags: flags, snippetTarget: nil)
+  }
+
+  init(key: Key, flags: CGEventFlags, snippetTarget: TextInserter.Target?) {
     self.key = key
     self.flags = flags
+    self.snippetTarget = snippetTarget
   }
 }
 
@@ -334,7 +340,7 @@ public class Keybindings {
 
     // If this app already has a different keybinding, remove it
     if let existingKey = getKeybindingForApp(appPath), existingKey != upperLetter {
-      keybindings.removeValue(forKey: existingKey)
+      removeLiveBinding(for: existingKey)
     }
 
     // Clean up window observer if this letter was assigned to a window
@@ -346,9 +352,7 @@ public class Keybindings {
     keybindings[upperLetter] = .appActivation(appPath: appPath)
 
     // Register the keybinding with right command
-    register([KeyPress(key: .character(upperLetter), flags: .maskCmdRight)], feature: .appSwitching) { _ in
-      Self.openBoundApp(appPath)
-    }
+    registerAppShortcut(letter: upperLetter, appPath: appPath)
 
     // Save to disk
     saveKeybindings()
@@ -459,10 +463,30 @@ public class Keybindings {
       stopMonitoringWindow(windowId)
     }
 
-    keybindings.removeValue(forKey: upperLetter)
+    removeLiveBinding(for: upperLetter)
 
     // If it was an app keybinding, update persistence
     saveKeybindings()
+  }
+
+  private func removeLiveBinding(for letter: Character) {
+    guard keybindings.removeValue(forKey: letter) != nil else { return }
+    let press = KeyPress(key: .character(letter), flags: .maskCmdRight)
+    let key = KeyInSequence(press, modifierMask: modifierMask)
+    guard let node = sequenceRoot.children[key] else { return }
+    if node.children.isEmpty {
+      sequenceRoot.children.removeValue(forKey: key)
+    } else {
+      node.action = nil
+      node.sequence = nil
+    }
+  }
+
+  private func registerAppShortcut(letter: Character, appPath: String) {
+    register([KeyPress(key: .character(letter), flags: .maskCmdRight)], feature: .appSwitching) { [weak self] _ in
+      guard self?.keybindings[letter] == .appActivation(appPath: appPath) else { return }
+      Self.openBoundApp(appPath)
+    }
   }
 
   public func getKeybindings() -> [Character: KeybindingAction] {
@@ -623,9 +647,7 @@ public class Keybindings {
           keybindings[upperLetter] = .appActivation(appPath: item.appPath)
 
           // Register the keybinding
-          register([KeyPress(key: .character(upperLetter), flags: .maskCmdRight)], feature: .appSwitching) { _ in
-            Self.openBoundApp(item.appPath)
-          }
+          registerAppShortcut(letter: upperLetter, appPath: item.appPath)
         }
       }
       

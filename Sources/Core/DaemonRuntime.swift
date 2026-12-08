@@ -61,7 +61,7 @@ public enum DaemonRuntime {
     kb.register(seqTdf, feature: .dateSnippets) { seq in
       let df = DateFormatter()
       df.dateFormat = "yyyy-MM-dd"
-      Snippets.expandSnippet(for: seq, insert: df.string(from: Date()))
+      Snippets.expandSnippet(for: seq, insert: df.string(from: Date()), into: seq.first?.snippetTarget)
     }
 
     let seqTds = [
@@ -72,7 +72,7 @@ public enum DaemonRuntime {
     kb.register(seqTds, feature: .dateSnippets) { seq in
       let df = DateFormatter()
       df.dateFormat = "yyMMdd"
-      Snippets.expandSnippet(for: seq, insert: df.string(from: Date()))
+      Snippets.expandSnippet(for: seq, insert: df.string(from: Date()), into: seq.first?.snippetTarget)
     }
 
     kb.register([KeyPress(key: .named(.upArrow), flags: .maskAlphaShift)]) { _ in

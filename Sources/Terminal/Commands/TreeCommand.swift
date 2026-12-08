@@ -225,7 +225,7 @@ struct TreeCommand: AsyncParsableCommand {
       }
       root = window
     } else if let title = title {
-      guard let window = WindowFinder.findWindowAndApp(title: title)?.window else {
+      guard let window = try WindowFinder.uniqueWindowAndApp(title: title)?.window else {
         throw ValidationError("No window found with title '\(title)'")
       }
       root = window

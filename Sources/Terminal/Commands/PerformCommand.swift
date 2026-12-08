@@ -117,14 +117,17 @@ struct PerformCommand: AsyncParsableCommand {
       if wait > 0 {
         sleepSeconds(wait)
       }
-      let processID = try await focusRequestedApp()?.processIdentifier
-      if clear {
-        try KeyEmitter.emit(cmd(.char("a")), to: processID)
-        usleep(20000)
-        try KeyEmitter.emit(Keystroke(.delete), to: processID)
-        usleep(50000)
+      if let target = try await focusRequestedApp() {
+        if clear {
+          try KeyEmitter.emit(cmd(.char("a")), to: target.processIdentifier)
+          usleep(20000)
+          try KeyEmitter.emit(Keystroke(.delete), to: target.processIdentifier)
+          usleep(50000)
+        }
+        try KeyEmitter.emit(items, delay: delay, to: target.processIdentifier)
+      } else {
+        try KeyEmitter.emitToFocusedField(items, delay: delay, clear: clear)
       }
-      try KeyEmitter.emit(items, delay: delay, to: processID)
       return
     }
 
@@ -173,7 +176,7 @@ struct PerformCommand: AsyncParsableCommand {
       }
       root = window
     } else if let titleFilter = title {
-      guard let window = findWindowByTitle(titleFilter) else {
+      guard let window = try WindowFinder.uniqueWindowAndApp(title: titleFilter)?.window else {
         throw ValidationError("No window found with title '\(titleFilter)'")
       }
       root = window
@@ -560,11 +563,6 @@ struct PerformCommand: AsyncParsableCommand {
     }
     return value as? String
   }
-
-  private func findWindowByTitle(_ titleFilter: String) -> AXUIElement? {
-    return WindowFinder.findWindowAndApp(title: titleFilter)?.window
-  }
-
   private func findWindowByPid(_ pidFilter: pid_t) -> AXUIElement? {
     return WindowFinder.findWindowAndApp(pid: pidFilter)?.window
   }

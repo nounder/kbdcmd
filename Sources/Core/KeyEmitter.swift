@@ -188,6 +188,7 @@ public struct KeyEmitter {
     case noEventSource
     case invalidKeyCode(Keystroke.Key)
     case eventCreationFailed
+    case focusChanged
 
     public var description: String {
       switch self {
@@ -197,6 +198,8 @@ public struct KeyEmitter {
         return "Invalid key code for: \(key)"
       case .eventCreationFailed:
         return "Failed to create key event"
+      case .focusChanged:
+        return "Typing stopped because the original text target is unavailable or no longer focused."
       }
     }
   }
@@ -242,10 +245,13 @@ public struct KeyEmitter {
     }
   }
 
-  private static func emitLiteralText(_ text: String, to processID: pid_t?) throws {
+  private static func emitLiteralText(
+    _ text: String, to processID: pid_t?, checkFocus: () throws -> Void
+  ) throws {
     guard !text.isEmpty else { return }
     guard let source = CGEventSource(stateID: .privateState) else { throw EmitError.noEventSource }
     for character in text {
+      try checkFocus()
       guard let keyDown = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
         let keyUp = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false)
       else { throw EmitError.eventCreationFailed }
@@ -260,16 +266,40 @@ public struct KeyEmitter {
   }
 
   public static func emit(_ sequence: KeySequence, delay: Double = 0.05, to processID: pid_t? = nil) throws {
+    try emit(sequence, delay: delay, to: processID, checkFocus: {})
+  }
+
+  public static func emitToFocusedField(
+    _ items: [KeySequence.Item], delay: Double = 0.05, clear: Bool = false
+  ) throws {
+    guard let target = TextInserter.Target.capture() else { throw EmitError.focusChanged }
+    let checkFocus = {
+      guard target.isStillFocused() else { throw EmitError.focusChanged }
+    }
+    if clear {
+      let clearField = KeySequence([
+        .stroke(cmd(.char("a"))), .wait(0.02), .stroke(Keystroke(.delete)), .wait(0.05),
+      ])
+      try emit(clearField, delay: 0, to: target.processID, checkFocus: checkFocus)
+    }
+    try emit(KeySequence(items), delay: delay, to: target.processID, checkFocus: checkFocus)
+  }
+
+  private static func emit(
+    _ sequence: KeySequence, delay: Double, to processID: pid_t?, checkFocus: () throws -> Void
+  ) throws {
     for (index, item) in sequence.items.enumerated() {
       switch item {
       case .stroke(let keystroke):
+        try checkFocus()
         try emit(keystroke, to: processID)
       case .text(let text):
         for char in text {
+          try checkFocus()
           try emit(Keystroke(.char(char)), to: processID)
         }
       case .literalText(let text):
-        try emitLiteralText(text, to: processID)
+        try emitLiteralText(text, to: processID, checkFocus: checkFocus)
       case .wait(let seconds):
         sleepSeconds(seconds)
         continue

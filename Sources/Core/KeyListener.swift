@@ -26,6 +26,7 @@ public class KeyListener {
 
   private var eventTap: KeyboardEventTap?
   private var sequenceBuffer: [KeyPress] = []
+  private var snippetTarget: TextInserter.Target?
   private var lastKeyPressTime: Date = Date()
   private var overlayShowTimer: Timer?
 
@@ -318,6 +319,7 @@ public class KeyListener {
     meetingShortcutInput = TranscribeShortcutInput()
     cancelOverlayShow()
     sequenceBuffer.removeAll()
+    snippetTarget = nil
     DistributedNotificationCenter.default().removeObserver(self)
     stopCapsLockMonitoring()
   }
@@ -497,6 +499,7 @@ public class KeyListener {
 
   func shortcutFeatureDidChange(_ feature: ShortcutFeature, isEnabled: Bool) {
     sequenceBuffer.removeAll()
+    snippetTarget = nil
     guard !isEnabled else { return }
     if feature == .appSwitching { cancelOverlayShow() }
     OverlayManager.shared.hideOverlay(for: feature)
@@ -564,28 +567,45 @@ public class KeyListener {
     }
     lastKeyPressTime = currentTime
 
+    if sequenceBuffer.isEmpty {
+      snippetTarget = nil
+    } else if snippetTarget?.isStillFocused() == false {
+      snippetTarget = nil
+    }
     sequenceBuffer.append(KeyPress(key: key, flags: flags))
 
     let result = Keybindings.shared.matchSequence(sequenceBuffer)
 
     switch result {
     case .complete(let action, let sequence, let consume):
+      let target = snippetTarget
+      snippetTarget = nil
       sequenceBuffer.removeAll()
       DispatchQueue.main.async { [weak self] in
         guard self?.eventTap?.isActive == true else { return }
-        action(sequence)
+        var matchedSequence = sequence
+        if let target, let first = matchedSequence.first {
+          matchedSequence[0] = KeyPress(key: first.key, flags: first.flags, snippetTarget: target)
+        }
+        action(matchedSequence)
       }
       // Return consume flag: if consume=true, prevent event from reaching app
       // if consume=false, let the event pass through to the app
       return consume
 
     case .partial:
+      if sequenceBuffer.count == 1, ShortcutFeature.dateSnippets.isEnabled,
+        flags.isDisjoint(with: [.maskCommand, .maskControl, .maskAlternate, .maskCmdRight])
+      {
+        snippetTarget = TextInserter.Target.capture()
+      }
       // Waiting for more keys in sequence, don't consume event
       return false
 
     case .noMatch:
       // Not a sequence, reset and let key through
       sequenceBuffer.removeAll()
+      snippetTarget = nil
       return false
     }
   }
