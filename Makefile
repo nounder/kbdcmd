@@ -31,7 +31,7 @@ setup-regrant: install
 	tccutil reset Accessibility org.libred.kbdcmd
 	tccutil reset Microphone org.libred.kbdcmd
 	tccutil reset ScreenCapture org.libred.kbdcmd
-	open /Applications/Kbdcmd.app --args --request-accessibility
+	open /Applications/Kbdcmd.app
 
 update:
 	KBDCMD_REQUIRE_CERT=1 ./bundle.sh

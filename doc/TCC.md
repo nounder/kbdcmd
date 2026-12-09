@@ -80,7 +80,7 @@ This is the only way to refresh the csreq without using command-line tools.
 
 1. Open System Settings > Privacy & Security > Accessibility
 2. Find the app and click the minus (-) button to remove it
-3. Restart the app (it will prompt for permission again)
+3. Restart Kbdcmd, click **Open System Settings** in its setup window, then use **+** to add `Kbdcmd.app` from Applications
 
 ### Revoke CLI access
 
@@ -91,7 +91,7 @@ The `make reset-permissions` target resets Accessibility for the menu bar app us
 
 ### For Developers: tccutil
 
-Reset permission for a specific bundle ID (forces fresh prompt on next launch):
+Reset permission for a specific bundle ID before reopening Kbdcmd and granting access again.
 
 ```bash
 tccutil reset Accessibility com.example.app

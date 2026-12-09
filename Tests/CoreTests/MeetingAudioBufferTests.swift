@@ -51,6 +51,26 @@ struct MeetingAudioBufferTests {
     #expect(buffer.snapshot(finishing: true).tracks == snapshot.tracks)
   }
 
+  @Test func measuresInteriorCaptureGapsUsingPacketTimestamps() {
+    var buffer = MeetingAudioBuffer(measuresCoverage: true)
+    append(Array(repeating: 0.1, count: 160), from: .call, to: &buffer, at: 10_000)
+    append(Array(repeating: 0.1, count: 80), from: .call, to: &buffer, at: 10_320)
+    append(Array(repeating: 0.1, count: 40), from: .call, to: &buffer, at: 10_160)
+    append(Array(repeating: 0, count: 100), from: .microphone, to: &buffer, at: 10_100)
+    let first = buffer.snapshot(finishing: true)
+    #expect(first.coverage[.call]?.packetCount == 3)
+    #expect(first.coverage[.call]?.gapFrames == 120)
+    #expect(first.coverage[.microphone]?.packetCount == 1)
+    #expect(first.coverage[.microphone]?.gapFrames == 0)
+
+    buffer.consume(first.frameCount)
+    append(Array(repeating: 0.25, count: 160), from: .microphone, to: &buffer, at: 10_400)
+    let second = buffer.snapshot(finishing: true)
+    #expect(second.coverage[.call]?.packetCount == 0)
+    #expect(second.coverage[.microphone]?.packetCount == 1)
+    #expect(second.coverage[.microphone]?.gapFrames == 0)
+  }
+
   @Test func keepsElapsedTimeAcrossCommitsAndResumedCapture() {
     let rate = MeetingAudioBuffer.sampleRate
     var buffer = MeetingAudioBuffer()

@@ -13,9 +13,9 @@ Build from source on macOS 15 or later with Xcode or the Xcode Command Line Tool
 make setup
 ```
 
-`make setup` builds, installs, and opens `/Applications/Kbdcmd.app`. Grant Accessibility access when prompted so Kbdcmd can listen for shortcuts and control windows.
+`make setup` builds, installs, and opens `/Applications/Kbdcmd.app`. In Kbdcmd’s setup window, click **Open System Settings** and enable Accessibility access. If Kbdcmd is missing from the list, click **+** and add `Kbdcmd.app` from Applications.
 
-To refresh permissions for an ad hoc build, run `SIGN_IDENTITY=- make setup-regrant`. It installs the new build and clears Kbdcmd’s Accessibility, Microphone, and Screen & System Audio Recording decisions. Kbdcmd requests Accessibility when it opens and audio permissions when you start recording. If macOS asks you to reopen Kbdcmd after granting access, reopen the installed app directly.
+To refresh permissions for an ad hoc build, run `SIGN_IDENTITY=- make setup-regrant`. It installs the new build and clears Kbdcmd’s Accessibility, Microphone, and Screen & System Audio Recording decisions. Use **Open System Settings** in Kbdcmd’s setup window to restore Accessibility access. Kbdcmd requests audio permissions when you start recording. If macOS asks you to reopen Kbdcmd after granting access, reopen the installed app directly.
 
 For repeated local updates, run `make signing-cert` once, then `KBDCMD_REQUIRE_CERT=1 make setup`. The script generates a nonexportable private key in your login keychain and trusts the certificate for code signing by your macOS user account. Choose **Allow** if Keychain asks to sign the certificate, then approve the certificate trust prompt. Choose **Allow** each time Keychain asks to use the key during a build.
 

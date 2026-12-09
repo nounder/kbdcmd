@@ -56,7 +56,7 @@ struct MeetingTranscriptLineTests {
     let call = line(.call, "Okay, I’ll send the draft tomorrow.", 4...28)
     let echo = line(.microphone, "okay I'll send the draft tomorrow.", 10...35)
     let reply = line(.microphone, "Sounds good.", 36...42)
-    let filtered = MeetingTranscriptLine.removingPlaybackEcho([echo, reply, call])
+    let filtered = removeEcho([echo, reply, call])
     #expect(filtered == [reply, call])
     #expect(MeetingTranscriptLine.chronological(filtered) == [call, reply])
   }
@@ -67,26 +67,98 @@ struct MeetingTranscriptLineTests {
     let call = line(.call, "I will send the draft tomorrow.", 18...38)
     let later = line(.microphone, "I will send the draft tomorrow.", 44...64)
     let lines = [farewell, quickReply, call, later]
-    #expect(MeetingTranscriptLine.removingPlaybackEcho(lines) == lines)
+    #expect(removeEcho(lines) == lines)
   }
 
   @Test func keepsOneShortMicrophoneReplyWhenAnEarlierCopyOverlapsPlayback() {
     let call = line(.call, "See ya.", 5...11)
     let echo = line(.microphone, "See ya.", 7...13)
     let reply = line(.microphone, "See ya!", 15...21)
-    #expect(MeetingTranscriptLine.removingPlaybackEcho([call, echo, reply]) == [call, reply])
+    #expect(removeEcho([call, echo, reply]) == [call, reply])
   }
 
   @Test func keepsSpeechThatClearlyStartedAtTheMicrophone() {
     let original = line(.microphone, "I will send the draft tomorrow.", 10...30)
     let playback = line(.call, "I will send the draft tomorrow.", 15...35)
-    #expect(MeetingTranscriptLine.removingPlaybackEcho([playback, original]) == [playback, original])
+    #expect(removeEcho([playback, original]) == [playback, original])
+  }
+
+  @Test func removesPlaybackFromTheStartOfAMixedMicrophoneLine() {
+    let playback = line(.call, "And this is what makes timing the market so difficult.", 4...37)
+    let mixed = line(.microphone,
+      "And this is what makes time in the market. Yeah, I don't know, it doesn't work.", 5...60)
+    let lines = removeEcho([playback, mixed])
+    #expect(lines.map(\.formattedText) == [playback.formattedText, "You: Yeah, I don't know, it doesn't work."])
+    #expect(lines.last?.encoderFrame == mixed.words[9].frame)
+  }
+
+  @Test func removesAPlaybackFragmentThatStartsLateInTheSpeakerLine() {
+    let playback = line(.call,
+      "We all have an idea of where it might be, but we don't actually know.", 4...79)
+    let echo = line(.microphone, "We don't actually know.", 63...81)
+    let reply = line(.microphone, "Right?", 83...84)
+    #expect(removeEcho([playback, echo, reply]) == [playback, reply])
+  }
+
+  @Test func matchesPlaybackSplitAcrossSpeakerLines() {
+    let opening = line(.call, "And", 2...2)
+    let ending = line(.call, "no one really knows where the bottom is, right?", 6...30)
+    let echo = line(.microphone, "And no one really knows where the bottom is.", 4...30)
+    #expect(removeEcho([opening, ending, echo]) == [opening, ending])
+  }
+
+  @Test func removesAPlaybackCopyWithALeadingRecognitionDifference() {
+    let playback = line(.call, "For why, but that's why I'm saying let the data speak for itself.", 6...44)
+    let echo = line(.microphone, "Or why, but that's why I'm saying let the data speak for itself.", 7...46)
+    #expect(removeEcho([playback, echo]) == [playback])
+  }
+
+  @Test func matchesPlaybackFromThePreviousCommit() {
+    var filter = MeetingTranscriptEchoFilter()
+    let playback = line(.call, "We're watching Bitcoin drop.", 91...99)
+    let previewOnly = line(.call, "Let the data speak for itself.", 95...105)
+    let echo = line(.microphone, "We're watching Bitcoin drop.", 1...9)
+    let onlyPreviewMatched = line(.microphone, "Let the data speak for itself.", 4...14)
+    #expect(filter.removeEcho(from: [playback], committedFrames: 100) == [playback])
+    #expect(filter.removeEcho(from: [previewOnly]) == [previewOnly])
+    #expect(filter.removeEcho(from: [echo, onlyPreviewMatched], startingAt: 100) == [onlyPreviewMatched])
+  }
+
+  @Test func keepsGenuineWordsBetweenTwoEchoedPhrases() {
+    let opening = line(.call, "The opening statement was clear.", 1...13)
+    let ending = line(.call, "Let's cover the next topic.", 39...52)
+    let mixed = line(.microphone,
+      "The opening statement was clear. I have something else to add. Let's cover the next topic.", 2...53)
+    let lines = removeEcho([opening, ending, mixed])
+    #expect(lines.map(\.formattedText) == [opening.formattedText, ending.formattedText, "You: I have something else to add."])
+  }
+
+  @Test func keepsShortRepliesAcrossPauses() {
+    let responses = ["Right?", "Absolutely.", "Maybe.", "Sure."]
+    let call = responses.enumerated().map { index, text in
+      line(.call, text, (index * 24)...(index * 24 + 1))
+    }
+    let microphone = responses.enumerated().map { index, text in
+      line(.microphone, text, (index * 24 + 2)...(index * 24 + 3))
+    }
+    #expect(removeEcho(call + microphone) == call + microphone)
+  }
+
+  private func removeEcho(_ lines: [MeetingTranscriptLine]) -> [MeetingTranscriptLine] {
+    var filter = MeetingTranscriptEchoFilter()
+    return filter.removeEcho(from: lines)
   }
 
   private func line(
     _ source: MeetingAudioSource, _ text: String, _ span: ClosedRange<Int>
   ) -> MeetingTranscriptLine {
-    MeetingTranscriptLine(
+    var line = MeetingTranscriptLine(
       source: source, text: text, encoderFrame: span.lowerBound, lastEncoderFrame: span.upperBound)
+    let words = text.split(whereSeparator: \.isWhitespace)
+    line.words = words.enumerated().map { index, text in
+      let frame = span.lowerBound + (span.upperBound - span.lowerBound) * index / max(1, words.count - 1)
+      return MeetingTranscriptLine.Word(text: String(text), frame: frame, lastFrame: frame)
+    }
+    return line
   }
 }

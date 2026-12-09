@@ -5,9 +5,11 @@ import SwiftUI
 final class MeetingTranscriptWindow {
   private var panel: NSPanel?
   private var keyboardMonitor: Any?
+  private var closeObserver: NSObjectProtocol?
 
   deinit {
     if let keyboardMonitor { NSEvent.removeMonitor(keyboardMonitor) }
+    if let closeObserver { NotificationCenter.default.removeObserver(closeObserver) }
   }
 
   func show(meeting: MeetingTranscription) {
@@ -24,10 +26,7 @@ final class MeetingTranscriptWindow {
       styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
       backing: .buffered, defer: false)
     panel.title = "Meeting Transcript"
-    panel.titlebarAppearsTransparent = true
-    panel.titlebarSeparatorStyle = .line
-    panel.backgroundColor = .clear
-    panel.isOpaque = false
+    DesktopWindowChrome.apply(to: panel)
     panel.isFloatingPanel = true
     panel.level = .floating
     panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
@@ -44,6 +43,11 @@ final class MeetingTranscriptWindow {
     accessory.view = toggle
     accessory.layoutAttribute = .right
     panel.addTitlebarAccessoryViewController(accessory)
+    closeObserver = NotificationCenter.default.addObserver(
+      forName: NSWindow.willCloseNotification, object: panel, queue: .main
+    ) { [weak meeting] _ in
+      Task { @MainActor in meeting?.echoTest.cancel() }
+    }
     keyboardMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak panel, weak meeting] event in
       guard let panel, let meeting, panel.isKeyWindow, event.window === panel,
         let action = Self.command(for: event, meeting: meeting)

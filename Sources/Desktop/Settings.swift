@@ -210,6 +210,8 @@ class SettingsStore: ObservableObject {
 }
 
 struct SettingsView: View {
+  @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.displayScale) private var displayScale
   @ObservedObject private var settings = SettingsStore.shared
   @ObservedObject private var modelStatus = DictationModelStatus.shared
   @StateObject private var loginItem = LoginItemSettings()
@@ -218,17 +220,19 @@ struct SettingsView: View {
   @State private var showDeleteConfirmation = false
   @State private var operationError: String?
 
+  private var palette: DesktopWindowPalette { DesktopWindowPalette(colorScheme: colorScheme) }
+
   var body: some View {
     ScrollView {
-      VStack(alignment: .leading, spacing: 18) {
+      VStack(alignment: .leading, spacing: 16) {
         settingsGroup("General") {
           launchAtLoginRow
           if let error = loginItem.errorMessage {
             Text(error)
-              .font(.subheadline)
+              .font(.caption)
               .foregroundStyle(.red)
-              .padding(.horizontal, 16)
-              .padding(.bottom, 10)
+              .padding(.horizontal, 14)
+              .padding(.bottom, 8)
           }
         }
 
@@ -284,7 +288,7 @@ struct SettingsView: View {
             }
             .labelsHidden()
             .pickerStyle(.menu)
-            .frame(width: 150)
+            .frame(width: 150, alignment: .trailing)
           }
           .disabled(!settings.dictationEnabled)
           rowDivider
@@ -296,7 +300,7 @@ struct SettingsView: View {
             }
             .labelsHidden()
             .pickerStyle(.menu)
-            .frame(width: 150)
+            .frame(width: 150, alignment: .trailing)
           }
           .disabled(!settings.dictationEnabled)
           rowDivider
@@ -308,7 +312,7 @@ struct SettingsView: View {
             }
             .labelsHidden()
             .pickerStyle(.menu)
-            .frame(width: 150)
+            .frame(width: 150, alignment: .trailing)
           }
           .disabled(!settings.dictationEnabled)
           rowDivider
@@ -325,7 +329,7 @@ struct SettingsView: View {
             }
             .labelsHidden()
             .pickerStyle(.menu)
-            .frame(width: 150)
+            .frame(width: 150, alignment: .trailing)
             Button {
               settings.refreshMicrophones()
             } label: {
@@ -353,44 +357,43 @@ struct SettingsView: View {
             }
             .labelsHidden()
             .pickerStyle(.menu)
-            .frame(width: 150)
+            .frame(width: 150, alignment: .trailing)
             .disabled(!settings.dictationEnabled || !canSetModelUnloadDelay)
           }
         }
 
         settingsGroup("Custom vocabulary") {
           VStack(alignment: .leading, spacing: 8) {
-            Text("Hotwords")
-              .font(.body)
-            Text("Help dictation recognize words it often gets wrong, such as “Kbdcmd” or a teammate’s name. Enter one word or phrase per line.")
-              .font(.subheadline)
-              .foregroundStyle(.secondary)
-              .fixedSize(horizontal: false, vertical: true)
+            rowLabel(
+              "Hotwords",
+              detail: "Help dictation recognize words it often gets wrong, such as “Kbdcmd” or a teammate’s name. Enter one word or phrase per line."
+            )
             TextEditor(text: $settings.hotwordsText)
-              .font(.body)
               .accessibilityLabel("Hotwords")
               .scrollContentBackground(.hidden)
               .padding(8)
               .frame(height: 90)
-              .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+              .background(palette.insetFill, in: RoundedRectangle(cornerRadius: 8))
               .overlay {
                 RoundedRectangle(cornerRadius: 8)
-                  .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
+                  .strokeBorder(palette.separator, lineWidth: 1 / displayScale)
               }
             if let error = settings.hotwordError {
               Text(error)
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(palette.secondaryText)
             }
           }
-          .padding(16)
+          .padding(.horizontal, 14)
+          .padding(.vertical, 10)
           rowDivider
           VStack(alignment: .leading, spacing: 8) {
             HStack {
               Text("Recognition strength")
               Spacer()
               Text(recognitionStrengthLabel)
-                .foregroundStyle(.secondary)
+                .font(.caption)
+                .foregroundStyle(palette.secondaryText)
             }
             Slider(value: $settings.hotwordBoost, in: 0.5...8)
               .accessibilityValue(recognitionStrengthLabel)
@@ -402,19 +405,24 @@ struct SettingsView: View {
               Text("Aggressive")
             }
             .font(.caption)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(palette.secondaryText)
             Text("Higher strength favors your hotwords more, but can insert them when you said something else.")
-              .font(.subheadline)
-              .foregroundStyle(.secondary)
+              .font(.caption)
+              .foregroundStyle(palette.secondaryText)
           }
-          .padding(16)
+          .padding(.horizontal, 14)
+          .padding(.vertical, 10)
         }
       }
-      .padding(20)
+      .padding(.horizontal, 15)
+      .padding(.vertical, 12)
       .frame(maxWidth: .infinity, alignment: .leading)
     }
+    .font(.callout)
+    .controlSize(.small)
     .frame(width: 600, height: 660)
-    .background(Color(nsColor: .controlBackgroundColor))
+    .clipped()
+    .background { DesktopWindowSurface().ignoresSafeArea() }
     .onAppear {
       modelStatus.refresh()
       settings.refreshMicrophones()
@@ -451,12 +459,10 @@ struct SettingsView: View {
         Button("Switch to menu bar app…") { showStartupSwitchConfirmation = true }
           .fixedSize()
       } else {
-        Toggle("Launch at login", isOn: Binding(
+        settingsSwitch("Launch at login", isOn: Binding(
           get: { loginItem.isRegistered },
           set: { loginItem.setRegistered($0) }
         ))
-        .labelsHidden()
-        .toggleStyle(.switch)
         .disabled(loginItem.legacyInstallation == .unrecognized && !loginItem.isRegistered)
       }
     }
@@ -501,50 +507,61 @@ struct SettingsView: View {
   private func settingsGroup<Content: View>(
     _ title: String, @ViewBuilder content: () -> Content
   ) -> some View {
-    VStack(alignment: .leading, spacing: 10) {
+    VStack(alignment: .leading, spacing: 8) {
       Text(title)
-        .font(.headline)
-        .padding(.leading, 12)
+        .fontWeight(.semibold)
+        .accessibilityAddTraits(.isHeader)
+        .padding(.leading, 14)
       VStack(spacing: 0, content: content)
-        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12))
+        .background(palette.insetFill, in: RoundedRectangle(cornerRadius: 12))
     }
     .frame(maxWidth: .infinity, alignment: .leading)
   }
 
   private var rowDivider: some View {
-    Divider().padding(.leading, 16)
+    Rectangle()
+      .fill(palette.separator)
+      .frame(height: 1 / displayScale)
+      .padding(.leading, 14)
   }
 
   private func settingRow<Control: View>(
     _ title: String, detail: String? = nil, @ViewBuilder control: () -> Control
   ) -> some View {
-    HStack(alignment: .center, spacing: 12) {
-      VStack(alignment: .leading, spacing: 3) {
-        Text(title)
-          .font(.body)
-        if let detail {
-          Text(detail)
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-        }
-      }
-      .frame(maxWidth: .infinity, alignment: .leading)
+    HStack(spacing: 10) {
+      rowLabel(title, detail: detail)
+        .frame(maxWidth: .infinity, alignment: .leading)
       HStack(spacing: 8, content: control)
     }
-    .padding(.horizontal, 16)
-    .padding(.vertical, 10)
+    .padding(.horizontal, 14)
+    .padding(.vertical, 8)
     .frame(maxWidth: .infinity)
+  }
+
+  private func rowLabel(_ title: String, detail: String?) -> some View {
+    VStack(alignment: .leading, spacing: 5) {
+      Text(title)
+      if let detail {
+        Text(detail)
+          .font(.caption)
+          .foregroundStyle(palette.secondaryText)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+    }
   }
 
   private func toggleRow(
     _ title: String, detail: String? = nil, isOn: Binding<Bool>
   ) -> some View {
     settingRow(title, detail: detail) {
-      Toggle(title, isOn: isOn)
-        .labelsHidden()
-        .toggleStyle(.switch)
+      settingsSwitch(title, isOn: isOn)
     }
+  }
+
+  private func settingsSwitch(_ title: String, isOn: Binding<Bool>) -> some View {
+    Toggle(title, isOn: isOn)
+      .toggleStyle(.switch)
+      .labelsHidden()
   }
 
   private var recognitionStrengthLabel: String {
@@ -620,7 +637,6 @@ struct SettingsView: View {
     }
     .lineLimit(1)
     .fixedSize(horizontal: true, vertical: false)
-    .frame(height: 24)
   }
 
   @ViewBuilder
@@ -629,7 +645,8 @@ struct SettingsView: View {
     case .notDownloaded:
       HStack {
         Text(hasModelFiles ? "Download incomplete" : "Not downloaded (~500 MB)")
-          .foregroundStyle(.secondary)
+          .font(.caption)
+          .foregroundStyle(palette.secondaryText)
         Button("Download") { downloadModel() }
       }
     case .preparingDownload:
@@ -639,7 +656,8 @@ struct SettingsView: View {
     case .notLoaded:
       HStack {
         Text("Unloaded")
-          .foregroundStyle(.secondary)
+          .font(.caption)
+          .foregroundStyle(palette.secondaryText)
         Button("Load") { load() }
           .disabled(!settings.dictationEnabled)
       }
@@ -651,7 +669,8 @@ struct SettingsView: View {
       HStack(spacing: 6) {
         Circle().fill(.green).frame(width: 8, height: 8)
         Text("Loaded")
-          .foregroundStyle(.secondary)
+          .font(.caption)
+          .foregroundStyle(palette.secondaryText)
         Button("Unload") {
           Task { await ParakeetTranscriber.shared.unloadIfIdle() }
         }
@@ -663,8 +682,10 @@ struct SettingsView: View {
 
   private func modelProgress(_ message: String) -> some View {
     HStack {
-      ProgressView().controlSize(.small)
-      Text(message).foregroundStyle(.secondary)
+      ProgressView()
+      Text(message)
+        .font(.caption)
+        .foregroundStyle(palette.secondaryText)
     }
   }
 

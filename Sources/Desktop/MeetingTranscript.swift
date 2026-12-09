@@ -5,6 +5,7 @@ import SwiftUI
 @MainActor
 final class MeetingTranscription: ObservableObject {
   private static let timestampsKey = "meetingTranscript.showTimestamps"
+  private static let lastApplicationKey = "meetingTranscript.lastApplication"
 
   enum Phase {
     case idle, preparing, transcribing, pausing, paused, resuming, finishing
@@ -43,6 +44,7 @@ final class MeetingTranscription: ObservableObject {
     didSet { UserDefaults.standard.set(showsTimestamps, forKey: Self.timestampsKey) }
   }
   let meters = MeetingAudioMeters()
+  let echoTest = MeetingEchoTest()
 
   private var task: Task<Void, Never>?
   private var meterTask: Task<Void, Never>?
@@ -58,8 +60,34 @@ final class MeetingTranscription: ObservableObject {
     return microphone
   }
 
+  func refreshApplicationSelection(from applications: [NSRunningApplication]) {
+    guard phase == .idle else { return }
+    if let selected = selectedApplication, !selected.isTerminated,
+      applications.contains(where: { $0 == selected && $0.launchDate == selected.launchDate })
+    {
+      return
+    }
+
+    let defaults = UserDefaults.standard
+    guard let lastApplication = defaults.dictionary(forKey: Self.lastApplicationKey) as? [String: String] else {
+      selectedApplication = nil
+      return
+    }
+    let matches = applications.filter {
+      !$0.isTerminated && Self.applicationIdentity($0) == lastApplication
+    }
+    selectedApplication = matches.count == 1 ? matches.first : nil
+  }
+
+  private static func applicationIdentity(_ application: NSRunningApplication) -> [String: String]? {
+    guard let url = application.bundleURL ?? application.executableURL else { return nil }
+    var identity = ["path": url.standardizedFileURL.resolvingSymlinksInPath().path]
+    identity["bundleIdentifier"] = application.bundleIdentifier
+    return identity
+  }
+
   func startSelectedApplication() {
-    guard phase == .idle, let application = selectedApplication else { return }
+    guard phase == .idle, !echoTest.isRunning, let application = selectedApplication else { return }
     guard !application.isTerminated else {
       selectedApplication = nil
       error = "The selected app has closed. Select it again to start capture."
@@ -121,6 +149,21 @@ final class MeetingTranscription: ObservableObject {
     self.capture = capture
     task = Task {
       let transcriber = ParakeetTranscriber.shared
+      let savedDelays = session.microphoneUID == nil ? [:] : MeetingEchoCalibrationStore().delays
+      var verifiedRoute: MeetingEchoRoute?
+      var routeChanged = false
+      func preferredEchoDelay() -> Int? {
+        guard !savedDelays.isEmpty, !routeChanged, let uid = session.microphoneUID else { return nil }
+        let route = MeetingEchoRoute.current(application: session.application, microphoneUID: uid)
+        if let verifiedRoute, verifiedRoute != route {
+          // A buffer may contain audio from a previous or unidentified speaker.
+          routeChanged = true
+          return nil
+        }
+        guard let route else { return nil }
+        verifiedRoute = route
+        return savedDelays[route]
+      }
       await transcriber.setMeetingActive(true)
       do {
         try Task.checkCancellation()
@@ -130,6 +173,9 @@ final class MeetingTranscription: ObservableObject {
           application: session.application, microphoneUID: session.microphoneUID)
         try Task.checkCancellation()
 
+        if !resuming {
+          UserDefaults.standard.set(Self.applicationIdentity(session.application), forKey: Self.lastApplicationKey)
+        }
         previousTranscript = nil
         preview = []
         phase = .transcribing
@@ -149,7 +195,8 @@ final class MeetingTranscription: ObservableObject {
           let audio = capture.snapshot(finishing: false)
           if audio.frameCount > 0 && audio.revision != previousRevision {
             previousRevision = audio.revision
-            let update = try await transcriber.transcribeMeetingAudio(audio, finishing: false)
+            let update = try await transcriber.transcribeMeetingAudio(
+              audio, finishing: false, preferredEchoDelaySamples: preferredEchoDelay())
             if update.consumedFrames > 0 {
               capture.consume(update.consumedFrames)
               append(update.lines)
@@ -167,7 +214,8 @@ final class MeetingTranscription: ObservableObject {
         await captureStopTask?.value
         var audio = capture.snapshot(finishing: true)
         while audio.frameCount > 0 {
-          let update = try await transcriber.transcribeMeetingAudio(audio, finishing: true)
+          let update = try await transcriber.transcribeMeetingAudio(
+            audio, finishing: true, preferredEchoDelaySamples: preferredEchoDelay())
           capture.consume(update.consumedFrames)
           append(update.lines)
           preview = []
@@ -275,10 +323,19 @@ final class MeetingAudioMeters: ObservableObject {
 }
 
 struct MeetingTranscriptView: View {
+  private struct EchoTestTarget: Identifiable {
+    let application: NSRunningApplication
+    var id: pid_t { application.processIdentifier }
+  }
+
   @ObservedObject var meeting: MeetingTranscription
   @State private var applications: [NSRunningApplication] = []
+  @State private var echoTestTarget: EchoTestTarget?
   @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.displayScale) private var displayScale
   @ScaledMetric(relativeTo: .caption) private var timestampGlyphWidth = 7.0
+
+  private var palette: DesktopWindowPalette { DesktopWindowPalette(colorScheme: colorScheme) }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
@@ -302,15 +359,27 @@ struct MeetingTranscriptView: View {
     .font(.callout)
     .controlSize(.small)
     .frame(maxWidth: .infinity, maxHeight: .infinity)
-    .background {
-      Rectangle().fill(.ultraThinMaterial).ignoresSafeArea()
-    }
+    .background { DesktopWindowSurface().ignoresSafeArea() }
     .onAppear(perform: refreshApplications)
     .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
       if meeting.phase == .idle { refreshApplications() }
     }
+    .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didLaunchApplicationNotification)
+      .receive(on: RunLoop.main)) { _ in
+      if meeting.phase == .idle { refreshApplications() }
+    }
+    .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didTerminateApplicationNotification)
+      .receive(on: RunLoop.main)) { _ in
+      if meeting.phase == .idle { refreshApplications() }
+    }
     .onChange(of: meeting.phase) { _, phase in
       if phase == .idle { refreshApplications() }
+    }
+    .sheet(item: $echoTestTarget, onDismiss: {
+      meeting.echoTest.cancel()
+      meeting.echoTest.clear()
+    }) { target in
+      MeetingEchoTestView(test: meeting.echoTest, application: target.application)
     }
   }
 
@@ -329,7 +398,7 @@ struct MeetingTranscriptView: View {
       }
       Text("Captures the whole app. Muting in Meet leaves Kbdcmd’s microphone on.")
         .font(.caption)
-        .foregroundStyle(Color.primary.opacity(0.76))
+        .foregroundStyle(palette.secondaryText)
         .fixedSize(horizontal: false, vertical: true)
     }
   }
@@ -353,7 +422,7 @@ struct MeetingTranscriptView: View {
           Text(paused ? "Paused" : "Listening")
         }
       }
-      .foregroundStyle(.secondary)
+      .foregroundStyle(palette.secondaryText)
       .fixedSize(horizontal: true, vertical: false)
     }
     .font(.caption)
@@ -379,7 +448,7 @@ struct MeetingTranscriptView: View {
       .frame(maxHeight: .infinity)
     } else {
       Text("The transcript will appear here.")
-        .foregroundStyle(.secondary)
+        .foregroundStyle(palette.secondaryText)
         .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -406,7 +475,7 @@ struct MeetingTranscriptView: View {
         HStack(alignment: .firstTextBaseline, spacing: 9) {
           Text(line.timestamp)
             .font(.caption.monospacedDigit())
-            .foregroundStyle(.secondary)
+            .foregroundStyle(palette.secondaryText)
             .lineLimit(1)
             .frame(width: timeWidth, alignment: .leading)
           Text(attributedLine(line))
@@ -443,8 +512,12 @@ struct MeetingTranscriptView: View {
     }
     .padding(.horizontal, 14)
     .padding(.vertical, 10)
-    .background(Color.primary.opacity(0.045))
-    .overlay(alignment: .top) { Divider() }
+    .background(palette.insetFill)
+    .overlay(alignment: .top) {
+      Rectangle()
+        .fill(palette.separator)
+        .frame(height: 1 / displayScale)
+    }
   }
 
   private var actions: some View {
@@ -453,6 +526,13 @@ struct MeetingTranscriptView: View {
         .disabled(!meeting.hasTranscript)
       Spacer()
       if meeting.phase == .idle {
+        Button("Test echo setup…") {
+          guard let application = meeting.selectedApplication, !meeting.echoTest.isRunning else { return }
+          meeting.echoTest.clear()
+          echoTestTarget = EchoTestTarget(application: application)
+        }
+        .disabled(meeting.selectedApplication == nil)
+        .help("Measure the selected app’s playback and your microphone for echo.")
         Button("Start", action: meeting.startSelectedApplication)
         .buttonStyle(.borderedProminent)
         .disabled(meeting.selectedApplication == nil)
@@ -481,13 +561,7 @@ struct MeetingTranscriptView: View {
     }.sorted {
       ($0.localizedName ?? "").localizedStandardCompare($1.localizedName ?? "") == .orderedAscending
     }
-    if meeting.phase == .idle, let selected = meeting.selectedApplication,
-      selected.isTerminated || !applications.contains(where: {
-        $0 == selected && $0.launchDate == selected.launchDate
-      })
-    {
-      meeting.selectedApplication = nil
-    }
+    meeting.refreshApplicationSelection(from: applications)
   }
 }
 
@@ -509,7 +583,7 @@ private struct MeetingWaveforms: View {
     return HStack(spacing: 8) {
       Text(source.label)
         .font(.caption.bold())
-        .foregroundStyle(frozen ? Color.secondary : tint)
+        .foregroundStyle(frozen ? DesktopWindowPalette(colorScheme: colorScheme).secondaryText : tint)
       WaveformBars(levels: meters.levels(for: source), frozen: frozen, tint: tint)
     }
   }

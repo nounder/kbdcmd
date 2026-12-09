@@ -10,6 +10,7 @@ public actor ParakeetTranscriber {
   private var hotwordBias: TdtHotwordBias?
   private var sessionActive = false
   private var meetingActive = false
+  private var meetingEchoFilter = MeetingTranscriptEchoFilter()
   private var idleUnloadTask: Task<Void, Never>?
   private var isInUse: Bool { sessionActive || meetingActive }
 
@@ -71,6 +72,7 @@ public actor ParakeetTranscriber {
   }
 
   public func setMeetingActive(_ active: Bool) {
+    if meetingActive != active { meetingEchoFilter = MeetingTranscriptEchoFilter() }
     meetingActive = active
     DictationModelStatus.shared.setInUse(isInUse)
     scheduleIdleUnload()
@@ -230,7 +232,7 @@ public actor ParakeetTranscriber {
   }
 
   public func transcribeMeetingAudio(
-    _ audio: MeetingAudioWindow, finishing: Bool
+    _ audio: MeetingAudioWindow, finishing: Bool, preferredEchoDelaySamples: Int? = nil
   ) throws -> (lines: [MeetingTranscriptLine], consumedFrames: Int) {
     defer { scheduleIdleUnload() }
     guard let models else {
@@ -245,7 +247,7 @@ public actor ParakeetTranscriber {
     if let microphone = tracks[.microphone], let playback = tracks[.call] {
       tracks[.microphone] = MeetingEchoSuppressor.suppress(
         microphone[...], playback: playback, history: audio.playbackHistory,
-        microphoneHistory: audio.microphoneHistory)
+        microphoneHistory: audio.microphoneHistory, preferredDelaySamples: preferredEchoDelaySamples)
     }
     let activeTracks = MeetingAudioSource.allCases.compactMap { tracks[$0] }
     guard let primary = activeTracks.first else { return ([], 0) }
@@ -262,9 +264,13 @@ public actor ParakeetTranscriber {
       let hypothesis = try decodeChunk(Array(track), models: models, state: &state, isLastChunk: true)
       lines += MeetingTranscriptLine.lines(from: hypothesis, source: source, tokenizer: models.tokenizer)
     }
-    var turns = MeetingTranscriptLine.chronological(MeetingTranscriptLine.removingPlaybackEcho(lines))
+    let committedFrames = committed && meetingActive ? cut / ParakeetConstants.samplesPerEncoderFrame : 0
+    let filtered = meetingEchoFilter.removeEcho(
+      from: lines, startingAt: audio.firstEncoderFrame, committedFrames: committedFrames)
+    var turns = MeetingTranscriptLine.chronological(filtered)
     for index in turns.indices {
       turns[index].elapsedSample = audio.elapsedSample(atEncoderFrame: turns[index].encoderFrame)
+      turns[index].words = []
     }
     return (turns, committed ? cut : 0)
   }

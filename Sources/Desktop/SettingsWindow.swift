@@ -15,6 +15,7 @@ final class SettingsWindowPresentation {
 
   func attach(to window: NSWindow) {
     self.window = window
+    DesktopWindowChrome.apply(to: window)
     raiseWindowIfRequested()
   }
 

@@ -100,7 +100,7 @@ struct AccessibilityPermissionView: View {
       if !permissionGranted {
         VStack(alignment: .leading, spacing: 10) {
           StepRow(number: 1, text: "Click \"Open System Settings\" below")
-          StepRow(number: 2, text: "Find Kbdcmd in the list")
+          StepRow(number: 2, text: "Find Kbdcmd in the list", hint: "If it’s missing, click + and select Kbdcmd.app.")
           StepRow(number: 3, text: "Toggle it ON", hint: "If already enabled, remove with − and re-add")
         }
         .padding(.horizontal, 8)
@@ -166,7 +166,7 @@ struct StepRow: View {
         if let hint = hint {
           Text(hint)
             .font(.caption)
-            .foregroundStyle(.tertiary)
+            .foregroundStyle(.secondary)
         }
       }
     }
@@ -239,7 +239,9 @@ struct KbdcmdApp: App {
     Settings {
       SettingsView()
         .background(SettingsWindowReader(presentation: settingsWindow))
+        .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
     }
+    .windowToolbarStyle(.automatic)
   }
 
   private func restartApplication() {
@@ -446,11 +448,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     updatePermissionView()
     window.makeKeyAndOrderFront(nil)
     startPermissionPolling()
-
-    if ProcessInfo.processInfo.arguments.contains("--request-accessibility") {
-      let options: NSDictionary = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true]
-      _ = AXIsProcessTrustedWithOptions(options)
-    }
   }
 
   private func updatePermissionView() {
