@@ -103,4 +103,48 @@ struct ShortcutFeatureTests {
     #expect(KeyListener.keyCodeToString(keyCode: -1, event: event) == nil)
     #expect(KeyListener.keyCodeToString(keyCode: Int.max, event: event) == nil)
   }
+
+  @MainActor @Test func appShortcutMatchesAfterPartialDateSnippet() throws {
+    let features: [ShortcutFeature] = [.appSwitching, .dateSnippets]
+    let defaults = UserDefaults.standard
+    let savedPreferences = features.map { defaults.object(forKey: $0.rawValue) }
+    defer {
+      for (feature, savedPreference) in zip(features, savedPreferences) {
+        defaults.set(savedPreference, forKey: feature.rawValue)
+      }
+    }
+    for feature in features {
+      defaults.set(true, forKey: feature.rawValue)
+    }
+
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let keybindings = Keybindings(configDirectory: directory)
+    DaemonRuntime.registerDefaultKeybindings(in: keybindings)
+    keybindings.assignAppKeybinding(character: "V", appPath: "/Applications/Example.app")
+
+    for prefix in ["t", "td"] {
+      let listener = KeyListener()
+      var time = Date()
+      var snippetStarts = 0
+      func press(_ character: Character, flags: CGEventFlags = []) -> Bool {
+        time.addTimeInterval(0.05)
+        return listener.processKeyPress(.character(character), flags: flags, using: keybindings, at: time) {
+          snippetStarts += 1
+          return nil
+        }
+      }
+
+      for character in prefix {
+        #expect(!press(character))
+      }
+      #expect(snippetStarts == 1)
+      #expect(press("V", flags: [.maskCommand, .maskCmdRight]))
+      #expect(!press("V", flags: [.maskCommand, .maskCmdLeft]))
+      #expect(!press("t"))
+      #expect(!press("d"))
+      #expect(press("f"))
+    }
+  }
 }
