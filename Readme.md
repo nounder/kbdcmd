@@ -79,13 +79,13 @@ With **Clipboard paste**, the transcript replaces the general clipboard contents
 
 ### Model files and memory
 
-The Kbdcmd menu bar menu shows the model status. The **NVIDIA Parakeet TDT v3** row in Settings shows the same status and the available actions:
+Settings shows the full download size and status for **NVIDIA Parakeet TDT v3**, **LocalVQE**, and **LS-EEND AMI**. The Kbdcmd menu bar also shows Parakeet’s status.
 
-- **Load** puts a downloaded model into memory. Starting dictation also loads it when needed.
-- **Unload** frees memory and keeps the downloaded files. The **Unload model** picker controls automatic unloading after inactivity and defaults to five minutes.
+- **Download** shows progress and checks file sizes and SHA-256 checksums against the pinned model revision before installing. Kbdcmd reuses verified files that are already on disk.
+- **Load** puts a downloaded model into memory. **Unload** frees memory and keeps the files on disk. Each model has its own automatic unload delay, which defaults to five minutes.
 - **Delete files…** frees disk space. Use **Download** when you want the model again.
 
-Downloads come from a pinned model revision. Kbdcmd verifies a private snapshot of the compiled model and reuses its path across launches so Core ML can reuse its cached preparation. On volumes that support copy-on-write cloning, the snapshot shares the model’s disk blocks. Other volumes need space for a copy. **Delete files…** also removes the verified snapshots.
+For Parakeet, Kbdcmd verifies a private snapshot of the compiled model and reuses its path across launches so Core ML can reuse its cached preparation. On volumes that support copy-on-write cloning, the snapshot shares the model’s disk blocks. Other volumes need space for a copy. Deleting the Parakeet files also removes its verified snapshots.
 
 When dictation is enabled, Kbdcmd preloads the downloaded model at app launch unless **Unload model** is set to **Immediately**. Turning dictation off disables **Load** and the automatic unload picker. You can still download or delete the files and manually unload a loaded model. If dictation is off when a download finishes, the files are saved and the model stays unloaded.
 
@@ -97,11 +97,15 @@ Press <kbd>Fn</kbd> + <kbd>M</kbd> to open Meeting Transcript. With its window f
 
 Kbdcmd captures playback from the selected app, including audible tabs in the same browser. A meeting uses the microphone selected at the start of the session, including after a pause. Muting yourself in the call leaves Kbdcmd’s microphone on. Kbdcmd uses the captured playback to reduce room echo on the microphone track and filters matching transcript lines that overlap in time. Headphones keep speaker playback out of the microphone and are the most reliable way to keep the two sources separate.
 
-The transcript updates locally as people speak. **You** labels microphone speech and **Speaker** labels speech from the selected app. Each source has its own live waveform in the transcript panel. Everyone heard through the app shares the **Speaker** label. Click **Stop**, then **Copy Transcript** to copy the labeled transcript as plain text. Closing the window keeps the session running, and the menu bar shows a recording icon while capture is active. Kbdcmd does not save the audio or keep a transcript history.
+The transcript updates locally as people speak. **You** labels microphone speech and **Speaker** labels speech from the selected app. Each source has its own live waveform in the transcript panel. By default, everyone heard through the app shares the **Speaker** label. Click **Stop**, then **Copy Transcript** to copy the labeled transcript as plain text. Closing the window keeps the session running, and the menu bar shows a recording icon while capture is active. Kbdcmd does not save the audio or keep a transcript history.
 
 Use **Pause** to stop capturing both sources and keep the transcript so far. **Resume** continues the same transcript with the same sources. Both controls are also available from the menu bar while a session is open.
 
 Turn on **Timestamps** in the title bar to show elapsed recording time beside each turn and include it in copied transcripts. Elapsed time counts only recorded audio.
+
+Before pressing **Start**, try **Neural echo cleanup** with the microphone on, or **Label speakers** to group voices from the selected app as Speaker 1, Speaker 2, and so on. Either experiment can run on its own. Kbdcmd downloads the selected models on first use and runs them locally. Speaker labels are approximate and the transcript uses **Speaker** for uncertain sections. If an optional model fails to load, the meeting can continue with standard processing.
+
+Under **Settings → Meeting Transcript**, manage **LocalVQE** for echo cleanup and **LS-EEND AMI** for speaker labels. A paused transcript keeps its models in use until you stop it.
 
 ### Command line
 

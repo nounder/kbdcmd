@@ -27,17 +27,23 @@ public struct MeetingAudioWindow: Sendable {
   let playbackHistory: [Float]
   let microphoneHistory: [Float]
   let coverage: [MeetingAudioSource: MeetingAudioCoverage]
-  fileprivate let captureStartSample: Int
-  fileprivate let bufferStartSample: Int
+  let captureStartSample: Int
+  let bufferStartSample: Int
   public let frameCount: Int
   public let revision: UInt
+
+  public var endSample: Int { elapsedSample(atOffset: frameCount) }
 
   var firstEncoderFrame: Int { bufferStartSample / ParakeetConstants.samplesPerEncoderFrame }
 
   func elapsedSample(atEncoderFrame frame: Int) -> Int {
     let (offset, overflow) = max(0, frame).multipliedReportingOverflow(by: ParakeetConstants.samplesPerEncoderFrame)
     guard !overflow else { return Int.max }
-    return max(captureStartSample, MeetingAudioBuffer.advance(bufferStartSample, by: offset))
+    return elapsedSample(atOffset: offset)
+  }
+
+  private func elapsedSample(atOffset offset: Int) -> Int {
+    max(captureStartSample, MeetingAudioBuffer.advance(bufferStartSample, by: offset))
   }
 }
 

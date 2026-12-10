@@ -2,6 +2,11 @@ import AppKit
 import Core
 import SwiftUI
 
+enum MeetingTranscriptPreferences {
+  static let neuralEchoKey = "meetingTranscript.neuralEcho"
+  static let speakerLabelsKey = "meetingTranscript.speakerLabels"
+}
+
 @MainActor
 final class MeetingTranscription: ObservableObject {
   private static let timestampsKey = "meetingTranscript.showTimestamps"
@@ -29,15 +34,19 @@ final class MeetingTranscription: ObservableObject {
   }
 
   private struct Session {
+    let id = UUID()
     let application: NSRunningApplication
     let microphoneUID: String?
     let precision: ParakeetEncoderPrecision
+    let processing: MeetingProcessingOptions
   }
 
   @Published private(set) var phase: Phase = .idle
   @Published private(set) var committed: [MeetingTranscriptLine] = []
   @Published private(set) var preview: [MeetingTranscriptLine] = []
   @Published private(set) var error: String?
+  @Published private(set) var processingNotice: String?
+  @Published private(set) var preparingProcessing = false
   @Published var microphone = true
   @Published var selectedApplication: NSRunningApplication?
   @Published var showsTimestamps = UserDefaults.standard.bool(forKey: MeetingTranscription.timestampsKey) {
@@ -95,8 +104,17 @@ final class MeetingTranscription: ObservableObject {
     }
     do {
       let microphoneUID = microphone ? try MicrophoneDevices.selectedUID() : nil
+      let defaults = UserDefaults.standard
+      var processing: MeetingProcessingOptions = []
+      if microphoneUID != nil && defaults.bool(forKey: MeetingTranscriptPreferences.neuralEchoKey) {
+        processing.insert(.neuralEcho)
+      }
+      if defaults.bool(forKey: MeetingTranscriptPreferences.speakerLabelsKey) {
+        processing.insert(.speakerLabels)
+      }
       beginCapture(Session(
-        application: application, microphoneUID: microphoneUID, precision: DictationSettings.encoderPrecision),
+        application: application, microphoneUID: microphoneUID, precision: DictationSettings.encoderPrecision,
+        processing: processing),
         resuming: false)
     } catch {
       self.error = error.localizedDescription
@@ -142,6 +160,7 @@ final class MeetingTranscription: ObservableObject {
       previousTranscript = committed
       committed = []
       preview = []
+      processingNotice = nil
     }
     phase = resuming ? .resuming : .preparing
     self.session = session
@@ -151,23 +170,48 @@ final class MeetingTranscription: ObservableObject {
       let transcriber = ParakeetTranscriber.shared
       let savedDelays = session.microphoneUID == nil ? [:] : MeetingEchoCalibrationStore().delays
       var verifiedRoute: MeetingEchoRoute?
-      var routeChanged = false
+      var canUseSavedDelay = true
+      var neuralRouteChanged = false
       func preferredEchoDelay() -> Int? {
-        guard !savedDelays.isEmpty, !routeChanged, let uid = session.microphoneUID else { return nil }
+        let observesNeuralRoute = session.processing.contains(.neuralEcho) && !neuralRouteChanged
+        guard let uid = session.microphoneUID, (canUseSavedDelay && !savedDelays.isEmpty) || observesNeuralRoute
+        else { return nil }
         let route = MeetingEchoRoute.current(application: session.application, microphoneUID: uid)
         if let verifiedRoute, verifiedRoute != route {
-          // A buffer may contain audio from a previous or unidentified speaker.
-          routeChanged = true
-          return nil
+          canUseSavedDelay = false
+          // A quiet app can have no active output stream. Wait for a known
+          // different route before disabling the neural model.
+          if route != nil { neuralRouteChanged = true }
         }
         guard let route else { return nil }
-        verifiedRoute = route
-        return savedDelays[route]
+        if verifiedRoute == nil { verifiedRoute = route }
+        return canUseSavedDelay ? savedDelays[route] : nil
+      }
+      @MainActor func transcribe(_ audio: MeetingAudioWindow, finishing: Bool) async throws
+        -> (lines: [MeetingTranscriptLine], consumedFrames: Int)
+      {
+        let delay = preferredEchoDelay()
+        let finalWindow = finishing && phase == .finishing && audio.endSample == capture.endSample
+        let update = try await transcriber.transcribeMeetingAudio(
+          audio, finishing: finishing, preferredEchoDelaySamples: delay, processingSessionID: session.id,
+          allowNeuralEcho: !neuralRouteChanged, finishSpeakerTimeline: finalWindow)
+        if !session.processing.isEmpty {
+          var available = await transcriber.meetingProcessingOptions(for: session.id)
+          if neuralRouteChanged { available.remove(.neuralEcho) }
+          reportUnavailableProcessing(session.processing.subtracting(available))
+        }
+        return update
       }
       await transcriber.setMeetingActive(true)
       do {
         try Task.checkCancellation()
         try await transcriber.prepare(precision: session.precision)
+        if !resuming && !session.processing.isEmpty {
+          preparingProcessing = true
+          let available = try await transcriber.prepareMeetingProcessing(session.processing, sessionID: session.id)
+          preparingProcessing = false
+          reportUnavailableProcessing(session.processing.subtracting(available))
+        }
         try Task.checkCancellation()
         try await capture.start(
           application: session.application, microphoneUID: session.microphoneUID)
@@ -195,8 +239,7 @@ final class MeetingTranscription: ObservableObject {
           let audio = capture.snapshot(finishing: false)
           if audio.frameCount > 0 && audio.revision != previousRevision {
             previousRevision = audio.revision
-            let update = try await transcriber.transcribeMeetingAudio(
-              audio, finishing: false, preferredEchoDelaySamples: preferredEchoDelay())
+            let update = try await transcribe(audio, finishing: false)
             if update.consumedFrames > 0 {
               capture.consume(update.consumedFrames)
               append(update.lines)
@@ -214,8 +257,7 @@ final class MeetingTranscription: ObservableObject {
         await captureStopTask?.value
         var audio = capture.snapshot(finishing: true)
         while audio.frameCount > 0 {
-          let update = try await transcriber.transcribeMeetingAudio(
-            audio, finishing: true, preferredEchoDelaySamples: preferredEchoDelay())
+          let update = try await transcribe(audio, finishing: true)
           capture.consume(update.consumedFrames)
           append(update.lines)
           preview = []
@@ -232,6 +274,7 @@ final class MeetingTranscription: ObservableObject {
         append(preview)
       }
       await transcriber.setMeetingActive(false)
+      preparingProcessing = false
       preview = []
       self.capture = nil
       captureStopTask = nil
@@ -240,11 +283,20 @@ final class MeetingTranscription: ObservableObject {
         resumeAtSample = capture.endSample
         phase = .paused
       } else {
+        await transcriber.endMeetingProcessing(sessionID: session.id)
         self.session = nil
         phase = .idle
         if let previousTranscript { committed = previousTranscript }
       }
     }
+  }
+
+  private func reportUnavailableProcessing(_ options: MeetingProcessingOptions) {
+    var messages: [String] = []
+    if options.contains(.neuralEcho) { messages.append("Using standard echo cleanup.") }
+    if options.contains(.speakerLabels) { messages.append("Speaker labels are unavailable.") }
+    let notice = messages.isEmpty ? nil : messages.joined(separator: " ")
+    if notice != processingNotice { processingNotice = notice }
   }
 
   func stop() {
@@ -259,8 +311,13 @@ final class MeetingTranscription: ObservableObject {
     case .pausing:
       phase = .finishing
     case .paused:
-      session = nil
-      phase = .idle
+      guard let session else { return }
+      phase = .finishing
+      Task {
+        await ParakeetTranscriber.shared.endMeetingProcessing(sessionID: session.id)
+        self.session = nil
+        phase = .idle
+      }
     case .idle, .finishing:
       break
     }
@@ -329,6 +386,8 @@ struct MeetingTranscriptView: View {
   }
 
   @ObservedObject var meeting: MeetingTranscription
+  @AppStorage(MeetingTranscriptPreferences.neuralEchoKey) private var neuralEcho = false
+  @AppStorage(MeetingTranscriptPreferences.speakerLabelsKey) private var speakerLabels = false
   @State private var applications: [NSRunningApplication] = []
   @State private var echoTestTarget: EchoTestTarget?
   @Environment(\.colorScheme) private var colorScheme
@@ -350,6 +409,14 @@ struct MeetingTranscriptView: View {
       if let error = meeting.error {
         Label(error, systemImage: "exclamationmark.triangle")
           .font(.caption)
+          .fixedSize(horizontal: false, vertical: true)
+          .padding(.horizontal, 15)
+          .padding(.bottom, 8)
+      }
+      if let notice = meeting.processingNotice {
+        Text(notice)
+          .font(.caption)
+          .foregroundStyle(palette.secondaryText)
           .fixedSize(horizontal: false, vertical: true)
           .padding(.horizontal, 15)
           .padding(.bottom, 8)
@@ -400,6 +467,15 @@ struct MeetingTranscriptView: View {
         .font(.caption)
         .foregroundStyle(palette.secondaryText)
         .fixedSize(horizontal: false, vertical: true)
+      HStack(spacing: 14) {
+        Toggle("Neural echo cleanup", isOn: $neuralEcho)
+          .disabled(!meeting.microphone)
+          .help("Try an on-device model for microphone echo. The model downloads on first use.")
+        Toggle("Label speakers", isOn: $speakerLabels)
+          .help("Try numbered labels for voices from the selected app. The model downloads on first use.")
+      }
+      .toggleStyle(.checkbox)
+      .padding(.top, 4)
     }
   }
 
@@ -412,7 +488,7 @@ struct MeetingTranscriptView: View {
       HStack(spacing: 6) {
         if let progressLabel = meeting.phase.progressLabel {
           ProgressView().controlSize(.small)
-          Text(progressLabel)
+          Text(meeting.preparingProcessing ? "Preparing optional models…" : progressLabel)
         } else {
           let paused = meeting.phase == .paused
           Circle()
@@ -495,7 +571,7 @@ struct MeetingTranscriptView: View {
   }
 
   private func attributedLine(_ line: MeetingTranscriptLine) -> AttributedString {
-    var label = AttributedString("\(line.source.label):")
+    var label = AttributedString("\(line.speakerLabel):")
     label.inlinePresentationIntent = .stronglyEmphasized
     label.foregroundColor = line.source.tint(in: colorScheme)
     return label + AttributedString(" \(line.text)")

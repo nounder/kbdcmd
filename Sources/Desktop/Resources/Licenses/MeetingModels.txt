@@ -1,0 +1,22 @@
+Optional Meeting Transcript models
+
+LocalVQE v1.3, 4.8M, 256 ms Core ML export
+Licensed under Apache-2.0. Copyright 2024-2026 Richard Sherwood Palethorpe.
+Original LocalVQE model: https://github.com/localai-org/LocalVQE/tree/v1.3
+FluidInference Core ML export:
+https://huggingface.co/FluidInference/localvqe-coreml/tree/4205430781c240397073d6f7bf676fb4c732fc12
+See LocalVQE-Model.txt for the license.
+
+LS-EEND AMI, optimized 500 ms Core ML export
+Licensed under MIT. Copyright (c) 2023 Audio-WestlakeU.
+Original LS-EEND implementation: https://github.com/Audio-WestlakeU/LS-EEND
+FluidInference Core ML export:
+https://huggingface.co/FluidInference/ls-eend-coreml/tree/28ce1b1f8ef186729df63b3886fbaae7bc10c4a1/optimized/ami/500ms
+See LS-EEND-Model.txt for the license.
+
+FluidAudio
+Kbdcmd's LS-EEND implementation adapts FluidAudio's Streaming LS-EEND and
+audio mel spectrogram code. The adaptations integrate the model into
+Kbdcmd's playback capture and transcript timing.
+https://github.com/FluidInference/FluidAudio/tree/21da845be254c736aa7f02e68e0b5e129f8deb6f
+See FluidAudio.txt for the Apache-2.0 license.

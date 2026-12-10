@@ -3,6 +3,23 @@ import Core
 import ServiceManagement
 import SwiftUI
 
+extension ModelLifecycleState {
+  var displayLabel: String {
+    switch self {
+    case .notDownloaded: return "Not downloaded"
+    case .preparingDownload: return "Preparing download"
+    case .downloading(0): return "Downloading"
+    case .downloading(let percent): return "Downloading \(percent)%"
+    case .verifyingDownload: return "Verifying download"
+    case .notLoaded: return "Unloaded"
+    case .checkingFiles: return "Checking model files"
+    case .loading: return "Preparing model"
+    case .loaded: return "Loaded"
+    case .deleting: return "Deleting files"
+    }
+  }
+}
+
 final class LoginItemSettings: ObservableObject {
   @Published private(set) var status = SMAppService.mainApp.status
   @Published private(set) var legacyInstallation = LegacyLaunchAgent.Installation.absent
@@ -210,17 +227,68 @@ class SettingsStore: ObservableObject {
 }
 
 struct SettingsView: View {
+  private enum ManagedModel: Equatable {
+    case dictation
+    case meeting(MeetingOptionalModel)
+
+    var title: String {
+      switch self {
+      case .dictation: return "NVIDIA Parakeet TDT v3"
+      case .meeting(let model): return model.displayName
+      }
+    }
+
+    var detail: String {
+      switch self {
+      case .dictation: return "Offline dictation in 25 languages."
+      case .meeting(.neuralEcho): return "Reduces playback echo picked up by the microphone."
+      case .meeting(.speakerDiarization): return "Numbers voices heard through the selected app."
+      }
+    }
+
+    var downloadSizeBytes: Int {
+      switch self {
+      case .dictation: return ModelDownloader.downloadSizeBytes(precision: DictationSettings.encoderPrecision)
+      case .meeting(let model): return model.downloadSizeBytes
+      }
+    }
+
+    var hasDownloadedFiles: Bool {
+      switch self {
+      case .dictation: return ModelDownloader.hasDownloadedFiles
+      case .meeting(let model): return model.hasDownloadedFiles
+      }
+    }
+  }
+
+  private enum ModelOperation {
+    case download, load, unload, delete
+  }
+
+  private let meeting: MeetingTranscription
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.displayScale) private var displayScale
   @ObservedObject private var settings = SettingsStore.shared
   @ObservedObject private var modelStatus = DictationModelStatus.shared
+  @ObservedObject private var meetingModelStatus = MeetingModelStatus.shared
+  @AppStorage(MeetingTranscriptPreferences.neuralEchoKey) private var neuralEcho = false
+  @AppStorage(MeetingTranscriptPreferences.speakerLabelsKey) private var speakerLabels = false
   @StateObject private var loginItem = LoginItemSettings()
   @StateObject private var shortcutRecorder = TranscribeShortcutRecorder()
+  @State private var meetingOptionsLocked: Bool
   @State private var showStartupSwitchConfirmation = false
-  @State private var showDeleteConfirmation = false
-  @State private var operationError: String?
+  @State private var modelToDelete: ManagedModel?
+  @State private var meetingUnloadDelays = Dictionary(uniqueKeysWithValues: MeetingOptionalModel.allCases.map {
+    ($0, MeetingModelSettings.unloadDelay(for: $0))
+  })
+  @State private var modelOperationError: String?
 
   private var palette: DesktopWindowPalette { DesktopWindowPalette(colorScheme: colorScheme) }
+
+  init(meeting: MeetingTranscription) {
+    self.meeting = meeting
+    _meetingOptionsLocked = State(initialValue: meeting.phase != .idle)
+  }
 
   var body: some View {
     ScrollView {
@@ -345,21 +413,11 @@ struct SettingsView: View {
           toggleRow("Format numbers, dates, and times", detail: "For example, “ten thirty a m” becomes “10:30 AM”.", isOn: $settings.inverseTextNormalization)
             .disabled(!settings.dictationEnabled)
           rowDivider
-          settingRow("NVIDIA Parakeet TDT v3", detail: "Offline dictation in 25 languages.") {
-            modelRow
-          }
+          modelRow(.dictation)
           rowDivider
-          settingRow("Unload model", detail: modelUnloadDescription) {
-            Picker("Unload model", selection: $settings.modelUnloadDelay) {
-              ForEach(DictationSettings.ModelUnloadDelay.allCases) { delay in
-                Text(delay.label).tag(delay)
-              }
-            }
-            .labelsHidden()
-            .pickerStyle(.menu)
-            .frame(width: 150, alignment: .trailing)
-            .disabled(!settings.dictationEnabled || !canSetModelUnloadDelay)
-          }
+          modelUnloadRow(
+            "Unload model", selection: $settings.modelUnloadDelay,
+            enabled: settings.dictationEnabled && canSetModelUnloadDelay)
         }
 
         settingsGroup("Custom vocabulary") {
@@ -413,6 +471,8 @@ struct SettingsView: View {
           .padding(.horizontal, 14)
           .padding(.vertical, 10)
         }
+
+        meetingTranscriptSettings
       }
       .padding(.horizontal, 15)
       .padding(.vertical, 12)
@@ -425,6 +485,7 @@ struct SettingsView: View {
     .background { DesktopWindowSurface().ignoresSafeArea() }
     .onAppear {
       modelStatus.refresh()
+      meetingModelStatus.refresh()
       settings.refreshMicrophones()
       loginItem.refresh()
     }
@@ -434,22 +495,20 @@ struct SettingsView: View {
     .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
       shortcutRecorder.stop()
     }
+    .onReceive(meeting.$phase.map { $0 != .idle }.removeDuplicates()) { locked in
+      meetingOptionsLocked = locked
+    }
     .onChange(of: settings.dictationEnabled) { _, enabled in
       if !enabled { shortcutRecorder.stop() }
     }
     .onDisappear { shortcutRecorder.stop() }
-    .confirmationDialog("Delete the downloaded model?", isPresented: $showDeleteConfirmation) {
-      Button("Delete Model", role: .destructive) { deleteModel() }
-    } message: {
-      Text("The model will need to be downloaded again before dictation can use it.")
-    }
     .alert("Model operation failed", isPresented: Binding(
-      get: { operationError != nil },
-      set: { if !$0 { operationError = nil } }
+      get: { modelOperationError != nil },
+      set: { if !$0 { modelOperationError = nil } }
     )) {
-      Button("OK") { operationError = nil }
+      Button("OK") { modelOperationError = nil }
     } message: {
-      Text(operationError ?? "")
+      Text(modelOperationError ?? "")
     }
   }
 
@@ -572,26 +631,9 @@ struct SettingsView: View {
     }
   }
 
-  private var modelAvailableOnDisk: Bool {
-    guard !modelStatus.state.isDownloading else { return false }
-    return FileManager.default.fileExists(atPath: ModelDownloader.modelsDirectory().path)
-  }
-
   private var canSetModelUnloadDelay: Bool {
-    switch modelStatus.state {
-    case .notDownloaded, .preparingDownload, .downloading: return false
-    case .notLoaded, .checkingFiles, .loading, .loaded: return true
-    }
-  }
-
-  private func deleteModel() {
-    Task {
-      do {
-        try await ModelDownloader.shared.deleteModels()
-      } catch {
-        operationError = error.localizedDescription
-      }
-    }
+    let state = modelStatus.state
+    return state != .notDownloaded && !state.isDownloading && state != .deleting
   }
 
   private var shortcutBehaviorDescription: String {
@@ -612,70 +654,171 @@ struct SettingsView: View {
     }
   }
 
-  private var modelUnloadDescription: String {
-    switch settings.modelUnloadDelay {
-    case .never:
-      return "Keep the model in memory after use for faster dictation."
-    case .immediately:
-      return "Free model memory as soon as dictation finishes. The next recording reloads it."
-    default:
-      return "Free model memory after this much idle time. The downloaded model stays on disk and reloads when needed."
+  private var meetingTranscriptSettings: some View {
+    settingsGroup("Meeting Transcript") {
+      toggleRow("Neural echo cleanup", isOn: $neuralEcho)
+        .disabled(meetingOptionsLocked)
+        .help(meetingOptionsLocked
+          ? "Stop the transcript to change this setting"
+          : "Applies to the next transcript that includes the microphone")
+      rowDivider
+      modelRow(.meeting(.neuralEcho))
+      rowDivider
+      meetingModelUnloadRow(.neuralEcho)
+      rowDivider
+      toggleRow("Label speakers", isOn: $speakerLabels)
+        .disabled(meetingOptionsLocked)
+        .help(meetingOptionsLocked ? "Stop the transcript to change this setting" : "Applies to the next transcript")
+      rowDivider
+      modelRow(.meeting(.speakerDiarization))
+      rowDivider
+      meetingModelUnloadRow(.speakerDiarization)
     }
   }
 
-  private var modelRow: some View {
-    let hasModelFiles = modelAvailableOnDisk
-    return HStack(spacing: 8) {
-      modelStatusContent(hasModelFiles: hasModelFiles)
-      if hasModelFiles {
-        Button("Delete files…", role: .destructive) {
-          showDeleteConfirmation = true
-        }
-        .disabled(modelStatus.isInUse || modelStatus.state.isLoading)
-        .help("Remove the downloaded model to free disk space")
-      }
+  private func modelRow(_ model: ManagedModel) -> some View {
+    let state: ModelLifecycleState
+    let inUse: Bool
+    switch model {
+    case .dictation:
+      state = modelStatus.state
+      inUse = modelStatus.isInUse
+    case .meeting(let optionalModel):
+      state = meetingModelStatus.state(for: optionalModel)
+      inUse = meetingModelStatus.isInUse(optionalModel)
     }
-    .lineLimit(1)
-    .fixedSize(horizontal: true, vertical: false)
+    let hasModelFiles = model.hasDownloadedFiles
+    let size = ByteCountFormatter.string(fromByteCount: Int64(model.downloadSizeBytes), countStyle: .file)
+    return VStack(alignment: .leading, spacing: 5) {
+      HStack(spacing: 10) {
+        Text(model.title)
+          .fixedSize(horizontal: false, vertical: true)
+        Spacer(minLength: 0)
+        HStack(spacing: 8) {
+          modelStatusControls(model, state: state, inUse: inUse, hasModelFiles: hasModelFiles)
+          if hasModelFiles || state == .loaded {
+            Button("Delete files…", role: .destructive) { modelToDelete = model }
+              .disabled(state.isBusy || inUse)
+              .accessibilityLabel("Delete \(model.title) files")
+              .help("Remove the downloaded files to free disk space")
+          }
+        }
+        .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: false)
+      }
+      modelStatusLabel("\(model.detail) \(size) download.")
+        .fixedSize(horizontal: false, vertical: true)
+    }
+    .padding(.horizontal, 14)
+    .padding(.vertical, 8)
+    .confirmationDialog("Delete \(model.title)?", isPresented: Binding(
+      get: { modelToDelete == model },
+      set: { if !$0 && modelToDelete == model { modelToDelete = nil } }
+    )) {
+      Button("Delete Model", role: .destructive) {
+        runModelOperation(.delete, for: model)
+      }
+    } message: {
+      Text("The model will need to be downloaded again before it can be used.")
+    }
   }
 
   @ViewBuilder
-  private func modelStatusContent(hasModelFiles: Bool) -> some View {
-    switch modelStatus.state {
+  private func modelStatusControls(
+    _ model: ManagedModel, state: ModelLifecycleState, inUse: Bool, hasModelFiles: Bool
+  ) -> some View {
+    switch state {
     case .notDownloaded:
-      HStack {
-        Text(hasModelFiles ? "Download incomplete" : "Not downloaded (~500 MB)")
-          .font(.caption)
-          .foregroundStyle(palette.secondaryText)
-        Button("Download") { downloadModel() }
-      }
-    case .preparingDownload:
-      modelProgress("Preparing download…")
-    case .downloading(let percent):
-      modelProgress(percent == 0 ? "Downloading…" : "Downloading… \(percent)%")
+      modelStatusLabel(hasModelFiles ? "Download incomplete" : state.displayLabel)
+      Button("Download") { runModelOperation(.download, for: model) }
+        .disabled(inUse)
+        .accessibilityLabel("Download \(model.title)")
     case .notLoaded:
-      HStack {
-        Text("Unloaded")
-          .font(.caption)
-          .foregroundStyle(palette.secondaryText)
-        Button("Load") { load() }
-          .disabled(!settings.dictationEnabled)
-      }
-    case .checkingFiles:
-      modelProgress("Checking model files…")
-    case .loading:
-      modelProgress("Preparing model…")
+      modelStatusLabel(state.displayLabel)
+      Button("Load") { runModelOperation(.load, for: model) }
+        .disabled(inUse || (model == .dictation && !settings.dictationEnabled))
+        .accessibilityLabel("Load \(model.title)")
     case .loaded:
       HStack(spacing: 6) {
         Circle().fill(.green).frame(width: 8, height: 8)
-        Text("Loaded")
-          .font(.caption)
-          .foregroundStyle(palette.secondaryText)
-        Button("Unload") {
-          Task { await ParakeetTranscriber.shared.unloadIfIdle() }
+          .accessibilityHidden(true)
+        modelStatusLabel(inUse ? "Loaded · In use" : state.displayLabel)
+      }
+      Button("Unload") { runModelOperation(.unload, for: model) }
+        .disabled(inUse)
+        .accessibilityLabel("Unload \(model.title)")
+        .help(inUse ? "Finish transcription before unloading this model" : "Free model memory now")
+    case .preparingDownload, .downloading, .verifyingDownload, .checkingFiles, .loading, .deleting:
+      modelProgress(state.displayLabel)
+    }
+  }
+
+  private func meetingModelUnloadRow(_ model: MeetingOptionalModel) -> some View {
+    modelUnloadRow("Unload \(model.displayName)", selection: Binding(
+      get: { meetingUnloadDelays[model] ?? MeetingModelSettings.unloadDelay(for: model) },
+      set: { delay in
+        meetingUnloadDelays[model] = delay
+        MeetingModelSettings.setUnloadDelay(delay, for: model)
+        Task { await ParakeetTranscriber.shared.updateMeetingModelUnloadDelay(model) }
+      }
+    ))
+  }
+
+  private func modelUnloadRow(
+    _ title: String, selection: Binding<DictationSettings.ModelUnloadDelay>, enabled: Bool = true
+  ) -> some View {
+    let detail: String
+    switch selection.wrappedValue {
+    case .never: detail = "Keep the model in memory for the next recording."
+    case .immediately: detail = "Free model memory as soon as it’s idle."
+    default: detail = "Free model memory after this much idle time. The files stay on disk."
+    }
+    return settingRow(title, detail: detail) {
+      Picker(title, selection: selection) {
+        ForEach(DictationSettings.ModelUnloadDelay.allCases) { delay in
+          Text(delay.label).tag(delay)
         }
-        .disabled(modelStatus.isInUse)
-        .help(modelStatus.isInUse ? "Finish transcription before unloading the model" : "Free model memory now")
+      }
+      .labelsHidden()
+      .pickerStyle(.menu)
+      .frame(width: 150, alignment: .trailing)
+      .disabled(!enabled)
+    }
+  }
+
+  private func runModelOperation(_ operation: ModelOperation, for model: ManagedModel) {
+    Task {
+      let transcriber = ParakeetTranscriber.shared
+      let precision = DictationSettings.encoderPrecision
+      do {
+        switch (model, operation) {
+        case (.dictation, .download):
+          try await ModelDownloader.shared.download(precision: precision)
+          fallthrough
+        case (.dictation, .load):
+          guard settings.dictationEnabled else { return }
+          try await transcriber.prepare(precision: precision)
+          try await transcriber.warmUp()
+        case (.dictation, .unload):
+          await transcriber.unloadIfIdle()
+        case (.dictation, .delete):
+          try await ModelDownloader.shared.deleteModels()
+        case (.meeting(let optionalModel), .download):
+          let enabled = optionalModel == .neuralEcho ? neuralEcho : speakerLabels
+          if enabled {
+            try await transcriber.loadMeetingModel(optionalModel)
+          } else {
+            try await transcriber.downloadMeetingModel(optionalModel)
+          }
+        case (.meeting(let optionalModel), .load):
+          try await transcriber.loadMeetingModel(optionalModel)
+        case (.meeting(let optionalModel), .unload):
+          await transcriber.unloadMeetingModel(optionalModel)
+        case (.meeting(let optionalModel), .delete):
+          try await transcriber.deleteMeetingModel(optionalModel)
+        }
+      } catch {
+        modelOperationError = "\(model.title)\n\(error.localizedDescription)"
       }
     }
   }
@@ -683,35 +826,13 @@ struct SettingsView: View {
   private func modelProgress(_ message: String) -> some View {
     HStack {
       ProgressView()
-      Text(message)
-        .font(.caption)
-        .foregroundStyle(palette.secondaryText)
+      modelStatusLabel(message)
     }
   }
 
-  private func downloadModel() {
-    Task {
-      do {
-        try await ModelDownloader.shared.download(
-          precision: DictationSettings.encoderPrecision) { _, _ in }
-        guard settings.dictationEnabled else { return }
-        try await ParakeetTranscriber.shared.prepare(precision: DictationSettings.encoderPrecision)
-        try await ParakeetTranscriber.shared.warmUp()
-      } catch {
-        operationError = error.localizedDescription
-      }
-    }
-  }
-
-  private func load() {
-    Task {
-      guard settings.dictationEnabled else { return }
-      do {
-        try await ParakeetTranscriber.shared.prepare(precision: DictationSettings.encoderPrecision)
-        try await ParakeetTranscriber.shared.warmUp()
-      } catch {
-        operationError = error.localizedDescription
-      }
-    }
+  private func modelStatusLabel(_ label: String) -> some View {
+    Text(label)
+      .font(.caption)
+      .foregroundStyle(palette.secondaryText)
   }
 }

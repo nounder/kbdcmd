@@ -42,6 +42,7 @@ cp Sources/Desktop/Resources/Info.plist "${CONTENTS_DIR}/Info.plist"
 cp Sources/Desktop/Resources/AppIcon.icns "${RESOURCES_DIR}/AppIcon.icns"
 mkdir -p "${RESOURCES_DIR}/Licenses"
 cp Sources/MeetingEchoDSP/SpeexDSP/COPYING "${RESOURCES_DIR}/Licenses/SpeexDSP.txt"
+cp Sources/Desktop/Resources/Licenses/*.txt "${RESOURCES_DIR}/Licenses/"
 
 # Create PkgInfo
 echo -n "APPL????" >"${CONTENTS_DIR}/PkgInfo"

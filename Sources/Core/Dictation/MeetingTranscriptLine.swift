@@ -19,8 +19,14 @@ public struct MeetingTranscriptLine: Equatable, Sendable {
   let lastEncoderFrame: Int
   var elapsedSample = 0
   var words: [Word] = []
+  var playbackSpeaker: Int?
 
-  public var formattedText: String { "\(source.label): \(text)" }
+  public var speakerLabel: String {
+    if source == .call, let playbackSpeaker { return "Speaker \(playbackSpeaker + 1)" }
+    return source.label
+  }
+
+  public var formattedText: String { "\(speakerLabel): \(text)" }
 
   public var timestamp: String {
     let totalSeconds = elapsedSample / ParakeetConstants.sampleRate
@@ -34,7 +40,7 @@ public struct MeetingTranscriptLine: Equatable, Sendable {
 
   public func plainText(includingTimestamp: Bool) -> String {
     let body = text.split(whereSeparator: \.isNewline).joined(separator: " ")
-    let turn = "\(source.label): \(body)"
+    let turn = "\(speakerLabel): \(body)"
     return includingTimestamp ? "\(timestamp) \(turn)" : turn
   }
 
@@ -84,17 +90,44 @@ public struct MeetingTranscriptLine: Equatable, Sendable {
     let retained = words[range]
     let text = ParakeetTranscriber.normalized(retained.map(\.text).joined(separator: " "))
     return Self(source: source, text: text, encoderFrame: retained.first!.frame,
-      lastEncoderFrame: retained.last!.lastFrame)
+      lastEncoderFrame: retained.last!.lastFrame, playbackSpeaker: playbackSpeaker)
+  }
+
+  func attributingPlayback(to speaker: (ClosedRange<Int>) -> Int?) -> [Self] {
+    guard source == .call, !words.isEmpty else { return [self] }
+    if let speaker = speaker(encoderFrame...lastEncoderFrame) {
+      var line = self
+      line.playbackSpeaker = speaker
+      return [line]
+    }
+
+    let labels = words.map { speaker($0.frame...$0.lastFrame) }
+    // Keep an uncertain single-speaker turn intact. Split only if the
+    // timeline actually identifies a change of speaker within the turn.
+    guard Set(labels.compactMap { $0 }).count > 1 else { return [self] }
+    var lines: [Self] = []
+    var start = 0
+    for end in 1...words.count {
+      if end == words.count || labels[start] != labels[end] {
+        var line = keepingWords(in: start..<end)
+        line.playbackSpeaker = labels[start]
+        lines.append(line)
+        start = end
+      }
+    }
+    return lines
   }
 
   static func chronological(_ lines: [Self]) -> [Self] {
     var turns: [Self] = []
     for line in lines.sorted(by: { $0.encoderFrame < $1.encoderFrame }) {
-      if let previous = turns.last, previous.source == line.source {
+      if let previous = turns.last, previous.source == line.source,
+        previous.playbackSpeaker == line.playbackSpeaker
+      {
         turns[turns.count - 1] = Self(
           source: line.source, text: previous.text + " " + line.text,
           encoderFrame: previous.encoderFrame, lastEncoderFrame: max(previous.lastEncoderFrame, line.lastEncoderFrame),
-          elapsedSample: previous.elapsedSample)
+          elapsedSample: previous.elapsedSample, playbackSpeaker: previous.playbackSpeaker)
       } else {
         turns.append(line)
       }

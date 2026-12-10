@@ -52,6 +52,29 @@ struct MeetingTranscriptLineTests {
     #expect(speech.plainText(includingTimestamp: false) == "Speaker: The notes read: You: Example More notes")
   }
 
+  @Test func remoteSpeakerChangesSurviveMergingAndCopying() throws {
+    let remote = line(.call, "First point. Pause. Second point.", 4...24)
+    let split = remote.attributingPlayback { frames in
+      if frames.upperBound < 13 { return 0 }
+      if frames.lowerBound >= 18 { return 1 }
+      return nil
+    }
+    let reply = line(.microphone, "Agreed.", 27...28).attributingPlayback { _ in 2 }
+    let followUp = line(.call, "Next item.", 30...32).attributingPlayback { _ in 1 }
+    let turns = MeetingTranscriptLine.chronological(split + reply + followUp)
+    #expect(turns.map(\.formattedText) == [
+      "Speaker 1: First point.", "Speaker: Pause.", "Speaker 2: Second point.",
+      "You: Agreed.", "Speaker 2: Next item.",
+    ])
+    let second = try #require(turns.first { $0.playbackSpeaker == 1 })
+    #expect(second.plainText(includingTimestamp: true) == "00:00 Speaker 2: Second point.")
+    let merged = MeetingTranscriptLine.chronological(split + followUp)
+    #expect(merged.last?.formattedText == "Speaker 2: Second point. Next item.")
+
+    let partial = remote.attributingPlayback { $0.upperBound < 13 ? 0 : nil }
+    #expect(partial.map(\.formattedText) == [remote.formattedText])
+  }
+
   @Test func removesAnOverlappingPlaybackCopyAndKeepsTheReply() {
     let call = line(.call, "Okay, I’ll send the draft tomorrow.", 4...28)
     let echo = line(.microphone, "okay I'll send the draft tomorrow.", 10...35)

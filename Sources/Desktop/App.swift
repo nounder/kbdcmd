@@ -181,22 +181,9 @@ private struct MenuBarContent: View {
   let meetingWindow: MeetingTranscriptWindow
   let onRestart: () -> Void
 
-  private var modelDescription: String {
-    switch modelStatus.state {
-    case .notDownloaded: return "Not downloaded"
-    case .preparingDownload: return "Preparing download"
-    case .downloading(0): return "Downloading"
-    case .downloading(let percent): return "Downloading (\(percent)%)"
-    case .notLoaded: return "Unloaded"
-    case .checkingFiles: return "Checking files"
-    case .loading: return "Preparing"
-    case .loaded: return "Loaded"
-    }
-  }
-
   var body: some View {
     Text("Kbdcmd v0.6.0")
-    Text("Model: \(modelDescription)")
+    Text("Model: \(modelStatus.state.displayLabel)")
     Divider()
     Button("Meeting Transcript…") {
       meetingWindow.show(meeting: meeting)
@@ -237,7 +224,7 @@ struct KbdcmdApp: App {
     }
 
     Settings {
-      SettingsView()
+      SettingsView(meeting: appDelegate.meeting)
         .background(SettingsWindowReader(presentation: settingsWindow))
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
     }
