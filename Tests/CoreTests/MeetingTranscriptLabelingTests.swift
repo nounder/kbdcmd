@@ -50,6 +50,36 @@ struct MeetingTranscriptLabelingTests {
     #expect(labels.resolve(evidence: completed, normalize: { $0 }).isEmpty)
   }
 
+  @Test func preservesFormattedAmountAcrossSpeakerLabelBoundaries() {
+    let normalize = InverseTextNormalizer.normalize
+    let talk = line(.call, ["transfer", "twenty", "five", "thousand", "dollars"], at: 0, normalize: normalize)
+    let expected = "Speaker: transfer $25,000"
+    let speaker: (Int, Int) -> Int? = { _, end in end <= 4_800 ? 0 : nil }
+    let initial = MeetingTranscriptLabeling.Evidence(producedThrough: 4_800, observedThrough: 8_000,
+      finished: false, speaker: speaker)
+    let stop = MeetingTranscriptLabeling.Evidence(producedThrough: 8_000, observedThrough: 8_000,
+      finished: true, speaker: speaker)
+    var labels = MeetingTranscriptLabeling()
+
+    let preview = labels.render([talk], committed: false, evidence: initial, normalize: normalize)
+    #expect(preview.map(\.formattedText) == [expected])
+
+    var displayed = labels.render([talk], committed: true, evidence: initial, normalize: normalize)
+    #expect(displayed.map(\.formattedText) == [expected])
+    #expect(displayed.map(\.speakerLabelStatus) == [.pending])
+
+    let revisions = labels.resolve(evidence: stop, normalize: normalize)
+    #expect(revisions.count == 1)
+    MeetingTranscriptRevision.apply(revisions, to: &displayed)
+    #expect(displayed.map { $0.plainText(includingTimestamp: false) } == [expected])
+    let words = displayed.flatMap(\.timedWords)
+    #expect(words.map(\.text) == talk.timedWords.map(\.text))
+    #expect(words.map(\.startSample) == talk.timedWords.map(\.startSample))
+    #expect(words.map(\.endSample) == talk.timedWords.map(\.endSample))
+    #expect(words.map(\.speakerID) == [0, 0, 0, nil, nil])
+    #expect(words.allSatisfy { $0.speakerLabelStatus != .pending })
+  }
+
   @Test func flushOrFailureFinalizesPendingWordsAsGeneric() {
     let opening = line(.call, ["One", "two."], at: 0)
     let initial = evidence(through: 1_600)
@@ -86,12 +116,14 @@ struct MeetingTranscriptLabelingTests {
     #expect(labels.resolve(evidence: delayed, normalize: { $0 }).isEmpty)
   }
 
-  private func line(_ source: MeetingAudioSource, _ words: [String], at sample: Int) -> MeetingTranscriptLine {
+  private func line(
+    _ source: MeetingAudioSource, _ words: [String], at sample: Int, normalize: (String) -> String = { $0 }
+  ) -> MeetingTranscriptLine {
     let timed = words.enumerated().map { index, text in
       MeetingTranscriptLine.TimedWord(text: text, startSample: sample + 1_600 * index,
         endSample: sample + 1_600 * (index + 1))
     }
-    return MeetingTranscriptLine(source: source, text: words.joined(separator: " "),
+    return MeetingTranscriptLine(source: source, text: normalize(words.joined(separator: " ")),
       encoderFrame: 0, lastEncoderFrame: 0, elapsedSample: sample,
       pastEndSample: timed.last!.endSample, timedWords: timed)
   }

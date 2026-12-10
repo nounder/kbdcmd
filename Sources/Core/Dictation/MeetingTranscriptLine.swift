@@ -176,6 +176,15 @@ public struct MeetingTranscriptLine: Equatable, Sendable {
         first = end
       }
     }
+
+    // A written amount can span several spoken words. Keep the original text
+    // intact if normalizing speaker runs separately would change it.
+    if lines.count > 1, lines.map(\.text).joined(separator: " ") != text {
+      var line = self
+      line.playbackSpeaker = nil
+      line.timedWords = labeled
+      return [line]
+    }
     return lines
   }
 
