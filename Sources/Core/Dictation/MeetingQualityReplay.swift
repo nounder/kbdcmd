@@ -47,8 +47,13 @@ public actor MeetingQualityReplay {
   public nonisolated let modelRevisions: [String: String]
   private let transcriber: ParakeetTranscriber
   private let options: MeetingProcessingOptions
+  private let acousticEchoEvidence: Bool
+  private let chunkContext: Bool
 
-  public init(precision: ParakeetEncoderPrecision, options: MeetingProcessingOptions) async throws {
+  public init(
+    precision: ParakeetEncoderPrecision, options: MeetingProcessingOptions,
+    acousticEchoEvidence: Bool = true, chunkContext: Bool = true
+  ) async throws {
     let workload = ModelHardwareBenchmark.Workload(precision: precision, options: options)
     guard ModelDownloader.modelsPresent(precision: precision) else {
       throw DictationError.modelsMissing("Download the selected Parakeet encoder in Settings before replaying meetings.")
@@ -72,6 +77,8 @@ public actor MeetingQualityReplay {
       revisions[model.rawValue] = model.revision
     }
     self.options = workload.options
+    self.acousticEchoEvidence = acousticEchoEvidence
+    self.chunkContext = chunkContext
     modelRevisions = revisions
     transcriber = ParakeetTranscriber(benchmarkSpeech: speech, optionals: loaded)
   }
@@ -86,7 +93,8 @@ public actor MeetingQualityReplay {
     }
     let audio = try MeetingQualityReplayAudio(playback: playback, microphone: microphone, pauses: pauses, gaps: gaps)
     return try await transcriber.runQualityReplay(audio, options: options,
-      preferredEchoDelaySamples: preferredEchoDelaySamples)
+      preferredEchoDelaySamples: preferredEchoDelaySamples, acousticEchoEvidence: acousticEchoEvidence,
+      chunkContext: chunkContext)
   }
 }
 

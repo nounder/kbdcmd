@@ -11,7 +11,7 @@ struct MeetingTranscriptEchoFilter {
 
   mutating func removeEcho(
     from lines: [MeetingTranscriptLine], startingAt frame: Int = 0, committedFrames: Int = 0,
-    normalize: (String) -> String = ParakeetTranscriber.normalized
+    evidence: MeetingEchoEvidence? = nil, normalize: (String) -> String = ParakeetTranscriber.normalized
   ) -> [MeetingTranscriptLine] {
     let call = lines.filter { $0.source == .call }
     let playback = recentPlayback.map { $0.shifted(by: -frame) } + call.flatMap(\.words)
@@ -21,10 +21,11 @@ struct MeetingTranscriptEchoFilter {
     }
     let microphoneLines = lines.filter { $0.source == .microphone }
     let microphone = microphoneLines.flatMap(\.words)
-    guard !playback.isEmpty, !microphone.isEmpty else { return lines }
+    guard !microphone.isEmpty else { return lines }
 
-    let omitted = Self.echoedWords(in: microphone, playback: playback)
+    var omitted = playback.isEmpty ? IndexSet() : Self.echoedWords(in: microphone, playback: playback)
     let shortEchoes = Self.shortEchoes(call: call, microphone: microphoneLines)
+    let attribution = evidence?.classify(microphone)
     var microphoneIndex = 0
     var offset = 0
     var filtered: [MeetingTranscriptLine] = []
@@ -39,7 +40,16 @@ struct MeetingTranscriptEchoFilter {
         offset = end
         microphoneIndex += 1
       }
-      if shortEchoes.contains(microphoneIndex) { continue }
+      if shortEchoes.contains(microphoneIndex) { omitted.insert(integersIn: span) }
+      if let attribution {
+        for index in span {
+          switch attribution[index] {
+          case .echo: omitted.insert(index)
+          case .localSpeech: omitted.remove(index)
+          case .unknown: break
+          }
+        }
+      }
       guard omitted.intersects(integersIn: span) else {
         filtered.append(line)
         continue

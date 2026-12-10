@@ -32,6 +32,12 @@ struct MeetingReplayCommand: AsyncParsableCommand {
   @Flag(help: "Use the installed LS-EEND model for remote speaker labels.")
   var speakerLabels = false
 
+  @Flag(inversion: .prefixedNo, help: "Use acoustic evidence after standard cleanup to distinguish microphone speech from playback leakage.")
+  var acousticEchoEvidence = true
+
+  @Flag(inversion: .prefixedNo, help: "Decode meeting chunks with surrounding audio context.")
+  var chunkContext = true
+
   @Option(name: .customLong("case"), parsing: .singleValue, help: "Run one case by ID. Repeat to select multiple cases.")
   var caseIDs: [String] = []
 
@@ -41,9 +47,11 @@ struct MeetingReplayCommand: AsyncParsableCommand {
     var options: MeetingProcessingOptions = []
     if neuralEcho { options.insert(.neuralEcho) }
     if speakerLabels { options.insert(.speakerLabels) }
-    let engine = try await MeetingQualityReplay(precision: precision.encoder, options: options)
+    let engine = try await MeetingQualityReplay(precision: precision.encoder, options: options,
+      acousticEchoEvidence: acousticEchoEvidence, chunkContext: chunkContext)
     let configuration = ReplayReport.Configuration(
       precision: precision.rawValue, neuralEcho: neuralEcho, speakerLabels: speakerLabels,
+      acousticEchoEvidence: acousticEchoEvidence, chunkContext: chunkContext,
       operatingSystem: ProcessInfo.processInfo.operatingSystemVersionString, modelRevisions: engine.modelRevisions)
     var results: [ReplayReport.CaseResult] = []
 
@@ -154,6 +162,8 @@ private struct ReplayReport: Encodable {
     let precision: String
     let neuralEcho: Bool
     let speakerLabels: Bool
+    let acousticEchoEvidence: Bool
+    let chunkContext: Bool
     let operatingSystem: String
     let modelRevisions: [String: String]
   }

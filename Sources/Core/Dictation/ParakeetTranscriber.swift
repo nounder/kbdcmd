@@ -20,6 +20,7 @@ public actor ParakeetTranscriber {
   private var sessionActive = false
   private var meetingActive = false
   private var meetingEchoFilter = MeetingTranscriptEchoFilter()
+  private var meetingChunkContext = MeetingChunkContext()
   private var meetingProcessing: MeetingProcessing?
   let meetingModels: MeetingModelLifecycle
   private var idleUnloadTask: Task<Void, Never>?
@@ -165,7 +166,7 @@ public actor ParakeetTranscriber {
   }
 
   public func setMeetingActive(_ active: Bool) {
-    if meetingActive != active { meetingEchoFilter = MeetingTranscriptEchoFilter() }
+    if meetingActive != active { resetMeetingDecodeContext() }
     meetingActive = active
     DictationModelStatus.shared.setInUse(isInUse)
     scheduleIdleUnload()
@@ -393,6 +394,7 @@ public actor ParakeetTranscriber {
   private func decodeMeetingAudio(
     _ audio: MeetingAudioWindow, finishing: Bool, preferredEchoDelaySamples: Int?,
     processingSessionID: UUID?, allowNeuralEcho: Bool, finishSpeakerTimeline: Bool,
+    acousticEchoEvidence: Bool = true, chunkContext: Bool = true,
     normalize: (String) -> String = ParakeetTranscriber.normalized
   ) throws -> (lines: [MeetingTranscriptLine], consumedFrames: Int, enhancedMicrophone: Bool) {
     defer { scheduleIdleUnload() }
@@ -420,26 +422,41 @@ public actor ParakeetTranscriber {
     let activeTracks = MeetingAudioSource.allCases.compactMap { tracks[$0] }
     guard let primary = activeTracks.first else { return ([], 0, enhancedMicrophone) }
     let (cut, committed) = meetingChunkEnd(
-      primary, otherTrack: activeTracks.dropFirst().first ?? [], finishing: finishing)
+      primary, otherTrack: activeTracks.dropFirst().first ?? [], finishing: finishing, chunkContext: chunkContext)
 
     var lines: [MeetingTranscriptLine] = []
     for source in MeetingAudioSource.allCases {
       try Task.checkCancellation()
-      guard let track = tracks[source]?.prefix(cut),
-        track.contains(where: { abs($0) > 0.000_01 })
+      guard let track = tracks[source], track.prefix(cut).contains(where: { abs($0) > 0.000_01 })
       else { continue }
+      let window = chunkContext
+        ? meetingChunkContext.decodeWindow(track, source: source, startSample: audio.bufferStartSample, cut: cut)
+        : nil
       var state = try TdtDecoderState()
-      let hypothesis = try decodeChunk(Array(track), models: speech, state: &state, isLastChunk: true)
-      lines += MeetingTranscriptLine.lines(from: hypothesis, source: source, tokenizer: speech.tokenizer, normalize: normalize)
+      let hypothesis = try decodeChunk(
+        window?.samples ?? Array(track.prefix(cut)), models: speech, state: &state, isLastChunk: true)
+      let decoded = MeetingTranscriptLine.lines(
+        from: hypothesis, source: source, tokenizer: speech.tokenizer, normalize: normalize)
+      lines += window?.ownedLines(decoded, normalize: normalize) ?? decoded
     }
     let committedFrames = committed && meetingActive ? cut / ParakeetConstants.samplesPerEncoderFrame : 0
+    // LocalVQE already separates near-end speech. The residual checks below
+    // are calibrated for the standard canceller's waveform.
+    let evidence = acousticEchoEvidence && !enhancedMicrophone ? tracks[.microphone].map {
+      MeetingEchoEvidence(audio: audio, cleanedMicrophone: $0, preferredDelaySamples: preferredEchoDelaySamples)
+    } : nil
     let filtered = meetingEchoFilter.removeEcho(
-      from: lines, startingAt: audio.firstEncoderFrame, committedFrames: committedFrames, normalize: normalize)
+      from: lines, startingAt: audio.firstEncoderFrame, committedFrames: committedFrames,
+      evidence: evidence, normalize: normalize)
+    try Task.checkCancellation()
     let attributed = processing?.attribute(filtered, in: audio, normalize: normalize) ?? filtered
     var turns = MeetingTranscriptLine.chronological(attributed)
     for index in turns.indices {
       turns[index].elapsedSample = audio.elapsedSample(atEncoderFrame: turns[index].encoderFrame)
       turns[index].words = []
+    }
+    if chunkContext && committed {
+      meetingChunkContext.commit(tracks, startSample: audio.bufferStartSample, cut: cut, lines: filtered)
     }
     return (turns, committed ? cut : 0, enhancedMicrophone)
   }
@@ -459,22 +476,22 @@ public actor ParakeetTranscriber {
   }
 
   func runQualityReplay(
-    _ audio: MeetingQualityReplayAudio, options: MeetingProcessingOptions, preferredEchoDelaySamples: Int?
+    _ audio: MeetingQualityReplayAudio, options: MeetingProcessingOptions, preferredEchoDelaySamples: Int?,
+    acousticEchoEvidence: Bool, chunkContext: Bool
   ) throws -> MeetingQualityReplay.Result {
     let processing = try beginReplay()
     defer { meetingProcessing = nil }
     return try audio.run { window, finishing, final in
       let update = try decodeMeetingAudio(window, finishing: finishing, preferredEchoDelaySamples: preferredEchoDelaySamples,
         processingSessionID: processing.sessionID, allowNeuralEcho: true, finishSpeakerTimeline: final,
-        normalize: InverseTextNormalizer.normalize)
+        acousticEchoEvidence: acousticEchoEvidence, chunkContext: chunkContext, normalize: InverseTextNormalizer.normalize)
       guard processing.options == options else {
         throw DictationError.processingFailed("An optional meeting model failed during replay.")
       }
       return update
     } onPause: {
-      // The desktop resets text echo history on Pause/Resume but keeps
-      // MeetingProcessing and its diarizer for the whole session.
-      meetingEchoFilter = MeetingTranscriptEchoFilter()
+      // The desktop resets decode history on Pause/Resume but keeps the diarizer.
+      resetMeetingDecodeContext()
     }
   }
 
@@ -485,27 +502,38 @@ public actor ParakeetTranscriber {
       processing.diarizer = try MeetingSpeakerDiarizer(model: diarizer)
     }
     meetingProcessing = processing
-    meetingEchoFilter = MeetingTranscriptEchoFilter()
+    resetMeetingDecodeContext()
     return processing
   }
 
+  private func resetMeetingDecodeContext() {
+    meetingEchoFilter = MeetingTranscriptEchoFilter()
+    meetingChunkContext = MeetingChunkContext()
+  }
+
   private func meetingChunkEnd(
-    _ samples: [Float], otherTrack: [Float], finishing: Bool
+    _ samples: [Float], otherTrack: [Float], finishing: Bool, chunkContext: Bool
   ) -> (cut: Int, committed: Bool) {
     let preferred = 8 * ParakeetConstants.sampleRate
     let maximum = 10 * ParakeetConstants.sampleRate
     if finishing && samples.count <= maximum { return (samples.count, true) }
     guard samples.count >= preferred else { return (samples.count, false) }
 
-    let cut = silenceAlignedCut(samples, chunkStart: 0, windowSize: preferred, otherTrack: otherTrack)
-    if isQuiet(around: cut, in: samples) && isQuiet(around: cut, in: otherTrack) {
-      return (cut, true)
+    let preferredCut = silenceAlignedCut(samples, chunkStart: 0, windowSize: preferred, otherTrack: otherTrack)
+    let cut: Int
+    if isQuiet(around: preferredCut, in: samples) && isQuiet(around: preferredCut, in: otherTrack) {
+      cut = preferredCut
+    } else {
+      // Keep the preview while looking for a shared pause in a larger window.
+      guard samples.count >= maximum else { return (samples.count, false) }
+      cut = silenceAlignedCut(samples, chunkStart: 0, windowSize: maximum, otherTrack: otherTrack)
     }
-
-    // Both tracks can be audible near the preferred boundary. Keep updating
-    // the preview while looking for a pause in a slightly larger window.
-    guard samples.count >= maximum else { return (samples.count, false) }
-    return (silenceAlignedCut(samples, chunkStart: 0, windowSize: maximum, otherTrack: otherTrack), true)
+    if chunkContext && !finishing && samples.count - cut < MeetingChunkContext.rightContextSamples,
+      MeetingChunkContext.speechContinues(samples, at: cut) || MeetingChunkContext.speechContinues(otherTrack, at: cut)
+    {
+      return (samples.count, false)
+    }
+    return (cut, true)
   }
 
   private func isQuiet(around cut: Int, in samples: [Float]) -> Bool {

@@ -14,6 +14,18 @@ swift run -c release kbdcmd-meeting-replay /tmp/kbdcmd-meeting-fixtures/manifest
 
 The neural run requires a downloaded LocalVQE model. Add `--speaker-labels` to exercise the installed LS-EEND AMI model, or `--precision int4` to test the installed INT4 encoder. Repeat `--case <id>` to select cases by their manifest IDs. The runner compares standard compute placements and uses default text normalization without custom vocabulary. Diagnostics and progress go to stderr. The report on stdout includes decoded speech, model revisions, and the settings used for the replay.
 
+To compare the acoustic evidence and chunk context independently, use the same manifest and echo filter for each run.
+
+```sh
+manifest=/tmp/kbdcmd-meeting-fixtures/manifest.json
+swift run -c release kbdcmd-meeting-replay "$manifest" --no-acoustic-echo-evidence --no-chunk-context > /tmp/kbdcmd-before.json
+swift run -c release kbdcmd-meeting-replay "$manifest" --no-chunk-context > /tmp/kbdcmd-acoustic-only.json
+swift run -c release kbdcmd-meeting-replay "$manifest" --no-acoustic-echo-evidence > /tmp/kbdcmd-context-only.json
+swift run -c release kbdcmd-meeting-replay "$manifest" > /tmp/kbdcmd-combined.json
+```
+
+The acoustic check uses aligned playback and microphone samples after standard cleanup. It can remove residual echo with mismatched wording and preserve a reply when there is independent speech at the word's time. LocalVQE uses its own acoustic cleanup when it succeeds. Chunk context uses up to 1.28 seconds of surrounding audio on each side of an active speech cut. It keeps words associated with the chunk that owns their time and reconciles copies that straddle the cut.
+
 The generated cases exercise silence, speaker playback with the user silent, microphone-only speech, quiet speech and real repetitions during simultaneous talk, and English–Polish speech. A capture-events case exercises a pause boundary and a packet gap. The generator provides repeatable audio for troubleshooting. A decision about a default filter also needs held-out audio from actual setups, including the intended mic and speaker combination.
 
 ## Add a recorded case
@@ -65,3 +77,9 @@ The first run used the `macos-synthetic-v1` corpus generated on macOS 27.2.1, th
 | Mic word error rate in the Polish–English case | 30.8% | 0% |
 
 These are synthetic-clip results. Measure actual playback, room acoustics, and quiet replies on the intended Mac before using them to choose a default. In the capture-events case, both runs drained at the 4.4 s pause and counted 6,400 dropped playback samples.
+
+## Acoustic evidence and chunk context replay
+
+Replayed the six baseline cases and three additional synthetic cases for low-level inverted echo, genuine overlapping repetitions, and a continuous bilingual seam. With standard cleanup, the new path reduced false **You** words in the playback-only clip from 30 to 7, kept 6 of 8 overlapping mic words in quiet double-talk, and kept both genuine repetitions in the separate repeat clip. The capture-events case still had zero mic word errors.
+
+At the continuous bilingual seam, the new path transcribed “the original spreadsheet” once. The previous standard decoder inserted “array” at that seam. The new path reduced mic errors in that case from 1 to 0 with standard cleanup and from 5 to 0 with LocalVQE. LocalVQE retained all 8 overlapping mic words in quiet double-talk. The context trade-off was one additional remote word error in each of the low-level inverted echo and repetition clips. These are replay results on synthetic audio. Test the actual audio routes before generalizing the gains.

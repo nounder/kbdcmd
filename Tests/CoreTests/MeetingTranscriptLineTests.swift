@@ -113,6 +113,7 @@ struct MeetingTranscriptLineTests {
     let lines = removeEcho([playback, mixed])
     #expect(lines.map(\.formattedText) == [playback.formattedText, "You: Yeah, I don't know, it doesn't work."])
     #expect(lines.last?.encoderFrame == mixed.words[9].frame)
+    #expect(lines.last?.words == Array(mixed.words.dropFirst(9)))
   }
 
   @Test func removesAPlaybackFragmentThatStartsLateInTheSpeakerLine() {

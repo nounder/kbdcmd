@@ -91,7 +91,7 @@ public struct MeetingTranscriptLine: Equatable, Sendable {
     let retained = words[range]
     let text = normalize(retained.map(\.text).joined(separator: " "))
     return Self(source: source, text: text, encoderFrame: retained.first!.frame,
-      lastEncoderFrame: retained.last!.lastFrame, playbackSpeaker: playbackSpeaker)
+      lastEncoderFrame: retained.last!.lastFrame, words: Array(retained), playbackSpeaker: playbackSpeaker)
   }
 
   func attributingPlayback(
