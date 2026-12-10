@@ -60,10 +60,12 @@ final class MeetingProcessing {
     }
   }
 
-  func attribute(_ lines: [MeetingTranscriptLine], in audio: MeetingAudioWindow) -> [MeetingTranscriptLine] {
+  func attribute(
+    _ lines: [MeetingTranscriptLine], in audio: MeetingAudioWindow, normalize: (String) -> String
+  ) -> [MeetingTranscriptLine] {
     guard let diarizer else { return lines }
     return lines.flatMap { line in
-      line.attributingPlayback { frames in
+      line.attributingPlayback(normalize: normalize) { frames in
         let start = audio.elapsedSample(atEncoderFrame: frames.lowerBound)
         let end = min(audio.endSample, audio.elapsedSample(atEncoderFrame: frames.upperBound + 1))
         guard start < end else { return nil }

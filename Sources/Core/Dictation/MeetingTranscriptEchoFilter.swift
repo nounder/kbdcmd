@@ -10,7 +10,8 @@ struct MeetingTranscriptEchoFilter {
   private var recentPlayback: [Word] = []
 
   mutating func removeEcho(
-    from lines: [MeetingTranscriptLine], startingAt frame: Int = 0, committedFrames: Int = 0
+    from lines: [MeetingTranscriptLine], startingAt frame: Int = 0, committedFrames: Int = 0,
+    normalize: (String) -> String = ParakeetTranscriber.normalized
   ) -> [MeetingTranscriptLine] {
     let call = lines.filter { $0.source == .call }
     let playback = recentPlayback.map { $0.shifted(by: -frame) } + call.flatMap(\.words)
@@ -46,7 +47,8 @@ struct MeetingTranscriptEchoFilter {
       var retained = IndexSet(integersIn: span)
       retained.subtract(omitted)
       for range in retained.rangeView {
-        filtered.append(line.keepingWords(in: (range.lowerBound - offset)..<(range.upperBound - offset)))
+        let localRange = (range.lowerBound - offset)..<(range.upperBound - offset)
+        filtered.append(line.keepingWords(in: localRange, normalize: normalize))
       }
     }
     return filtered

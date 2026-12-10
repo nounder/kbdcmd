@@ -74,6 +74,14 @@ let package = Package(
       path: "Sources/Desktop",
       exclude: ["Resources"]
     ),
+    .executableTarget(
+      name: "kbdcmd-meeting-replay",
+      dependencies: [
+        "Core",
+        .product(name: "ArgumentParser", package: "swift-argument-parser"),
+      ],
+      path: "Tests/MeetingReplay"
+    ),
     // Runs the swift-testing suite as a plain executable (`swift run
     // kbdcmd-tests`): the Command Line Tools ship Testing.framework outside
     // SwiftPM's default search paths and lack the XCTest harness needed to

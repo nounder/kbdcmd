@@ -392,7 +392,8 @@ public actor ParakeetTranscriber {
 
   private func decodeMeetingAudio(
     _ audio: MeetingAudioWindow, finishing: Bool, preferredEchoDelaySamples: Int?,
-    processingSessionID: UUID?, allowNeuralEcho: Bool, finishSpeakerTimeline: Bool
+    processingSessionID: UUID?, allowNeuralEcho: Bool, finishSpeakerTimeline: Bool,
+    normalize: (String) -> String = ParakeetTranscriber.normalized
   ) throws -> (lines: [MeetingTranscriptLine], consumedFrames: Int, enhancedMicrophone: Bool) {
     defer { scheduleIdleUnload() }
     guard let speech = meetingPolicy == .standard ? models : tunedMeetingSpeech?.models else {
@@ -429,12 +430,12 @@ public actor ParakeetTranscriber {
       else { continue }
       var state = try TdtDecoderState()
       let hypothesis = try decodeChunk(Array(track), models: speech, state: &state, isLastChunk: true)
-      lines += MeetingTranscriptLine.lines(from: hypothesis, source: source, tokenizer: speech.tokenizer)
+      lines += MeetingTranscriptLine.lines(from: hypothesis, source: source, tokenizer: speech.tokenizer, normalize: normalize)
     }
     let committedFrames = committed && meetingActive ? cut / ParakeetConstants.samplesPerEncoderFrame : 0
     let filtered = meetingEchoFilter.removeEcho(
-      from: lines, startingAt: audio.firstEncoderFrame, committedFrames: committedFrames)
-    let attributed = processing?.attribute(filtered, in: audio) ?? filtered
+      from: lines, startingAt: audio.firstEncoderFrame, committedFrames: committedFrames, normalize: normalize)
+    let attributed = processing?.attribute(filtered, in: audio, normalize: normalize) ?? filtered
     var turns = MeetingTranscriptLine.chronological(attributed)
     for index in turns.indices {
       turns[index].elapsedSample = audio.elapsedSample(atEncoderFrame: turns[index].encoderFrame)
@@ -446,13 +447,7 @@ public actor ParakeetTranscriber {
   func runBenchmarkReplay(
     _ audio: MeetingAudioWindow, options: MeetingProcessingOptions
   ) throws -> [MeetingTranscriptLine] {
-    let processing = MeetingProcessing(sessionID: UUID())
-    if case .echo(let echo) = meetingModels.loaded[.neuralEcho] { processing.echo = echo }
-    if case .diarization(let diarizer) = meetingModels.loaded[.speakerDiarization] {
-      processing.diarizer = try MeetingSpeakerDiarizer(model: diarizer)
-    }
-    meetingProcessing = processing
-    meetingEchoFilter = MeetingTranscriptEchoFilter()
+    let processing = try beginReplay()
     defer { meetingProcessing = nil }
     let result = try decodeMeetingAudio(
       audio, finishing: true, preferredEchoDelaySamples: nil, processingSessionID: processing.sessionID,
@@ -461,6 +456,37 @@ public actor ParakeetTranscriber {
       throw DictationError.processingFailed("The selected meeting models could not process the replay.")
     }
     return result.lines
+  }
+
+  func runQualityReplay(
+    _ audio: MeetingQualityReplayAudio, options: MeetingProcessingOptions, preferredEchoDelaySamples: Int?
+  ) throws -> MeetingQualityReplay.Result {
+    let processing = try beginReplay()
+    defer { meetingProcessing = nil }
+    return try audio.run { window, finishing, final in
+      let update = try decodeMeetingAudio(window, finishing: finishing, preferredEchoDelaySamples: preferredEchoDelaySamples,
+        processingSessionID: processing.sessionID, allowNeuralEcho: true, finishSpeakerTimeline: final,
+        normalize: InverseTextNormalizer.normalize)
+      guard processing.options == options else {
+        throw DictationError.processingFailed("An optional meeting model failed during replay.")
+      }
+      return update
+    } onPause: {
+      // The desktop resets text echo history on Pause/Resume but keeps
+      // MeetingProcessing and its diarizer for the whole session.
+      meetingEchoFilter = MeetingTranscriptEchoFilter()
+    }
+  }
+
+  private func beginReplay() throws -> MeetingProcessing {
+    let processing = MeetingProcessing(sessionID: UUID())
+    if case .echo(let echo) = meetingModels.loaded[.neuralEcho] { processing.echo = echo }
+    if case .diarization(let diarizer) = meetingModels.loaded[.speakerDiarization] {
+      processing.diarizer = try MeetingSpeakerDiarizer(model: diarizer)
+    }
+    meetingProcessing = processing
+    meetingEchoFilter = MeetingTranscriptEchoFilter()
+    return processing
   }
 
   private func meetingChunkEnd(

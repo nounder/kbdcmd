@@ -26,6 +26,8 @@ The performance benchmark compares compute policies by matching recognized words
 
 ## Measure accuracy on the same meetings
 
+Run the first-wave developer harness with the [Meeting Transcript quality replay guide](meeting-replay.md).
+
 Add a developer-only runner that feeds recorded mic/render pairs through the production meeting pipeline with the original packet timing or a deterministic packet schedule. Exercise preview, commit, pause/resume, discontinuity, and Stop. Keep clean near-end speech and individual remote references where available. Record exact model revisions, filter, format, route, rights to use the recording, and annotation version. Split tuning and holdout sets by recording, voice, and route. Keep consented recordings outside Git. Small synthetic fixtures can continue to cover deterministic edge cases in CI.
 
 | Suite | Inputs | Decision metrics |

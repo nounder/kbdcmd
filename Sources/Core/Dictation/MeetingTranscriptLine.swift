@@ -45,7 +45,8 @@ public struct MeetingTranscriptLine: Equatable, Sendable {
   }
 
   static func lines(
-    from hypothesis: TdtHypothesis, source: MeetingAudioSource, tokenizer: ParakeetTokenizer
+    from hypothesis: TdtHypothesis, source: MeetingAudioSource, tokenizer: ParakeetTokenizer,
+    normalize: (String) -> String = ParakeetTranscriber.normalized
   ) -> [Self] {
     guard let firstFrame = hypothesis.tokenFrames.first else { return [] }
 
@@ -58,7 +59,7 @@ public struct MeetingTranscriptLine: Equatable, Sendable {
     var previousFrame = firstFrame
 
     func appendLine(through end: Int) {
-      let text = ParakeetTranscriber.normalized(tokenizer.decode(hypothesis.ySequence[start..<end]))
+      let text = normalize(tokenizer.decode(hypothesis.ySequence[start..<end]))
       if !text.isEmpty {
         var line = Self(source: source, text: text, encoderFrame: startFrame, lastEncoderFrame: previousFrame)
         var wordStarts = [start]
@@ -86,14 +87,16 @@ public struct MeetingTranscriptLine: Equatable, Sendable {
     return lines
   }
 
-  func keepingWords(in range: Range<Int>) -> Self {
+  func keepingWords(in range: Range<Int>, normalize: (String) -> String) -> Self {
     let retained = words[range]
-    let text = ParakeetTranscriber.normalized(retained.map(\.text).joined(separator: " "))
+    let text = normalize(retained.map(\.text).joined(separator: " "))
     return Self(source: source, text: text, encoderFrame: retained.first!.frame,
       lastEncoderFrame: retained.last!.lastFrame, playbackSpeaker: playbackSpeaker)
   }
 
-  func attributingPlayback(to speaker: (ClosedRange<Int>) -> Int?) -> [Self] {
+  func attributingPlayback(
+    normalize: (String) -> String = ParakeetTranscriber.normalized, to speaker: (ClosedRange<Int>) -> Int?
+  ) -> [Self] {
     guard source == .call, !words.isEmpty else { return [self] }
     if let speaker = speaker(encoderFrame...lastEncoderFrame) {
       var line = self
@@ -109,7 +112,7 @@ public struct MeetingTranscriptLine: Equatable, Sendable {
     var start = 0
     for end in 1...words.count {
       if end == words.count || labels[start] != labels[end] {
-        var line = keepingWords(in: start..<end)
+        var line = keepingWords(in: start..<end, normalize: normalize)
         line.playbackSpeaker = labels[start]
         lines.append(line)
         start = end
