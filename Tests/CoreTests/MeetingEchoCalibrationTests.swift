@@ -61,6 +61,55 @@ struct MeetingEchoCalibrationTests {
     #expect(outcome == .declined(.speechReduced))
   }
 
+  @Test func comparesFiltersOnlyWhenPlaybackSupportsAStableDelay() throws {
+    let quiet = makeWindow(seconds: 4, localLevel: 0.04, includesEcho: false)
+    let speaking = makeWindow(seconds: 2, localLevel: 0.04)
+    let outcome = try MeetingEchoCalibration.compareFilters(quiet: quiet, speaking: speaking,
+      report: MeetingEchoDiagnostics.analyze(quiet), classic: { _, _ in
+        Issue.record("Comparison ran without playback evidence")
+        return []
+      }, neural: { _, _ in
+        Issue.record("Comparison ran without playback evidence")
+        return nil
+      })
+    #expect(outcome == .declined(.insufficientPlayback))
+  }
+
+  @Test func prefersTheFilterThatReducesEchoAndPreservesLocalSpeech() throws {
+    let quiet = makeWindow(seconds: 4, localLevel: 0)
+    let speaking = makeWindow(seconds: 2, localLevel: 0.04)
+    let report = MeetingEchoDiagnostics.analyze(quiet)
+    let unchanged: (MeetingAudioWindow, Int?) -> [Float] = { audio, _ in modeledFilter(audio, nil) }
+    let reducingEcho: (MeetingAudioWindow, Int?) -> [Float] = { audio, hint in modeledFilter(audio, hint ?? delay) }
+
+    let neural = try MeetingEchoCalibration.compareFilters(quiet: quiet, speaking: speaking, report: report,
+      classic: unchanged, neural: reducingEcho)
+    let classic = try MeetingEchoCalibration.compareFilters(quiet: quiet, speaking: speaking, report: report,
+      classic: reducingEcho, neural: unchanged)
+    guard case .preferred(.neural, let neuralImprovement) = neural,
+      case .preferred(.classic, let classicImprovement) = classic
+    else {
+      Issue.record("Expected either filter to win when it removed the echo: \(neural), \(classic)")
+      return
+    }
+    #expect(neuralImprovement >= 3)
+    #expect(classicImprovement >= 3)
+  }
+
+  @Test func declinesTheEchoWinnerWhenItLosesFiftyMillisecondsOfQuietSpeech() throws {
+    let quiet = makeWindow(seconds: 4, localLevel: 0)
+    let speaking = makeWindow(seconds: 2, localLevel: 0.01)
+    let outcome = try MeetingEchoCalibration.compareFilters(quiet: quiet, speaking: speaking,
+      report: MeetingEchoDiagnostics.analyze(quiet), classic: { audio, _ in modeledFilter(audio, nil) }) { audio, hint in
+        var result = modeledFilter(audio, hint)
+        if audio.frameCount == speaking.frameCount {
+          for index in rate..<rate + rate / 20 { result[index] *= 0.75 }
+        }
+        return result
+      }
+    #expect(outcome == .declined(.speechReduced))
+  }
+
   private func makeWindow(seconds: Int, localLevel: Float, includesEcho: Bool = true) -> MeetingAudioWindow {
     let playback = signal(count: seconds * rate, seed: 1)
     let local = signal(count: seconds * rate, seed: 2)

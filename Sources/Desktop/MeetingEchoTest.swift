@@ -25,6 +25,9 @@ final class MeetingEchoTest: ObservableObject {
     let quiet: MeetingEchoDiagnostics.Report
     let speakingMicrophone: MeetingEchoDiagnostics.TrackLevel
     let calibration: Calibration
+    let comparison: MeetingEchoCalibration.FilterComparison
+    let filterSaved: Bool
+    let routeVerified: Bool
   }
 
   @Published private(set) var phase: Phase = .idle
@@ -78,20 +81,28 @@ final class MeetingEchoTest: ObservableObject {
         await stopTask?.value
         try Task.checkCancellation()
         let speaking = capture.snapshot(finishing: true)
+        let savedDelay = verifiedRoute.flatMap { MeetingEchoCalibrationStore().delays[$0] }
         let worker = Task.detached(priority: .userInitiated) {
           let report = MeetingEchoDiagnostics.analyze(quiet)
           let voice = MeetingEchoDiagnostics.trackLevel(.microphone, in: speaking)
           let calibration = MeetingEchoCalibration.evaluate(quiet: quiet, speaking: speaking, report: report)
-          return (report, voice, calibration)
+          let preferredDelay: Int?
+          if case .accepted(let measuredDelay, _) = calibration { preferredDelay = measuredDelay }
+          else { preferredDelay = savedDelay }
+          let comparison = await MeetingEchoCalibration.compareFilters(quiet: quiet, speaking: speaking,
+            report: report, preferredDelaySamples: preferredDelay)
+          return (report, voice, calibration, comparison)
         }
-        let (report, voice, outcome) = await withTaskCancellationHandler {
+        let (report, voice, outcome, comparison) = await withTaskCancellationHandler {
           await worker.value
         } onCancel: {
           worker.cancel()
         }
         try Task.checkCancellation()
+        let saved = saveCalibration(outcome, comparison: comparison, for: verifiedRoute)
         result = Result(quiet: report, speakingMicrophone: voice,
-          calibration: saveCalibration(outcome, for: verifiedRoute))
+          calibration: saved.calibration, comparison: comparison, filterSaved: saved.filter,
+          routeVerified: verifiedRoute != nil)
       } catch {
         stopCapture()
         await stopTask?.value
@@ -136,15 +147,29 @@ final class MeetingEchoTest: ObservableObject {
     }
   }
 
-  private func saveCalibration(_ outcome: MeetingEchoCalibration.Outcome, for route: MeetingEchoRoute?) -> Calibration {
+  private func saveCalibration(
+    _ outcome: MeetingEchoCalibration.Outcome, comparison: MeetingEchoCalibration.FilterComparison,
+    for route: MeetingEchoRoute?
+  ) -> (calibration: Calibration, filter: Bool) {
+    let delay: Int?
+    if case .accepted(let measuredDelay, _) = outcome { delay = measuredDelay }
+    else { delay = nil }
+    let strategy: MeetingEchoCalibration.Strategy?
+    if case .preferred(let winner, _) = comparison { strategy = winner }
+    else { strategy = nil }
+    let saved = route.map { MeetingEchoCalibrationStore().save(delaySamples: delay, strategy: strategy, for: $0) }
+    let calibration: Calibration
     switch outcome {
-    case .accepted(let delaySamples, let improvement):
-      guard let route else { return .unverifiedRoute(echoImprovementDB: improvement) }
-      guard MeetingEchoCalibrationStore().save(delaySamples: delaySamples, for: route) else { return .unableToSave }
-      return .saved(echoImprovementDB: improvement)
+    case .accepted(_, let improvement):
+      switch saved {
+      case true?: calibration = .saved(echoImprovementDB: improvement)
+      case false?: calibration = .unableToSave
+      case nil: calibration = .unverifiedRoute(echoImprovementDB: improvement)
+      }
     case .declined(let reason):
-      return .declined(reason)
+      calibration = .declined(reason)
     }
+    return (calibration, saved == true && strategy != nil)
   }
 
   private func stopCapture() {

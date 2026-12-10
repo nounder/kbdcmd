@@ -7,7 +7,8 @@ public struct MeetingEchoCalibrationStore {
 
   private struct Entry: Codable {
     let route: MeetingEchoRoute
-    let delaySamples: Int
+    let delaySamples: Int?
+    let strategy: String?
   }
 
   private let defaults: UserDefaults
@@ -17,13 +18,27 @@ public struct MeetingEchoCalibrationStore {
   }
 
   public var delays: [MeetingEchoRoute: Int] {
-    Dictionary(entries.map { ($0.route, $0.delaySamples) }, uniquingKeysWith: { first, _ in first })
+    Dictionary(entries.compactMap { entry in entry.delaySamples.map { (entry.route, $0) } },
+      uniquingKeysWith: { first, _ in first })
+  }
+
+  public var strategies: [MeetingEchoRoute: MeetingEchoCalibration.Strategy] {
+    Dictionary(entries.compactMap { entry in
+      entry.strategy.flatMap(MeetingEchoCalibration.Strategy.init(rawValue:)).map { (entry.route, $0) }
+    }, uniquingKeysWith: { first, _ in first })
   }
 
   @discardableResult
-  public func save(delaySamples: Int, for route: MeetingEchoRoute) -> Bool {
-    guard MeetingEchoSuppressor.supportsPreferredDelay(delaySamples) else { return false }
-    let updated = [Entry(route: route, delaySamples: delaySamples)] + entries.filter { $0.route != route }
+  public func save(
+    delaySamples: Int? = nil, strategy: MeetingEchoCalibration.Strategy? = nil, for route: MeetingEchoRoute
+  ) -> Bool {
+    guard delaySamples != nil || strategy != nil,
+      delaySamples.map(MeetingEchoSuppressor.supportsPreferredDelay) ?? true
+    else { return false }
+    let existing = entries
+    let previous = existing.first { $0.route == route }
+    let updated = [Entry(route: route, delaySamples: delaySamples ?? previous?.delaySamples,
+      strategy: strategy?.rawValue ?? previous?.strategy)] + existing.filter { $0.route != route }
     guard let data = try? JSONEncoder().encode(Array(updated.prefix(Self.maximumRoutes))) else { return false }
     defaults.set(data, forKey: Self.key)
     return true
@@ -33,6 +48,8 @@ public struct MeetingEchoCalibrationStore {
     guard let data = defaults.data(forKey: Self.key),
       let decoded = try? JSONDecoder().decode([Entry].self, from: data)
     else { return [] }
-    return decoded.prefix(Self.maximumRoutes).filter { MeetingEchoSuppressor.supportsPreferredDelay($0.delaySamples) }
+    return decoded.prefix(Self.maximumRoutes).filter {
+      $0.delaySamples.map(MeetingEchoSuppressor.supportsPreferredDelay) ?? true
+    }
   }
 }

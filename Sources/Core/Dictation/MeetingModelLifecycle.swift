@@ -38,15 +38,49 @@ final class MeetingModelLifecycle {
   fileprivate var deleting: Set<MeetingOptionalModel> = []
   fileprivate var preparations: [MeetingOptionalModel: Preparation] = [:]
   fileprivate var idleUnloads: [MeetingOptionalModel: Task<Void, Never>] = [:]
+  fileprivate var policies: [MeetingOptionalModel: ModelHardwareBenchmark.Policy] = [:]
   fileprivate(set) var loaded: [MeetingOptionalModel: LoadedModel] = [:]
 
-  init(cache: URL? = nil, prepare: MeetingModelPreparation? = nil, status: MeetingModelStatus? = nil) {
+  init(
+    cache: URL? = nil, prepare: MeetingModelPreparation? = nil, status: MeetingModelStatus? = nil,
+    loaded: [MeetingOptionalModel: LoadedModel] = [:]
+  ) {
     self.cache = cache
     self.prepare = prepare ?? { model, cache, phase in
       if let cache { return try await model.preparedURL(in: cache, phase: phase) }
       return try await model.preparedURL(phase: phase)
     }
     self.status = status
+    self.loaded = loaded
+  }
+
+  var isManagingModels: Bool { !preparations.isEmpty || !deleting.isEmpty }
+
+  func modelsRequiringPolicyChange(
+    to policy: ModelHardwareBenchmark.Policy, for workload: ModelHardwareBenchmark.Workload
+  ) -> [MeetingOptionalModel]? {
+    let models = workload.optionalModels
+    guard models.allSatisfy({ preparations[$0] == nil && !deleting.contains($0) }) else { return nil }
+    let units = policy.computeUnits(default: .cpuOnly)
+    let changes = models.filter { (policies[$0] ?? policy).computeUnits(default: .cpuOnly) != units }
+    guard changes.allSatisfy({ !inUse.contains($0) }) else { return nil }
+    return changes
+  }
+
+  static func loadModel(
+    _ model: MeetingOptionalModel, from url: URL, policy: ModelHardwareBenchmark.Policy
+  ) async throws -> LoadedModel {
+    let configuration = MLModelConfiguration()
+    configuration.computeUnits = policy.computeUnits(default: .cpuOnly)
+    let loadedModel = try await MLModel.load(contentsOf: url, configuration: configuration)
+    try Task.checkCancellation()
+    switch model {
+    case .neuralEcho:
+      return .echo(try MeetingNeuralEcho(model: loadedModel))
+    case .speakerDiarization:
+      try MeetingSpeakerDiarizer.validateModel(loadedModel)
+      return .diarization(loadedModel)
+    }
   }
 
   fileprivate func diskState(for model: MeetingOptionalModel) -> MeetingModelStatus.State {
@@ -74,6 +108,7 @@ extension ParakeetTranscriber {
     guard !meetingModels.inUse.contains(model), meetingModels.preparations[model] == nil,
       !meetingModels.deleting.contains(model), meetingModels.loaded.removeValue(forKey: model) != nil
     else { return false }
+    meetingModels.policies.removeValue(forKey: model)
     meetingModels.idleUnloads.removeValue(forKey: model)?.cancel()
     meetingModels.setState(meetingModels.diskState(for: model), for: model)
     return true
@@ -89,6 +124,7 @@ extension ParakeetTranscriber {
     }
     meetingModels.idleUnloads.removeValue(forKey: model)?.cancel()
     meetingModels.loaded.removeValue(forKey: model)
+    meetingModels.policies.removeValue(forKey: model)
     meetingModels.setState(.deleting, for: model)
     defer {
       meetingModels.deleting.remove(model)
@@ -210,16 +246,15 @@ extension ParakeetTranscriber {
       }
       if meetingModels.preparations[model]?.waiters.isEmpty == false {
         meetingModels.setState(.loading, for: model)
-        let configuration = MLModelConfiguration()
-        configuration.computeUnits = .cpuOnly
-        let loadedModel = try await MLModel.load(contentsOf: url, configuration: configuration)
-        try Task.checkCancellation()
-        switch model {
-        case .neuralEcho:
-          meetingModels.loaded[model] = .echo(try MeetingNeuralEcho(model: loadedModel))
-        case .speakerDiarization:
-          try MeetingSpeakerDiarizer.validateModel(loadedModel)
-          meetingModels.loaded[model] = .diarization(loadedModel)
+        let policy = computePolicy(for: model)
+        do {
+          meetingModels.loaded[model] = try await MeetingModelLifecycle.loadModel(model, from: url, policy: policy)
+          meetingModels.policies[model] = policy
+        } catch {
+          try Task.checkCancellation()
+          guard policy != .standard else { throw error }
+          meetingModels.loaded[model] = try await MeetingModelLifecycle.loadModel(model, from: url, policy: .standard)
+          meetingModels.policies[model] = .standard
         }
       }
       finishMeetingModelPreparation(model, result: .success(()))

@@ -45,7 +45,7 @@ struct MeetingEchoTestView: View {
     case .idle:
       VStack(alignment: .leading, spacing: 8) {
         Text("Play a video or other speech in \(appName), then start the test. Stay quiet until prompted to speak.")
-        Text("Kbdcmd tests the microphone selected in Settings and saves a delay if it improves echo cancellation. The test audio is discarded.")
+        Text("Kbdcmd can save a delay and, when LocalVQE is installed, a filter choice for this setup. It discards the test audio.")
           .foregroundStyle(Color.primary.opacity(0.8))
       }
       .fixedSize(horizontal: false, vertical: true)
@@ -55,7 +55,7 @@ struct MeetingEchoTestView: View {
       VStack(alignment: .leading, spacing: 6) {
         Text(stage == .quiet ? "Stay quiet" : "Speak now").fontWeight(.semibold)
         Text(stage == .quiet ? "Keep speech playing in \(appName)."
-          : "Say a sentence while \(appName) keeps playing.")
+          : "Say a sentence, pause briefly, then add a short reply as \(appName) keeps playing.")
           .foregroundStyle(Color.primary.opacity(0.8))
         ProgressView(value: Double(stage.duration - remaining), total: Double(stage.duration)) {
           Text("\(remaining) s remaining").monospacedDigit()
@@ -169,6 +169,40 @@ private struct MeetingEchoTestResults: View {
     }
   }
 
+  private var filterResult: (title: String, detail: String) {
+    switch result.comparison {
+    case .preferred(let winner, let improvement):
+      let title = winner == .neural ? "Neural echo cleanup performed better" : "Standard echo cleanup performed better"
+      let measure = "The filter reduced measured echo by \(decimal(improvement)) dB and preserved speech in this test."
+      let application: String
+      if result.filterSaved {
+        application = winner == .neural
+          ? "Kbdcmd will use this choice on this setup when Neural echo cleanup is enabled."
+          : "Kbdcmd will use standard cleanup on this setup."
+      } else {
+        application = result.routeVerified ? "Kbdcmd could not save this choice."
+          : "Keep playback on one identifiable speaker to save a choice."
+      }
+      return (title, "\(measure) \(application)")
+    case .declined(.modelNotInstalled):
+      return ("Filter comparison unavailable", "Download LocalVQE in Settings to compare filters.")
+    case .declined(.modelUnavailable):
+      return ("Filter comparison unavailable", "LocalVQE could not finish this test. Check the model in Settings.")
+    case .declined(.unsupportedAudio):
+      return ("Filter comparison unavailable", "LocalVQE could not process the captured playback and microphone audio.")
+    case .declined(.insufficientPlayback):
+      return ("Filter comparison inconclusive", "The test needed a consistent playback echo in the microphone.")
+    case .declined(.noImprovement):
+      return ("Filter comparison inconclusive", "The measured difference was too small or uneven to choose a filter.")
+    case .declined(.insufficientSpeech):
+      return ("Filter comparison inconclusive", "Speak over playback when prompted so the test can check that your voice is retained.")
+    case .declined(.speechReduced):
+      return ("Filter comparison inconclusive", "The filter that reduced more echo also reduced some of your speech.")
+    case .declined(.cancelled):
+      return ("Filter comparison interrupted", "Start a new test to compare the filters.")
+    }
+  }
+
   private var measurements: [Measurement] {
     var rows: [Measurement] = []
     if let echo = result.quiet.echo {
@@ -209,6 +243,11 @@ private struct MeetingEchoTestResults: View {
         Text(headline).fontWeight(.semibold)
         if let guidance { Text(guidance).foregroundStyle(Color.primary.opacity(0.8)) }
       }
+      VStack(alignment: .leading, spacing: 4) {
+        Text(filterResult.title).fontWeight(.semibold)
+        Text(filterResult.detail).foregroundStyle(Color.primary.opacity(0.8))
+      }
+      .fixedSize(horizontal: false, vertical: true)
       if !measurements.isEmpty { rows(measurements) }
       Divider()
       rows(tracks)
@@ -226,6 +265,7 @@ private struct MeetingEchoTestResults: View {
     var lines = ["Test echo setup", appName]
     if let microphoneName { lines.append(microphoneName) }
     lines.append(headline)
+    lines += [filterResult.title, filterResult.detail]
     lines += (measurements + tracks).map { "\($0.label)\t\($0.value)" }
     lines += [calibrationTitle, calibrationDetail]
     return lines.joined(separator: "\n")

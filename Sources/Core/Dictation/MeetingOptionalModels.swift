@@ -39,6 +39,12 @@ public enum MeetingOptionalModel: String, CaseIterable, Identifiable, Sendable {
     try await Self.store.prepare(manifest, in: cache, phase: phase)
   }
 
+  var revision: String { manifest.revision }
+
+  func cachedURL(in cache: URL = Self.cacheDirectory) async throws -> URL? {
+    try await Self.store.cachedURL(manifest, in: cache)
+  }
+
   func deleteDownloadedModel(in cache: URL = Self.cacheDirectory) async throws {
     try await Self.store.delete(manifest, in: cache)
   }
@@ -114,6 +120,18 @@ private struct MeetingModelManifest: Sendable {
 
 private actor MeetingOptionalModelStore {
   private var preparing: Set<URL> = []
+
+  func cachedURL(_ manifest: MeetingModelManifest, in root: URL) throws -> URL? {
+    try Task.checkCancellation()
+    var entry = stat()
+    if lstat(root.path, &entry) != 0, errno == ENOENT { return nil }
+    try requireMeetingModelRoot(root)
+    let cache = manifest.cacheURL(in: root)
+    if lstat(cache.path, &entry) != 0, errno == ENOENT { return nil }
+    try ParakeetModelCache.verify(at: cache, files: manifest.download.files)
+    try Task.checkCancellation()
+    return cache.appendingPathComponent(manifest.bundleName, isDirectory: true)
+  }
 
   func prepare(
     _ manifest: MeetingModelManifest, in root: URL, phase: @escaping @Sendable (ModelDownloadPhase) -> Void

@@ -218,9 +218,7 @@ class SettingsStore: ObservableObject {
     let boost = hotwordBoost
     hotwordUpdateTask?.cancel()
     hotwordUpdateTask = Task {
-      guard (try? await Task.sleep(for: .milliseconds(200))) != nil,
-        await ParakeetTranscriber.shared.isPrepared
-      else { return }
+      guard (try? await Task.sleep(for: .milliseconds(200))) != nil else { return }
       try? await ParakeetTranscriber.shared.setHotwords(phrases, boost: boost)
     }
   }
@@ -676,8 +674,18 @@ struct SettingsView: View {
       rowDivider
       meetingModelUnloadRow(.speakerDiarization)
       rowDivider
+      MeetingModelPerformanceSettings(meeting: meeting, workload: .init(
+        precision: DictationSettings.encoderPrecision, options: meetingBenchmarkOptions))
+      rowDivider
       MeetingTranscriptArchiveList(meeting: meeting, archivedTranscriptWindow: archivedTranscriptWindow)
     }
+  }
+
+  private var meetingBenchmarkOptions: MeetingProcessingOptions {
+    var options: MeetingProcessingOptions = []
+    if neuralEcho { options.insert(.neuralEcho) }
+    if speakerLabels { options.insert(.speakerLabels) }
+    return options
   }
 
   private func modelRow(_ model: ManagedModel) -> some View {

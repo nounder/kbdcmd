@@ -5,6 +5,36 @@ import Testing
 
 struct MeetingEchoCalibrationStoreTests {
   @MainActor
+  @Test func legacyDelaysAndRouteStrategiesPersistIndependently() throws {
+    struct LegacyEntry: Encodable {
+      let route: MeetingEchoRoute
+      let delaySamples: Int
+    }
+
+    let suiteName = "MeetingEchoCalibrationStoreTests.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suiteName))
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+    let studio = MeetingEchoRoute(microphoneUID: "studio-mic", outputUID: "studio-speaker", outputDataSource: 1)
+    let headphones = MeetingEchoRoute(microphoneUID: "studio-mic", outputUID: "headphones", outputDataSource: nil)
+    let untested = MeetingEchoRoute(microphoneUID: "studio-mic", outputUID: "studio-speaker", outputDataSource: 2)
+    defaults.set(try JSONEncoder().encode([LegacyEntry(route: studio, delaySamples: 1_021)]),
+      forKey: "meetingTranscript.echoCalibrations")
+
+    let store = MeetingEchoCalibrationStore(defaults: defaults)
+    #expect(store.delays == [studio: 1_021])
+    #expect(store.strategies.isEmpty)
+    #expect(store.save(strategy: .neural, for: studio))
+    #expect(store.delays == [studio: 1_021])
+    #expect(store.save(delaySamples: 1_035, for: studio))
+    #expect(store.save(strategy: .classic, for: headphones))
+
+    let reopened = MeetingEchoCalibrationStore(defaults: defaults)
+    #expect(reopened.delays == [studio: 1_035])
+    #expect(reopened.strategies == [studio: .neural, headphones: .classic])
+    #expect(reopened.strategies[untested] == nil)
+  }
+
+  @MainActor
   @Test func storesOnlyAValidDelayForTheExactInputAndOutputRoute() throws {
     let suiteName = "MeetingEchoCalibrationStoreTests.\(UUID().uuidString)"
     let defaults = try #require(UserDefaults(suiteName: suiteName))

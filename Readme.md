@@ -109,6 +109,10 @@ Before pressing **Start**, try **Neural echo cleanup** with the microphone on, o
 
 Under **Settings → Meeting Transcript**, manage **LocalVQE** for echo cleanup and **LS-EEND AMI** for speaker labels. A paused transcript keeps its models in use until you stop it.
 
+**Test performance** compares compute settings for Parakeet and the enabled meeting models using locally generated speech. Run it while Kbdcmd is idle after downloading those models. The settings show the measured load and replay times and save the selected profile for meetings with that model combination. **Use defaults** clears an optimized profile.
+
+**Test echo setup…** measures playback leaking into the microphone for the current audio route. When LocalVQE is installed, the test also compares it with standard cleanup using the same recording. Automatic cleanup choices apply to that microphone and output setup when **Neural echo cleanup** is enabled.
+
 ### Command line
 
 Build and install the CLI with `make build-cli`. If `~/bin` is outside your `PATH`, use `~/bin/kbdcmd` in these commands:
