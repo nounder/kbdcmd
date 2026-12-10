@@ -182,7 +182,7 @@ private struct MenuBarContent: View {
   let onRestart: () -> Void
 
   var body: some View {
-    Text("Kbdcmd v0.6.0")
+    Text("Kbdcmd v0.7.0")
     Text("Model: \(modelStatus.state.displayLabel)")
     Divider()
     Button("Meeting Transcript…") {
