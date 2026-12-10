@@ -23,6 +23,15 @@ public actor MeetingQualityReplay {
     public let start: Double
     public let end: Double
     public let speaker: String
+    public let speakerID: Int?
+    public let words: [MeetingTranscriptLine.TimedWord]
+  }
+
+  public struct SpeakerCoverage: Encodable, Sendable {
+    public let remoteWords: Int
+    public let labeledWordsAtCommit: Int
+    public let labeledWordsAtStop: Int
+    public let revisions: Int
   }
 
   public struct TrackCoverage: Encodable, Sendable {
@@ -42,6 +51,7 @@ public actor MeetingQualityReplay {
     public let inferenceSeconds: Double
     public let neuralEchoPasses: Int
     public let coverage: [String: TrackCoverage]
+    public let speakerCoverage: SpeakerCoverage
   }
 
   public nonisolated let modelRevisions: [String: String]
@@ -105,8 +115,6 @@ struct MeetingQualityReplayAudio {
   private static let packetFrames = rate / 50
   private static let pollFrames = rate * 3 / 4
 
-  typealias Update = (lines: [MeetingTranscriptLine], consumedFrames: Int, enhancedMicrophone: Bool)
-
   private let tracks: [Track]
   private let segments: [Range<Int>]
   private let frameCount: Int
@@ -154,10 +162,11 @@ struct MeetingQualityReplayAudio {
   }
 
   func run(
-    decode: (MeetingAudioWindow, _ finishing: Bool, _ finishSpeakerTimeline: Bool) throws -> Update,
-    onPause: () -> Void
+    decode: (MeetingAudioWindow, _ finishing: Bool, _ finishSpeakerTimeline: Bool) throws -> MeetingTranscriptUpdate,
+    onPause: () -> Void,
+    onStop: () throws -> [MeetingTranscriptRevision] = { [] }
   ) throws -> MeetingQualityReplay.Result {
-    var turns: [MeetingQualityReplay.Turn] = []
+    var lines: [MeetingTranscriptLine] = []
     var boundaries: [Double] = []
     var firstTextSeconds: Double?
     var previewPasses = 0
@@ -165,6 +174,17 @@ struct MeetingQualityReplayAudio {
     var previousPreview: [String] = []
     var inferenceTime: Duration = .zero
     var neuralEchoPasses = 0
+    var labeledWordsAtCommit = 0
+    var speakerRevisions = 0
+
+    func applySpeakerRevisions(_ revisions: [MeetingTranscriptRevision]) {
+      speakerRevisions += revisions.count
+      MeetingTranscriptRevision.apply(revisions, to: &lines)
+    }
+
+    func labeledRemoteWords(in lines: [MeetingTranscriptLine]) -> Int {
+      lines.lazy.filter { $0.source == .call && $0.speakerID != nil }.reduce(0) { $0 + $1.timedWords.count }
+    }
 
     func decodeWindow(_ audio: MeetingAudioWindow, at frame: Int, finishing: Bool, final: Bool) throws -> Int {
       let started = ContinuousClock.now
@@ -177,17 +197,14 @@ struct MeetingQualityReplayAudio {
       guard (0...audio.frameCount).contains(consumed), !finishing || consumed > 0 else {
         throw DictationError.processingFailed("The meeting decoder could not drain the replay audio.")
       }
+      applySpeakerRevisions(update.speakerRevisions)
       if firstTextSeconds == nil, !update.lines.isEmpty { firstTextSeconds = Self.seconds(frame) }
       if consumed > 0 {
         previousPreview = []
         let boundary = max(audio.captureStartSample, audio.bufferStartSample + consumed)
         boundaries.append(Self.seconds(boundary))
-        turns.append(contentsOf: update.lines.map { line in
-          let start = min(boundary, line.elapsedSample)
-          let end = max(start, min(boundary, audio.elapsedSample(atEncoderFrame: line.lastEncoderFrame + 1)))
-          return MeetingQualityReplay.Turn(source: line.source.replayKey, text: line.text,
-            start: Self.seconds(start), end: Self.seconds(end), speaker: line.speakerLabel)
-        })
+        labeledWordsAtCommit += labeledRemoteWords(in: update.lines)
+        lines.append(contentsOf: update.lines)
       } else {
         previewPasses += 1
         let preview = update.lines.map(\.formattedText)
@@ -241,12 +258,25 @@ struct MeetingQualityReplayAudio {
       }
     }
 
+    let stopStarted = ContinuousClock.now
+    let finalRevisions = try autoreleasepool { try onStop() }
+    inferenceTime += stopStarted.duration(to: .now)
+    applySpeakerRevisions(finalRevisions)
     let elapsed = inferenceTime.components
+    let turns = lines.map { line in
+      MeetingQualityReplay.Turn(source: line.source.replayKey, text: line.text,
+        start: Self.seconds(line.startSample), end: Self.seconds(line.endSample),
+        speaker: line.speakerLabel, speakerID: line.speakerID, words: line.timedWords)
+    }
+    let speakerCoverage = MeetingQualityReplay.SpeakerCoverage(
+      remoteWords: lines.lazy.filter { $0.source == .call }.reduce(0) { $0 + $1.timedWords.count },
+      labeledWordsAtCommit: labeledWordsAtCommit, labeledWordsAtStop: labeledRemoteWords(in: lines),
+      revisions: speakerRevisions)
     let coverage = Dictionary(uniqueKeysWithValues: tracks.map { ($0.source.replayKey, $0.coverage) })
     return MeetingQualityReplay.Result(turns: turns, durationSeconds: Self.seconds(frameCount),
       commitSeconds: boundaries, previewPasses: previewPasses, previewRevisions: previewRevisions,
       firstTextSeconds: firstTextSeconds, inferenceSeconds: Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18,
-      neuralEchoPasses: neuralEchoPasses, coverage: coverage)
+      neuralEchoPasses: neuralEchoPasses, coverage: coverage, speakerCoverage: speakerCoverage)
   }
 
   private static func frame(for seconds: Double) throws -> Int {

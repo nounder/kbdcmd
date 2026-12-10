@@ -26,6 +26,7 @@ struct MeetingTranscriptArchiveTests {
     #expect(record.duration == 96.75)
     #expect(record.byteCount == text.utf8.count)
     #expect(try await reopened.textData(for: record) == Data(text.utf8))
+    #expect(try await reopened.timedTurns(for: record) == nil)
 
     let session = directory.appendingPathComponent(id.uuidString)
     let paths = [directory, session, session.appendingPathComponent("metadata.json"),
@@ -35,6 +36,102 @@ struct MeetingTranscriptArchiveTests {
       let permissions = try #require(attributes[.posixPermissions] as? Int)
       #expect(permissions & 0o077 == 0)
     }
+  }
+
+  @Test func persistsTimedTurnsWithStableSpeakerIDsAndExactExportBytes() async throws {
+    let directory = archiveDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let archive = MeetingTranscriptArchive(directory: directory)
+    let remote = timedLine(.call, text: "Zażółć.", startSample: 32_000, speakerID: 1)
+    let local = timedLine(.microphone, text: "Thanks.", startSample: 40_000)
+    let lines = [remote, local]
+    let text = lines.map { $0.plainText(includingTimestamp: true) }.joined(separator: "\n\n")
+    let saved = try await archive.save(id: UUID(), applicationName: "Brave Browser", startedAt: start,
+      duration: 5, text: text, turns: lines)
+    let record = try #require(saved)
+    let reopened = MeetingTranscriptArchive(directory: directory)
+
+    #expect(try await reopened.entries() == [record])
+    #expect(record.byteCount == text.utf8.count)
+    #expect(try await reopened.textData(for: record) == Data(text.utf8))
+    let read = try await reopened.timedTurns(for: record)
+    let turns = try #require(read)
+    #expect(turns.map(\.source) == [.call, .microphone])
+    #expect(turns.map(\.text) == ["Zażółć.", "Thanks."])
+    #expect(turns.map(\.startSample) == [32_000, 40_000])
+    #expect(turns.map(\.endSample) == [33_600, 41_600])
+    #expect(turns.map(\.speakerID) == [1, nil])
+    #expect(turns.map(\.speakerLabelStatus) == [.assigned, .unknown])
+    #expect(turns.map(\.words) == lines.map(\.timedWords))
+    let sidecar = directory.appendingPathComponent(record.id.uuidString).appendingPathComponent("timed-turns.json")
+    let attributes = try FileManager.default.attributesOfItem(atPath: sidecar.path)
+    #expect((attributes[.posixPermissions] as? Int) == 0o600)
+
+    try await reopened.delete(record)
+    #expect(try await reopened.entries().isEmpty)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
+  }
+
+  @Test func aRetryMustMatchBothTextAndTimedTurns() async throws {
+    let directory = archiveDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let archive = MeetingTranscriptArchive(directory: directory)
+    let id = UUID()
+    let text = "00:02 Speaker 2: Hello."
+    let line = timedLine(.call, text: "Hello.", startSample: 32_000, speakerID: 1)
+    let saved = try await archive.save(id: id, applicationName: "Zoom", startedAt: start,
+      duration: 5, text: text, turns: [line])
+    let reopened = MeetingTranscriptArchive(directory: directory)
+    let retried = try await reopened.save(id: id, applicationName: "Zoom", startedAt: start,
+      duration: 5, text: text, turns: [line])
+    #expect(retried == saved)
+
+    let shifted = timedLine(.call, text: "Hello.", startSample: 32_001, speakerID: 1)
+    await #expect(throws: (any Error).self) {
+      try await reopened.save(id: id, applicationName: "Zoom", startedAt: start, duration: 5,
+        text: text, turns: [shifted])
+    }
+    await #expect(throws: (any Error).self) {
+      try await reopened.save(id: id, applicationName: "Zoom", startedAt: start, duration: 5, text: text)
+    }
+  }
+
+  @Test func refusesToReadOrDeleteLinkedTimingsButKeepsPlainTextAvailable() async throws {
+    let manager = FileManager.default
+    let root = archiveDirectory()
+    try manager.createDirectory(at: root, withIntermediateDirectories: false)
+    defer { try? manager.removeItem(at: root) }
+    let directory = root.appendingPathComponent("archive", isDirectory: true)
+    let archive = MeetingTranscriptArchive(directory: directory)
+    let line = timedLine(.call, text: "Hello.", startSample: 0, speakerID: 0)
+    let text = "00:00 Speaker 1: Hello."
+    let saved = try await archive.save(id: UUID(), applicationName: "Zoom", startedAt: start,
+      duration: 2, text: text, turns: [line])
+    let record = try #require(saved)
+    let sidecar = directory.appendingPathComponent(record.id.uuidString).appendingPathComponent("timed-turns.json")
+    let outside = root.appendingPathComponent("external.json")
+    let bytes = try Data(contentsOf: sidecar)
+    try manager.moveItem(at: sidecar, to: outside)
+    try manager.createSymbolicLink(at: sidecar, withDestinationURL: outside)
+
+    await #expect(throws: (any Error).self) { try await archive.timedTurns(for: record) }
+    await #expect(throws: (any Error).self) { try await archive.delete(record) }
+    #expect(try await archive.entries() == [record])
+    #expect(try await archive.textData(for: record) == Data(text.utf8))
+    #expect(try manager.destinationOfSymbolicLink(atPath: sidecar.path) == outside.path)
+    #expect(try Data(contentsOf: outside) == bytes)
+  }
+
+  @Test func invalidTimingCannotPublishAnArchive() async throws {
+    let directory = archiveDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let archive = MeetingTranscriptArchive(directory: directory)
+    let outside = timedLine(.call, text: "Hello.", startSample: 33_600, speakerID: 0)
+    await #expect(throws: (any Error).self) {
+      try await archive.save(id: UUID(), applicationName: "Zoom", startedAt: start,
+        duration: 2, text: "Speaker 1: Hello.", turns: [outside])
+    }
+    #expect(try await archive.entries().isEmpty)
   }
 
   @Test func listsNewestFirstAndDeduplicatesRetriedSession() async throws {
@@ -182,5 +279,20 @@ struct MeetingTranscriptArchiveTests {
   private func archiveDirectory() -> URL {
     FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
       .appendingPathComponent("kbdcmd-transcripts-\(UUID().uuidString)", isDirectory: true)
+  }
+
+  private func timedLine(
+    _ source: MeetingAudioSource, text: String, startSample: Int, speakerID: Int? = nil
+  ) -> MeetingTranscriptLine {
+    let endSample = startSample + 1_600
+    var line = MeetingTranscriptLine(source: source, text: text, encoderFrame: 0, lastEncoderFrame: 0)
+    line.elapsedSample = startSample
+    line.pastEndSample = endSample
+    line.playbackSpeaker = speakerID
+    line.timedWords = [
+      .init(text: text, startSample: startSample, endSample: endSample, speakerID: speakerID,
+        speakerLabelStatus: speakerID == nil ? .unknown : .assigned)
+    ]
+    return line
   }
 }

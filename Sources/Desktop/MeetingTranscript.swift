@@ -213,15 +213,14 @@ final class MeetingTranscription: ObservableObject {
         if verifiedRoute == nil { verifiedRoute = route }
         return canUseSavedDelay ? savedDelays[route] : nil
       }
-      @MainActor func transcribe(_ audio: MeetingAudioWindow, finishing: Bool) async throws
-        -> (lines: [MeetingTranscriptLine], consumedFrames: Int)
-      {
+      @MainActor func transcribe(_ audio: MeetingAudioWindow, finishing: Bool) async throws -> MeetingTranscriptUpdate {
         let delay = preferredEchoDelay()
         let prefersClassic = verifiedRoute.flatMap { savedStrategies[$0] } == .classic
         let finalWindow = finishing && phase == .finishing && audio.endSample == capture.endSample
         let update = try await transcriber.transcribeMeetingAudio(
           audio, finishing: finishing, preferredEchoDelaySamples: delay, processingSessionID: session.id,
           allowNeuralEcho: !neuralRouteChanged && !prefersClassic, finishSpeakerTimeline: finalWindow)
+        applySpeakerRevisions(update.speakerRevisions)
         if !session.processing.isEmpty {
           var requested = session.processing
           if prefersClassic { requested.remove(.neuralEcho) }
@@ -368,13 +367,17 @@ final class MeetingTranscription: ObservableObject {
 
   private func finishSession(id: UUID, endingAtSample: Int) async {
     guard let session, session.id == id else { return }
-    await ParakeetTranscriber.shared.endMeetingProcessing(sessionID: id)
+    let transcriber = ParakeetTranscriber.shared
+    // Stop can happen while paused or after the last decodable chunk.
+    applySpeakerRevisions(await transcriber.finishMeetingSpeakerLabels(sessionID: id))
+    await transcriber.endMeetingProcessing(sessionID: id)
     if session.stopRequested, let startedAt = session.startedAt, !committed.isEmpty {
       do {
         let duration = Self.duration(through: endingAtSample)
         let text = Self.plainText(committed, includingTimestamps: true)
         if let entry = try await archive.save(
-          id: id, applicationName: session.applicationName, startedAt: startedAt, duration: duration, text: text)
+          id: id, applicationName: session.applicationName, startedAt: startedAt, duration: duration, text: text,
+          turns: committed)
         {
           lastArchivedTranscriptID = entry.id
         }
@@ -385,6 +388,11 @@ final class MeetingTranscription: ObservableObject {
     }
     self.session = nil
     phase = .idle
+  }
+
+  private func applySpeakerRevisions(_ revisions: [MeetingTranscriptRevision]) {
+    guard !revisions.isEmpty else { return }
+    MeetingTranscriptRevision.apply(revisions, to: &committed)
   }
 
   private func stopCapture() {

@@ -1,6 +1,31 @@
 import Foundation
 
 public struct MeetingTranscriptLine: Equatable, Sendable {
+  public enum SpeakerLabelStatus: String, Codable, Sendable {
+    case unknown
+    case pending
+    case assigned
+  }
+
+  public struct TimedWord: Codable, Equatable, Sendable {
+    public let text: String
+    public let startSample: Int
+    public let endSample: Int
+    public internal(set) var speakerID: Int?
+    public internal(set) var speakerLabelStatus: SpeakerLabelStatus
+
+    public init(
+      text: String, startSample: Int, endSample: Int, speakerID: Int? = nil,
+      speakerLabelStatus: SpeakerLabelStatus = .unknown
+    ) {
+      self.text = text
+      self.startSample = startSample
+      self.endSample = endSample
+      self.speakerID = speakerID
+      self.speakerLabelStatus = speakerLabelStatus
+    }
+  }
+
   struct Word: Equatable, Sendable {
     let text: String
     let frame: Int
@@ -18,8 +43,20 @@ public struct MeetingTranscriptLine: Equatable, Sendable {
   let encoderFrame: Int
   let lastEncoderFrame: Int
   var elapsedSample = 0
+  var pastEndSample = 0
   var words: [Word] = []
   var playbackSpeaker: Int?
+  public internal(set) var timedWords: [TimedWord] = []
+  public internal(set) var chunkID: UUID?
+
+  public var startSample: Int { elapsedSample }
+  public var endSample: Int { max(elapsedSample, pastEndSample) }
+  public var speakerID: Int? { playbackSpeaker }
+
+  public var speakerLabelStatus: SpeakerLabelStatus {
+    if speakerID != nil { return .assigned }
+    return timedWords.contains { $0.speakerLabelStatus == .pending } ? .pending : .unknown
+  }
 
   public var speakerLabel: String {
     if source == .call, let playbackSpeaker { return "Speaker \(playbackSpeaker + 1)" }
@@ -94,28 +131,49 @@ public struct MeetingTranscriptLine: Equatable, Sendable {
       lastEncoderFrame: retained.last!.lastFrame, words: Array(retained), playbackSpeaker: playbackSpeaker)
   }
 
-  func attributingPlayback(
-    normalize: (String) -> String = ParakeetTranscriber.normalized, to speaker: (ClosedRange<Int>) -> Int?
-  ) -> [Self] {
-    guard source == .call, !words.isEmpty else { return [self] }
-    if let speaker = speaker(encoderFrame...lastEncoderFrame) {
-      var line = self
-      line.playbackSpeaker = speaker
-      return [line]
+  func timed(in audio: MeetingAudioWindow, through commitEndSample: Int? = nil) -> Self {
+    let limit = min(audio.endSample, commitEndSample ?? audio.endSample)
+    func sample(at frame: Int) -> Int {
+      min(limit, audio.elapsedSample(atEncoderFrame: frame))
     }
 
-    let labels = words.map { speaker($0.frame...$0.lastFrame) }
-    // Keep an uncertain single-speaker turn intact. Split only if the
-    // timeline actually identifies a change of speaker within the turn.
-    guard Set(labels.compactMap { $0 }).count > 1 else { return [self] }
+    var line = self
+    line.elapsedSample = sample(at: encoderFrame)
+    line.pastEndSample = sample(at: lastEncoderFrame + 1)
+    line.timedWords = words.map { word in
+      TimedWord(text: word.text, startSample: sample(at: word.frame), endSample: sample(at: word.lastFrame + 1))
+    }
+    line.words = []
+    return line
+  }
+
+  func labelingTimedWords(
+    normalize: (String) -> String, label: (TimedWord) -> (status: SpeakerLabelStatus, speaker: Int?)
+  ) -> [Self] {
+    guard source == .call, !timedWords.isEmpty else { return [self] }
+    let labeled = timedWords.map { word in
+      let attribution = label(word)
+      var word = word
+      word.speakerLabelStatus = attribution.status
+      word.speakerID = attribution.speaker
+      return word
+    }
+
     var lines: [Self] = []
-    var start = 0
-    for end in 1...words.count {
-      if end == words.count || labels[start] != labels[end] {
-        var line = keepingWords(in: start..<end, normalize: normalize)
-        line.playbackSpeaker = labels[start]
+    var first = 0
+    for end in 1...labeled.count {
+      if end == labeled.count || labeled[first].speakerID != labeled[end].speakerID
+        || labeled[first].speakerLabelStatus != labeled[end].speakerLabelStatus
+      {
+        let run = labeled[first..<end]
+        var line = first == 0 && end == labeled.count ? self : Self(
+          source: source, text: normalize(run.map(\.text).joined(separator: " ")),
+          encoderFrame: encoderFrame, lastEncoderFrame: lastEncoderFrame, elapsedSample: run.first!.startSample,
+          pastEndSample: run.last!.endSample, chunkID: chunkID)
+        line.playbackSpeaker = labeled[first].speakerID
+        line.timedWords = Array(run)
         lines.append(line)
-        start = end
+        first = end
       }
     }
     return lines
@@ -123,14 +181,20 @@ public struct MeetingTranscriptLine: Equatable, Sendable {
 
   static func chronological(_ lines: [Self]) -> [Self] {
     var turns: [Self] = []
-    for line in lines.sorted(by: { $0.encoderFrame < $1.encoderFrame }) {
+    let hasSampleTimes = lines.contains { !$0.timedWords.isEmpty }
+    for line in lines.sorted(by: {
+      hasSampleTimes ? $0.startSample < $1.startSample : $0.encoderFrame < $1.encoderFrame
+    }) {
       if let previous = turns.last, previous.source == line.source,
-        previous.playbackSpeaker == line.playbackSpeaker
+        previous.playbackSpeaker == line.playbackSpeaker, previous.chunkID == line.chunkID,
+        previous.speakerLabelStatus == line.speakerLabelStatus
       {
         turns[turns.count - 1] = Self(
           source: line.source, text: previous.text + " " + line.text,
           encoderFrame: previous.encoderFrame, lastEncoderFrame: max(previous.lastEncoderFrame, line.lastEncoderFrame),
-          elapsedSample: previous.elapsedSample, playbackSpeaker: previous.playbackSpeaker)
+          elapsedSample: previous.elapsedSample, pastEndSample: max(previous.pastEndSample, line.pastEndSample),
+          playbackSpeaker: previous.playbackSpeaker, timedWords: previous.timedWords + line.timedWords,
+          chunkID: previous.chunkID)
       } else {
         turns.append(line)
       }

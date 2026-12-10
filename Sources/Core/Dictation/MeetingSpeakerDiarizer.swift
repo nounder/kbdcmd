@@ -42,6 +42,13 @@ final class MeetingSpeakerDiarizer {
   private var inputEnd: Int?
   private var finished = false
 
+  /// The exclusive end of diarization output on the capture's sample clock.
+  /// Padding used to flush the model never extends it beyond real input.
+  var producedThroughSample: Int {
+    guard let streamStart, let inputEnd else { return 0 }
+    return min(inputEnd, MeetingAudioBuffer.advance(streamStart, by: timeline.producedThroughSample))
+  }
+
   static func validateModel(_ model: MLModel) throws {
     let inputs = model.modelDescription.inputDescriptionsByName
     let outputs = model.modelDescription.outputDescriptionsByName
@@ -188,6 +195,8 @@ struct MeetingSpeakerTimeline {
 
   private var frames: [Activity] = []
   private var firstFrame = 0
+
+  var producedThroughSample: Int { (firstFrame + frames.count) * Self.frameSamples }
 
   mutating func append(active: [Int]) {
     if active.isEmpty {

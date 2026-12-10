@@ -2,6 +2,23 @@ import Accelerate
 @preconcurrency import CoreML
 import Foundation
 
+public struct MeetingTranscriptUpdate: Sendable {
+  public let lines: [MeetingTranscriptLine]
+  public let consumedFrames: Int
+  public let speakerRevisions: [MeetingTranscriptRevision]
+  let enhancedMicrophone: Bool
+
+  init(
+    lines: [MeetingTranscriptLine], consumedFrames: Int, enhancedMicrophone: Bool = false,
+    speakerRevisions: [MeetingTranscriptRevision] = []
+  ) {
+    self.lines = lines
+    self.consumedFrames = consumedFrames
+    self.enhancedMicrophone = enhancedMicrophone
+    self.speakerRevisions = speakerRevisions
+  }
+}
+
 public actor ParakeetTranscriber {
   public static let shared = ParakeetTranscriber(meetingModels: MeetingModelLifecycle(status: .shared))
 
@@ -220,6 +237,12 @@ public actor ParakeetTranscriber {
     return meetingProcessing.options
   }
 
+  public func finishMeetingSpeakerLabels(sessionID: UUID) -> [MeetingTranscriptRevision] {
+    guard let meetingProcessing, meetingProcessing.sessionID == sessionID else { return [] }
+    try? meetingProcessing.finishSpeakerTimeline()
+    return meetingProcessing.resolveSpeakerLabels(normalize: Self.normalized)
+  }
+
   public func endMeetingProcessing(sessionID: UUID) {
     guard meetingProcessing?.sessionID == sessionID else { return }
     meetingProcessing = nil
@@ -383,12 +406,11 @@ public actor ParakeetTranscriber {
   public func transcribeMeetingAudio(
     _ audio: MeetingAudioWindow, finishing: Bool, preferredEchoDelaySamples: Int? = nil,
     processingSessionID: UUID? = nil, allowNeuralEcho: Bool = true, finishSpeakerTimeline: Bool = false
-  ) throws -> (lines: [MeetingTranscriptLine], consumedFrames: Int) {
-    let result = try decodeMeetingAudio(
+  ) throws -> MeetingTranscriptUpdate {
+    try decodeMeetingAudio(
       audio, finishing: finishing, preferredEchoDelaySamples: preferredEchoDelaySamples,
       processingSessionID: processingSessionID, allowNeuralEcho: allowNeuralEcho,
       finishSpeakerTimeline: finishSpeakerTimeline)
-    return (result.lines, result.consumedFrames)
   }
 
   private func decodeMeetingAudio(
@@ -396,17 +418,21 @@ public actor ParakeetTranscriber {
     processingSessionID: UUID?, allowNeuralEcho: Bool, finishSpeakerTimeline: Bool,
     acousticEchoEvidence: Bool = true, chunkContext: Bool = true,
     normalize: (String) -> String = ParakeetTranscriber.normalized
-  ) throws -> (lines: [MeetingTranscriptLine], consumedFrames: Int, enhancedMicrophone: Bool) {
+  ) throws -> MeetingTranscriptUpdate {
     defer { scheduleIdleUnload() }
     guard let speech = meetingPolicy == .standard ? models : tunedMeetingSpeech?.models else {
       throw DictationError.modelsMissing("transcriber not prepared")
     }
 
-    guard audio.frameCount >= ParakeetConstants.minimumSamples else {
-      return ([], finishing ? audio.frameCount : 0, false)
-    }
     try Task.checkCancellation()
     let processing = meetingProcessing.flatMap { $0.sessionID == processingSessionID ? $0 : nil }
+    // The diarizer can use playback that is too short to decode as a new ASR chunk.
+    try processing?.receivePlayback(audio, finished: finishSpeakerTimeline)
+    guard audio.frameCount >= ParakeetConstants.minimumSamples else {
+      let revisions = processing?.resolveSpeakerLabels(normalize: normalize) ?? []
+      return MeetingTranscriptUpdate(
+        lines: [], consumedFrames: finishing ? audio.frameCount : 0, speakerRevisions: revisions)
+    }
     var tracks = audio.tracks
     var enhancedMicrophone = false
     if let microphone = tracks[.microphone], let playback = tracks[.call] {
@@ -418,9 +444,12 @@ public actor ParakeetTranscriber {
         microphone[...], playback: playback, history: audio.playbackHistory,
         microphoneHistory: audio.microphoneHistory, preferredDelaySamples: preferredEchoDelaySamples)
     }
-    try processing?.receivePlayback(audio, finished: finishSpeakerTimeline)
     let activeTracks = MeetingAudioSource.allCases.compactMap { tracks[$0] }
-    guard let primary = activeTracks.first else { return ([], 0, enhancedMicrophone) }
+    guard let primary = activeTracks.first else {
+      let revisions = processing?.resolveSpeakerLabels(normalize: normalize) ?? []
+      return MeetingTranscriptUpdate(lines: [], consumedFrames: finishing ? audio.frameCount : 0,
+        enhancedMicrophone: enhancedMicrophone, speakerRevisions: revisions)
+    }
     let (cut, committed) = meetingChunkEnd(
       primary, otherTrack: activeTracks.dropFirst().first ?? [], finishing: finishing, chunkContext: chunkContext)
 
@@ -449,16 +478,16 @@ public actor ParakeetTranscriber {
       from: lines, startingAt: audio.firstEncoderFrame, committedFrames: committedFrames,
       evidence: evidence, normalize: normalize)
     try Task.checkCancellation()
-    let attributed = processing?.attribute(filtered, in: audio, normalize: normalize) ?? filtered
-    var turns = MeetingTranscriptLine.chronological(attributed)
-    for index in turns.indices {
-      turns[index].elapsedSample = audio.elapsedSample(atEncoderFrame: turns[index].encoderFrame)
-      turns[index].words = []
-    }
     if chunkContext && committed {
       meetingChunkContext.commit(tracks, startSample: audio.bufferStartSample, cut: cut, lines: filtered)
     }
-    return (turns, committed ? cut : 0, enhancedMicrophone)
+    let endSample = max(audio.captureStartSample, MeetingAudioBuffer.advance(audio.bufferStartSample, by: cut))
+    let timedLines = filtered.map { $0.timed(in: audio, through: endSample) }
+    let turns = processing?.render(timedLines, committed: committed, normalize: normalize)
+      ?? MeetingTranscriptLine.chronological(timedLines)
+    let revisions = processing?.resolveSpeakerLabels(normalize: normalize) ?? []
+    return MeetingTranscriptUpdate(lines: turns, consumedFrames: committed ? cut : 0,
+      enhancedMicrophone: enhancedMicrophone, speakerRevisions: revisions)
   }
 
   func runBenchmarkReplay(
@@ -492,6 +521,12 @@ public actor ParakeetTranscriber {
     } onPause: {
       // The desktop resets decode history on Pause/Resume but keeps the diarizer.
       resetMeetingDecodeContext()
+    } onStop: {
+      try processing.finishSpeakerTimeline()
+      guard processing.options == options else {
+        throw DictationError.processingFailed("An optional meeting model failed during replay.")
+      }
+      return processing.resolveSpeakerLabels(normalize: InverseTextNormalizer.normalize)
     }
   }
 

@@ -8,6 +8,49 @@ public actor MeetingTranscriptArchive {
     public let startedAt: Date
     public let duration: TimeInterval
     public let byteCount: Int
+    let timedTurnsByteCount: Int?
+
+    init(
+      id: UUID, applicationName: String, startedAt: Date, duration: TimeInterval, byteCount: Int,
+      timedTurnsByteCount: Int? = nil
+    ) {
+      self.id = id
+      self.applicationName = applicationName
+      self.startedAt = startedAt
+      self.duration = duration
+      self.byteCount = byteCount
+      self.timedTurnsByteCount = timedTurnsByteCount
+    }
+  }
+
+  public struct TimedTurn: Codable, Equatable, Sendable {
+    public enum Source: String, Codable, Sendable {
+      case call, microphone
+    }
+
+    public let source: Source
+    public let text: String
+    public let startSample: Int
+    public let endSample: Int
+    public let speakerID: Int?
+    public let speakerLabelStatus: MeetingTranscriptLine.SpeakerLabelStatus
+    public let words: [MeetingTranscriptLine.TimedWord]
+
+    fileprivate init(_ line: MeetingTranscriptLine) {
+      source = line.source == .call ? .call : .microphone
+      text = line.text
+      startSample = line.startSample
+      endSample = line.endSample
+      speakerID = line.speakerID
+      speakerLabelStatus = line.speakerLabelStatus
+      words = line.timedWords
+    }
+  }
+
+  private struct TimedTranscript: Codable {
+    let version: Int
+    let sampleRate: Int
+    let turns: [TimedTurn]
   }
 
   public static let shared = MeetingTranscriptArchive(directory: defaultDirectory)
@@ -24,7 +67,9 @@ public actor MeetingTranscriptArchive {
 
   private static let metadataFile = "metadata.json"
   private static let transcriptFile = "transcript.txt"
+  private static let timedTurnsFile = "timed-turns.json"
   private static let maximumMetadataBytes = 64 * 1024
+  private static let maximumTimedTurnsBytes = 32 * 1024 * 1024
 
   private enum ArchiveError: LocalizedError {
     case unsafeDirectory
@@ -47,15 +92,30 @@ public actor MeetingTranscriptArchive {
   }
 
   public func save(
-    id: UUID, applicationName: String, startedAt: Date, duration: TimeInterval, text: String
+    id: UUID, applicationName: String, startedAt: Date, duration: TimeInterval, text: String,
+    turns: [MeetingTranscriptLine]? = nil
   ) throws -> Entry? {
     guard text.contains(where: { !$0.isWhitespace }) else { return nil }
     let transcript = Data(text.utf8)
+    let encoder = JSONEncoder()
+    var timedTurns: [TimedTurn]?
+    var timing: Data?
+    if let turns, !turns.isEmpty {
+      let payload = turns.map(TimedTurn.init)
+      guard Self.validTiming(payload, duration: duration) else { throw ArchiveError.invalidMetadata }
+      let data = try encoder.encode(TimedTranscript(version: 1, sampleRate: ParakeetConstants.sampleRate, turns: payload))
+      if data.count <= Self.maximumTimedTurnsBytes {
+        timedTurns = payload
+        timing = data
+      }
+    }
     let entry = Entry(id: id, applicationName: applicationName, startedAt: startedAt, duration: duration,
-      byteCount: transcript.count)
+      byteCount: transcript.count, timedTurnsByteCount: timing?.count)
     guard Self.isValid(entry) else { throw ArchiveError.invalidMetadata }
-    let metadata = try JSONEncoder().encode(entry)
+    let metadata = try encoder.encode(entry)
     guard metadata.count <= Self.maximumMetadataBytes else { throw ArchiveError.invalidMetadata }
+    var files = [(Self.metadataFile, metadata), (Self.transcriptFile, transcript)]
+    if let timing { files.append((Self.timedTurnsFile, timing)) }
 
     guard let archive = try openArchive(create: true) else { throw ArchiveError.unsafeDirectory }
     defer { try? archive.close() }
@@ -63,7 +123,7 @@ public actor MeetingTranscriptArchive {
     let name = id.uuidString
     var existing = stat()
     if fstatat(root, name, &existing, AT_SYMLINK_NOFOLLOW) == 0 {
-      return try matchingEntry(entry, transcript: transcript, in: root)
+      return try matchingEntry(entry, transcript: transcript, turns: timedTurns, in: root)
     }
     guard errno == ENOENT else { throw Self.posixError(errno) }
 
@@ -76,12 +136,10 @@ public actor MeetingTranscriptArchive {
     let stageFD = stage.fileDescriptor
     defer {
       if !published {
-        _ = unlinkat(stageFD, Self.metadataFile, 0)
-        _ = unlinkat(stageFD, Self.transcriptFile, 0)
+        for (name, _) in files { _ = unlinkat(stageFD, name, 0) }
       }
     }
-    try Self.write(metadata, named: Self.metadataFile, in: stageFD)
-    try Self.write(transcript, named: Self.transcriptFile, in: stageFD)
+    for (name, data) in files { try Self.write(data, named: name, in: stageFD) }
 
     if renameatx_np(root, stageName, root, name, UInt32(RENAME_EXCL)) == 0 {
       published = true
@@ -89,7 +147,7 @@ public actor MeetingTranscriptArchive {
     }
     let error = errno
     guard error == EEXIST else { throw Self.posixError(error) }
-    return try matchingEntry(entry, transcript: transcript, in: root)
+    return try matchingEntry(entry, transcript: transcript, turns: timedTurns, in: root)
   }
 
   public func entries() throws -> [Entry] {
@@ -112,6 +170,17 @@ public actor MeetingTranscriptArchive {
     let fd = stored.fileDescriptor
     guard try Self.readMetadata(for: entry.id, in: fd) == entry else { throw ArchiveError.unavailableEntry }
     return try Self.readTranscript(for: entry, in: fd)
+  }
+
+  /// Older text-only entries have no timed turns. Samples use the meeting's 16 kHz timeline.
+  public func timedTurns(for entry: Entry) throws -> [TimedTurn]? {
+    guard let archive = try openArchive(create: false) else { throw ArchiveError.unavailableEntry }
+    defer { try? archive.close() }
+    let (stored, _) = try Self.openEntryDirectory(entry.id.uuidString, in: archive.fileDescriptor)
+    defer { try? stored.close() }
+    let fd = stored.fileDescriptor
+    guard try Self.readMetadata(for: entry.id, in: fd) == entry else { throw ArchiveError.unavailableEntry }
+    return try Self.readTimedTurns(for: entry, in: fd)
   }
 
   public func delete(_ entry: Entry) throws {
@@ -137,32 +206,42 @@ public actor MeetingTranscriptArchive {
       throw Self.posixError(code)
     }
 
-    var removedBody = false
+    var removedFile = false
     do {
       var moved = stat()
       guard fstatat(root, removed, &moved, AT_SYMLINK_NOFOLLOW) == 0,
         moved.st_dev == identity.st_dev, moved.st_ino == identity.st_ino
       else { throw ArchiveError.unavailableEntry }
-      try Self.requireArchiveFiles(in: fd)
-      guard unlinkat(fd, Self.transcriptFile, 0) == 0 else { throw Self.posixError(errno) }
-      removedBody = true
-      guard unlinkat(fd, Self.metadataFile, 0) == 0,
-        unlinkat(root, removed, AT_REMOVEDIR) == 0
-      else { throw Self.posixError(errno) }
+      let filenames = Self.archiveFiles(for: entry)
+      try Self.requireArchiveFiles(filenames, in: fd)
+      if let expectedCount = entry.timedTurnsByteCount {
+        let (file, count) = try Self.openFile(Self.timedTurnsFile, in: fd)
+        defer { try? file.close() }
+        guard count == expectedCount else { throw ArchiveError.unavailableEntry }
+      }
+      for filename in filenames {
+        guard unlinkat(fd, filename, 0) == 0 else { throw Self.posixError(errno) }
+        removedFile = true
+      }
+      guard unlinkat(root, removed, AT_REMOVEDIR) == 0 else { throw Self.posixError(errno) }
     } catch {
-      // Restore only while both archived files are intact. An incomplete
+      // Restore only while all archived files are intact. An incomplete
       // deletion stays hidden and never replaces a concurrently saved entry.
-      if !removedBody, renameatx_np(root, removed, root, name, UInt32(RENAME_EXCL)) == 0 { throw error }
+      if !removedFile, renameatx_np(root, removed, root, name, UInt32(RENAME_EXCL)) == 0 { throw error }
       throw ArchiveError.incompleteDeletion
     }
   }
 
-  private func matchingEntry(_ entry: Entry, transcript: Data, in archive: Int32) throws -> Entry {
+  private func matchingEntry(
+    _ entry: Entry, transcript: Data, turns: [TimedTurn]?, in archive: Int32
+  ) throws -> Entry {
     let (stored, _) = try Self.openEntryDirectory(entry.id.uuidString, in: archive)
     defer { try? stored.close() }
     let fd = stored.fileDescriptor
     let saved = try Self.readMetadata(for: entry.id, in: fd)
-    guard saved == entry, try Self.readTranscript(for: saved, in: fd) == transcript else {
+    guard saved == entry, try Self.readTranscript(for: saved, in: fd) == transcript,
+      try Self.readTimedTurns(for: saved, in: fd) == turns
+    else {
       throw ArchiveError.conflictingEntry
     }
     return saved
@@ -219,7 +298,13 @@ public actor MeetingTranscriptArchive {
     return entry
   }
 
-  private static func requireArchiveFiles(in directory: Int32) throws {
+  private static func archiveFiles(for entry: Entry) -> [String] {
+    var files = [transcriptFile, metadataFile]
+    if entry.timedTurnsByteCount != nil { files.insert(timedTurnsFile, at: 1) }
+    return files
+  }
+
+  private static func requireArchiveFiles(_ filenames: [String], in directory: Int32) throws {
     let fd = openat(directory, ".", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
     guard fd >= 0 else { throw posixError(errno) }
     guard let stream = fdopendir(fd) else {
@@ -229,7 +314,7 @@ public actor MeetingTranscriptArchive {
     }
     defer { closedir(stream) }
 
-    var expected = [metadataFile, transcriptFile]
+    var expected = filenames
     while true {
       errno = 0
       guard let item = readdir(stream) else {
@@ -266,6 +351,19 @@ public actor MeetingTranscriptArchive {
     return data
   }
 
+  private static func readTimedTurns(for entry: Entry, in directory: Int32) throws -> [TimedTurn]? {
+    guard let expectedCount = entry.timedTurnsByteCount else { return nil }
+    let (file, count) = try openFile(timedTurnsFile, in: directory)
+    defer { try? file.close() }
+    guard count == expectedCount, count <= maximumTimedTurnsBytes,
+      let data = try file.read(upToCount: count + 1), data.count == count,
+      let timing = try? JSONDecoder().decode(TimedTranscript.self, from: data),
+      timing.version == 1, timing.sampleRate == ParakeetConstants.sampleRate,
+      validTiming(timing.turns, duration: entry.duration)
+    else { throw ArchiveError.unavailableEntry }
+    return timing.turns
+  }
+
   private static func openFile(_ name: String, in directory: Int32) throws -> (FileHandle, Int) {
     let fd = openat(directory, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
     guard let (handle, entry) = privateHandle(fd, type: mode_t(S_IFREG)) else {
@@ -292,6 +390,17 @@ public actor MeetingTranscriptArchive {
       && (Date.distantPast ... Date.distantFuture).contains(entry.startedAt)
       && entry.duration.isFinite && entry.duration >= 0 && entry.duration < Double(Int64.max)
       && entry.byteCount > 0
+      && (entry.timedTurnsByteCount.map { (1...maximumTimedTurnsBytes).contains($0) } ?? true)
+  }
+
+  private static func validTiming(_ turns: [TimedTurn], duration: TimeInterval) -> Bool {
+    guard let limit = Int(exactly: ceil(duration * Double(ParakeetConstants.sampleRate))) else { return false }
+    return turns.allSatisfy { turn in
+      turn.startSample >= 0 && turn.startSample <= turn.endSample && turn.endSample <= limit
+        && turn.words.allSatisfy { word in
+          turn.startSample <= word.startSample && word.startSample <= word.endSample && word.endSample <= turn.endSample
+        }
+    }
   }
 
   private static func posixError(_ code: Int32) -> POSIXError {

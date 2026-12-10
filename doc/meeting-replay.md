@@ -83,3 +83,11 @@ These are synthetic-clip results. Measure actual playback, room acoustics, and q
 Replayed the six baseline cases and three additional synthetic cases for low-level inverted echo, genuine overlapping repetitions, and a continuous bilingual seam. With standard cleanup, the new path reduced false **You** words in the playback-only clip from 30 to 7, kept 6 of 8 overlapping mic words in quiet double-talk, and kept both genuine repetitions in the separate repeat clip. The capture-events case still had zero mic word errors.
 
 At the continuous bilingual seam, the new path transcribed “the original spreadsheet” once. The previous standard decoder inserted “array” at that seam. The new path reduced mic errors in that case from 1 to 0 with standard cleanup and from 5 to 0 with LocalVQE. LocalVQE retained all 8 overlapping mic words in quiet double-talk. The context trade-off was one additional remote word error in each of the low-level inverted echo and repetition clips. These are replay results on synthetic audio. Test the actual audio routes before generalizing the gains.
+
+## Deferred speaker-label replay
+
+With `--speaker-labels`, the report includes absolute sample indices for each word and `speakerCoverage` counts at commit and at Stop. Unresolved labels can update in place as LS-EEND produces frames. Stop applies the remaining revisions before the report or archive is written.
+
+The same Parakeet INT8 and LS-EEND AMI revisions processed nine synthetic cases and the first 180 seconds of the AMI ES2004a headset mix. On that excerpt, numbered labels covered 211 of 283 displayed words before the change and 262 of 283 after it. Using manual single-speaker annotations and matching anonymous speaker IDs one-to-one, correct 100 ms points rose from 695 of 1,155 (60.2%) to 894 of 1,155 (77.4%). In the last 1.4 seconds before each unchanged ASR cut, correct points rose from 106 of 214 (49.5%) to 167 of 214 (78.0%). [AMI audio and annotations, CC BY 4.0](https://groups.inf.ed.ac.uk/ami/download/)
+
+All ten replays kept the same word-error counts. Some synthetic clips had fewer numbered words where evidence stayed ambiguous. These figures measure attribution in the rendered transcript on one AMI excerpt. Broader claims about accuracy need additional meetings and overlap-aware scoring.

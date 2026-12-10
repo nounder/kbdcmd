@@ -31,7 +31,7 @@ struct MeetingQualityReplayAudioTests {
         #expect(remote[missing].allSatisfy { $0 == 0.25 })
         #expect(local[missing.upperBound] == 0.5)
       }
-      return ([], finishing ? window.frameCount : 0, false)
+      return MeetingTranscriptUpdate(lines: [], consumedFrames: finishing ? window.frameCount : 0)
     } onPause: {
       pauseCount += 1
     }
@@ -57,10 +57,10 @@ struct MeetingQualityReplayAudioTests {
     let result = try audio.run { window, finishing, _ in
       #expect(window.captureStartSample == 4_800)
       #expect(window.tracks[.call] == nil)
-      var line = MeetingTranscriptLine(source: .microphone, text: finishing ? "Final" : "Preview",
+      let line = MeetingTranscriptLine(source: .microphone, text: finishing ? "Final" : "Preview",
         encoderFrame: 5, lastEncoderFrame: 6)
-      line.elapsedSample = window.elapsedSample(atEncoderFrame: line.encoderFrame)
-      return ([line], finishing ? window.frameCount : 0, false)
+      return MeetingTranscriptUpdate(
+        lines: [line.timed(in: window)], consumedFrames: finishing ? window.frameCount : 0)
     } onPause: {
       Issue.record("Replay paused without a scheduled pause.")
     }
@@ -74,6 +74,40 @@ struct MeetingQualityReplayAudioTests {
     #expect(result.firstTextSeconds == 1.05)
     #expect(result.coverage["microphone"]?.clippedSamples == 17_600)
     #expect(result.coverage["microphone"]?.rmsDBFS == 0)
+  }
+
+  @Test func resolvesSpeakerRevisionsOnStopWithNoLastAudioWindow() throws {
+    let directory = try makeDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let playback = try writeTrack("playback", in: directory, frames: 22_400, sample: 0.25)
+    let audio = try MeetingQualityReplayAudio(playback: playback, microphone: nil, pauses: [1],
+      gaps: [.init(source: "call", start: 1, end: 1.4)])
+    let chunkID = UUID()
+    var pending: MeetingTranscriptLine?
+
+    let result = try audio.run { window, finishing, _ in
+      guard finishing else { return MeetingTranscriptUpdate(lines: [], consumedFrames: 0) }
+      var line = MeetingTranscriptLine(
+        source: .call, text: "Hello", encoderFrame: 5, lastEncoderFrame: 5,
+        words: [.init(text: "Hello", frame: 5, lastFrame: 5)])
+      line.chunkID = chunkID
+      let timed = line.timed(in: window)
+      pending = timed
+      return MeetingTranscriptUpdate(lines: [timed], consumedFrames: window.frameCount)
+    } onPause: {
+    } onStop: {
+      var line = try #require(pending)
+      line.playbackSpeaker = 0
+      return [.init(chunkID: chunkID, lines: [line])]
+    }
+
+    #expect(result.commitSeconds == [1])
+    #expect(result.turns.map(\.speaker) == ["Speaker 1"])
+    #expect(result.turns.first?.words.count == 1)
+    #expect(result.speakerCoverage.remoteWords == 1)
+    #expect(result.speakerCoverage.labeledWordsAtCommit == 0)
+    #expect(result.speakerCoverage.labeledWordsAtStop == 1)
+    #expect(result.speakerCoverage.revisions == 1)
   }
 
   @Test func rejectsUnalignedInputsAndOverlappingGaps() throws {

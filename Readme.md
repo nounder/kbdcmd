@@ -99,13 +99,13 @@ Kbdcmd captures playback from the selected app, including audible tabs in the sa
 
 The transcript updates locally as people speak. **You** labels microphone speech and **Speaker** labels speech from the selected app. Each source has its own live waveform in the transcript panel. By default, everyone heard through the app shares the **Speaker** label. Click **Stop**, then **Copy Transcript** to copy the labeled transcript as plain text. Closing the window keeps the session running, and the menu bar shows a recording icon while capture is active.
 
-**Stop** automatically saves nonempty transcripts under `~/Library/Application Support/kbdcmd/meeting-transcripts`. Under **Settings → Meeting Transcript → Transcript archive**, each entry shows the captured app, start time, recorded duration, and file size. Use **View** to read or copy the saved transcript, **Download…** to save a timestamped plain-text copy, or **Delete…** to remove a saved transcript after confirmation. The archive stores transcript text and metadata locally.
+**Stop** automatically saves nonempty transcripts under `~/Library/Application Support/kbdcmd/meeting-transcripts`. Under **Settings → Meeting Transcript → Transcript archive**, each entry shows the captured app, start time, recorded duration, and file size. Use **View** to read or copy the saved transcript, **Download…** to save a timestamped plain-text copy, or **Delete…** to remove a saved transcript after confirmation. New archives store the transcript text, word timings, and speaker labels locally.
 
 Use **Pause** to stop capturing both sources and keep the transcript so far. **Resume** continues the same transcript with the same sources. Both controls are also available from the menu bar while a session is open.
 
 Turn on **Timestamps** in the title bar to show elapsed recording time beside each turn and include it in copied transcripts. Elapsed time counts only recorded audio.
 
-Before pressing **Start**, try **Neural echo cleanup** with the microphone on, or **Label speakers** to group voices from the selected app as Speaker 1, Speaker 2, and so on. Either experiment can run on its own. Kbdcmd downloads the selected models on first use and runs them locally. Speaker labels are approximate and the transcript uses **Speaker** for uncertain sections. If an optional model fails to load, the meeting can continue with standard processing.
+Before pressing **Start**, try **Neural echo cleanup** with the microphone on, or **Label speakers** to group voices from the selected app as Speaker 1, Speaker 2, and so on. Either can run on its own. Kbdcmd downloads the selected models on first use and runs them locally. Text appears while the speaker model processes the latest words. **Stop** settles any remaining labels before saving. The transcript uses **Speaker** for uncertain sections. If an optional model fails to load, the meeting can continue with standard processing.
 
 Under **Settings → Meeting Transcript**, manage **LocalVQE** for echo cleanup and **LS-EEND AMI** for speaker labels. A paused transcript keeps its models in use until you stop it.
 

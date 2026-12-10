@@ -35,6 +35,7 @@ struct MeetingSpeakerDiarizerTests {
     for _ in 0..<650 {
       timeline.append(active: [2])
     }
+    #expect(timeline.producedThroughSample == 650 * frame)
     #expect(timeline.speaker(in: 0, through: frame) == nil)
     #expect(timeline.speaker(in: 649 * frame, through: 650 * frame) == 2)
   }

@@ -53,26 +53,36 @@ struct MeetingTranscriptLineTests {
   }
 
   @Test func remoteSpeakerChangesSurviveMergingAndCopying() throws {
-    let remote = line(.call, "First point. Pause. Second point.", 4...24)
-    let split = remote.attributingPlayback { frames in
-      if frames.upperBound < 13 { return 0 }
-      if frames.lowerBound >= 18 { return 1 }
-      return nil
+    let frameSize = ParakeetConstants.samplesPerEncoderFrame
+    let audio = MeetingAudioWindow(tracks: [:], playbackHistory: [], microphoneHistory: [],
+      coverage: [:], captureStartSample: 0, bufferStartSample: 0, frameCount: 34 * frameSize, revision: 1)
+    let remote = line(.call, "First point. Pause. Second point.", 4...24).timed(in: audio)
+    let split = remote.labelingTimedWords(normalize: { $0 }) { word in
+      if word.endSample <= 13 * frameSize { return (.assigned, 0) }
+      if word.startSample >= 18 * frameSize { return (.assigned, 1) }
+      return (.unknown, nil)
     }
-    let reply = line(.microphone, "Agreed.", 27...28).attributingPlayback { _ in 2 }
-    let followUp = line(.call, "Next item.", 30...32).attributingPlayback { _ in 1 }
+    let reply = line(.microphone, "Agreed.", 27...28).timed(in: audio).labelingTimedWords(normalize: { $0 }) { _ in
+      (.assigned, 2)
+    }
+    let followUp = line(.call, "Next item.", 30...32).timed(in: audio).labelingTimedWords(normalize: { $0 }) { _ in
+      (.assigned, 1)
+    }
     let turns = MeetingTranscriptLine.chronological(split + reply + followUp)
     #expect(turns.map(\.formattedText) == [
       "Speaker 1: First point.", "Speaker: Pause.", "Speaker 2: Second point.",
       "You: Agreed.", "Speaker 2: Next item.",
     ])
     let second = try #require(turns.first { $0.playbackSpeaker == 1 })
-    #expect(second.plainText(includingTimestamp: true) == "00:00 Speaker 2: Second point.")
+    #expect(second.plainText(includingTimestamp: true) == "00:01 Speaker 2: Second point.")
     let merged = MeetingTranscriptLine.chronological(split + followUp)
     #expect(merged.last?.formattedText == "Speaker 2: Second point. Next item.")
+    #expect(merged.last?.timedWords.map(\.text) == ["Second", "point.", "Next", "item."])
 
-    let partial = remote.attributingPlayback { $0.upperBound < 13 ? 0 : nil }
-    #expect(partial.map(\.formattedText) == [remote.formattedText])
+    let partial = remote.labelingTimedWords(normalize: { $0 }) { word in
+      word.endSample <= 13 * frameSize ? (.assigned, 0) : (.unknown, nil)
+    }
+    #expect(partial.map(\.formattedText) == ["Speaker 1: First point.", "Speaker: Pause. Second point."])
   }
 
   @Test func removesAnOverlappingPlaybackCopyAndKeepsTheReply() {
