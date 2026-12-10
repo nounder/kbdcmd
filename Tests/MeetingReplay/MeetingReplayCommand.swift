@@ -38,6 +38,9 @@ struct MeetingReplayCommand: AsyncParsableCommand {
   @Flag(inversion: .prefixedNo, help: "Decode meeting chunks with surrounding audio context.")
   var chunkContext = true
 
+  @Flag(help: "Attempt a bounded second pass at spoken chunk joins after Stop.")
+  var refineAfterStop = false
+
   @Option(name: .customLong("case"), parsing: .singleValue, help: "Run one case by ID. Repeat to select multiple cases.")
   var caseIDs: [String] = []
 
@@ -48,10 +51,10 @@ struct MeetingReplayCommand: AsyncParsableCommand {
     if neuralEcho { options.insert(.neuralEcho) }
     if speakerLabels { options.insert(.speakerLabels) }
     let engine = try await MeetingQualityReplay(precision: precision.encoder, options: options,
-      acousticEchoEvidence: acousticEchoEvidence, chunkContext: chunkContext)
+      acousticEchoEvidence: acousticEchoEvidence, chunkContext: chunkContext, refineAfterStop: refineAfterStop)
     let configuration = ReplayReport.Configuration(
       precision: precision.rawValue, neuralEcho: neuralEcho, speakerLabels: speakerLabels,
-      acousticEchoEvidence: acousticEchoEvidence, chunkContext: chunkContext,
+      acousticEchoEvidence: acousticEchoEvidence, chunkContext: chunkContext, refineAfterStop: refineAfterStop,
       operatingSystem: ProcessInfo.processInfo.operatingSystemVersionString, modelRevisions: engine.modelRevisions)
     var results: [ReplayReport.CaseResult] = []
 
@@ -164,6 +167,7 @@ private struct ReplayReport: Encodable {
     let speakerLabels: Bool
     let acousticEchoEvidence: Bool
     let chunkContext: Bool
+    let refineAfterStop: Bool
     let operatingSystem: String
     let modelRevisions: [String: String]
   }

@@ -286,6 +286,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
     DaemonRuntime.stop()
+    if meeting.finishStoppedRefinementBeforeQuit({ sender.reply(toApplicationShouldTerminate: true) }) {
+      return .terminateLater
+    }
     return .terminateNow
   }
 

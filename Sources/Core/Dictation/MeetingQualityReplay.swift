@@ -41,6 +41,11 @@ public actor MeetingQualityReplay {
     public let rmsDBFS: Double?
   }
 
+  public struct Refinement: Encodable, Sendable {
+    public let changed: Bool
+    public let seconds: Double
+  }
+
   public struct Result: Encodable, Sendable {
     public let turns: [Turn]
     public let durationSeconds: Double
@@ -52,6 +57,7 @@ public actor MeetingQualityReplay {
     public let neuralEchoPasses: Int
     public let coverage: [String: TrackCoverage]
     public let speakerCoverage: SpeakerCoverage
+    public let refinement: Refinement?
   }
 
   public nonisolated let modelRevisions: [String: String]
@@ -59,10 +65,11 @@ public actor MeetingQualityReplay {
   private let options: MeetingProcessingOptions
   private let acousticEchoEvidence: Bool
   private let chunkContext: Bool
+  private let refineAfterStop: Bool
 
   public init(
     precision: ParakeetEncoderPrecision, options: MeetingProcessingOptions,
-    acousticEchoEvidence: Bool = true, chunkContext: Bool = true
+    acousticEchoEvidence: Bool = true, chunkContext: Bool = true, refineAfterStop: Bool = false
   ) async throws {
     let workload = ModelHardwareBenchmark.Workload(precision: precision, options: options)
     guard ModelDownloader.modelsPresent(precision: precision) else {
@@ -89,6 +96,7 @@ public actor MeetingQualityReplay {
     self.options = workload.options
     self.acousticEchoEvidence = acousticEchoEvidence
     self.chunkContext = chunkContext
+    self.refineAfterStop = refineAfterStop
     modelRevisions = revisions
     transcriber = ParakeetTranscriber(benchmarkSpeech: speech, optionals: loaded)
   }
@@ -104,7 +112,7 @@ public actor MeetingQualityReplay {
     let audio = try MeetingQualityReplayAudio(playback: playback, microphone: microphone, pauses: pauses, gaps: gaps)
     return try await transcriber.runQualityReplay(audio, options: options,
       preferredEchoDelaySamples: preferredEchoDelaySamples, acousticEchoEvidence: acousticEchoEvidence,
-      chunkContext: chunkContext)
+      chunkContext: chunkContext, refineAfterStop: refineAfterStop)
   }
 }
 
@@ -164,7 +172,8 @@ struct MeetingQualityReplayAudio {
   func run(
     decode: (MeetingAudioWindow, _ finishing: Bool, _ finishSpeakerTimeline: Bool) throws -> MeetingTranscriptUpdate,
     onPause: () -> Void,
-    onStop: () throws -> [MeetingTranscriptRevision] = { [] }
+    onStop: () throws -> [MeetingTranscriptRevision] = { [] },
+    refine: (([MeetingTranscriptLine]) throws -> [MeetingTranscriptLine])? = nil
   ) throws -> MeetingQualityReplay.Result {
     var lines: [MeetingTranscriptLine] = []
     var boundaries: [Double] = []
@@ -223,7 +232,7 @@ struct MeetingQualityReplayAudio {
       // Keep that packet at its absolute file position even after a leading gap.
       let first = tracks.map { $0.firstAvailableFrame(in: segment) }.min() ?? segment.upperBound
       var cursor = first
-      var buffer = MeetingAudioBuffer(startingAtSample: first)
+      var buffer = MeetingAudioBuffer(startingAtSample: first, measuresCoverage: refine != nil)
       var previousRevision: UInt?
       while cursor < segment.upperBound {
         let poll = cursor + min(Self.pollFrames, segment.upperBound - cursor)
@@ -262,7 +271,16 @@ struct MeetingQualityReplayAudio {
     let finalRevisions = try autoreleasepool { try onStop() }
     inferenceTime += stopStarted.duration(to: .now)
     applySpeakerRevisions(finalRevisions)
-    let elapsed = inferenceTime.components
+    let refinement: MeetingQualityReplay.Refinement?
+    if let refine {
+      let started = ContinuousClock.now
+      let refined = try refine(lines)
+      refinement = MeetingQualityReplay.Refinement(
+        changed: lines != refined, seconds: Self.seconds(started.duration(to: .now)))
+      lines = refined
+    } else {
+      refinement = nil
+    }
     let turns = lines.map { line in
       MeetingQualityReplay.Turn(source: line.source.replayKey, text: line.text,
         start: Self.seconds(line.startSample), end: Self.seconds(line.endSample),
@@ -275,8 +293,9 @@ struct MeetingQualityReplayAudio {
     let coverage = Dictionary(uniqueKeysWithValues: tracks.map { ($0.source.replayKey, $0.coverage) })
     return MeetingQualityReplay.Result(turns: turns, durationSeconds: Self.seconds(frameCount),
       commitSeconds: boundaries, previewPasses: previewPasses, previewRevisions: previewRevisions,
-      firstTextSeconds: firstTextSeconds, inferenceSeconds: Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18,
-      neuralEchoPasses: neuralEchoPasses, coverage: coverage, speakerCoverage: speakerCoverage)
+      firstTextSeconds: firstTextSeconds, inferenceSeconds: Self.seconds(inferenceTime),
+      neuralEchoPasses: neuralEchoPasses, coverage: coverage, speakerCoverage: speakerCoverage,
+      refinement: refinement)
   }
 
   private static func frame(for seconds: Double) throws -> Int {
@@ -288,6 +307,11 @@ struct MeetingQualityReplayAudio {
 
   private static func seconds(_ frames: Int) -> Double {
     Double(frames) / Double(rate)
+  }
+
+  private static func seconds(_ duration: Duration) -> Double {
+    let elapsed = duration.components
+    return Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
   }
 
   private final class Track {

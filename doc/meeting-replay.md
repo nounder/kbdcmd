@@ -91,3 +91,19 @@ With `--speaker-labels`, the report includes absolute sample indices for each wo
 The same Parakeet INT8 and LS-EEND AMI revisions processed nine synthetic cases and the first 180 seconds of the AMI ES2004a headset mix. On that excerpt, numbered labels covered 211 of 283 displayed words before the change and 262 of 283 after it. Using manual single-speaker annotations and matching anonymous speaker IDs one-to-one, correct 100 ms points rose from 695 of 1,155 (60.2%) to 894 of 1,155 (77.4%). In the last 1.4 seconds before each unchanged ASR cut, correct points rose from 106 of 214 (49.5%) to 167 of 214 (78.0%). [AMI audio and annotations, CC BY 4.0](https://groups.inf.ed.ac.uk/ami/download/)
 
 All ten replays kept the same word-error counts. Some synthetic clips had fewer numbered words where evidence stayed ambiguous. These figures measure attribution in the rendered transcript on one AMI excerpt. Broader claims about accuracy need additional meetings and overlap-aware scoring.
+
+## Refinement after Stop
+
+Run the same manifest with and without `--refine-after-stop`. The refined report includes the pass duration and whether the transcript changed. Replay uses the app's same bounded pass after speaker labels settle. It revisits spoken joins with longer audio windows and requires agreement on the correction and surrounding timed words.
+
+```sh
+manifest=/tmp/kbdcmd-meeting-fixtures/manifest.json
+swift run -c release kbdcmd-meeting-replay "$manifest" --speaker-labels > /tmp/meeting-live.json
+swift run -c release kbdcmd-meeting-replay "$manifest" --speaker-labels --refine-after-stop > /tmp/meeting-refined.json
+```
+
+In the app, enable **Refine after Stop** before **Start**. Temporary PCM covers at most one hour of recorded audio and stays local. The pass reads available audio from one capture span at a time. The archive stores the final text and timings. If you cancel the pass or temporary audio becomes unavailable, **Stop** saves the live transcript.
+
+On the ten-clip holdout used for the speaker-label replay, refinement corrected one duplicated “to” at the 8.07-second join in the overlapping-replies clip. The other nine transcripts stayed the same, including the AMI excerpt. The edited clip retained both genuine repeated replies.
+
+The [recognizer comparison](meeting-asr-comparison.md) covers separate Apple SpeechTranscriber and whisper.cpp runs on the same holdout audio.

@@ -52,6 +52,8 @@ final class MeetingTranscription: ObservableObject {
     let microphoneUID: String?
     let precision: ParakeetEncoderPrecision
     let processing: MeetingProcessingOptions
+    let refinementRequested: Bool
+    let refinementAudio: MeetingRefinementAudio?
     var startedAt: Date?
     var stopRequested = false
   }
@@ -64,6 +66,7 @@ final class MeetingTranscription: ObservableObject {
   @Published private(set) var preparingProcessing = false
   @Published private(set) var lastArchivedTranscriptID: UUID?
   @Published var microphone = true
+  @Published var refineAfterStop = false
   @Published var selectedApplication: NSRunningApplication?
   @Published var showsTimestamps = UserDefaults.standard.bool(forKey: MeetingTranscription.timestampsKey) {
     didSet { UserDefaults.standard.set(showsTimestamps, forKey: Self.timestampsKey) }
@@ -77,13 +80,16 @@ final class MeetingTranscription: ObservableObject {
   private var session: Session?
   private var capture: MeetingAudioCapture?
   private var captureStopTask: Task<Void, Never>?
+  @Published private var refinementTask: Task<[MeetingTranscriptLine], Error>?
   private var resumeAtSample = 0
+  private var replyAfterRefinementArchive: (() -> Void)?
 
   init(archive: MeetingTranscriptArchive = .shared) {
     self.archive = archive
   }
 
   var hasTranscript: Bool { !committed.isEmpty || !preview.isEmpty }
+  var isRefining: Bool { refinementTask != nil }
   var activeApplicationName: String? { session?.application.localizedName }
   var includesMicrophone: Bool {
     if let session { return session.microphoneUID != nil }
@@ -138,7 +144,8 @@ final class MeetingTranscription: ObservableObject {
       beginCapture(Session(
         application: application, applicationName: application.localizedName ?? "Unnamed app",
         microphoneUID: microphoneUID, precision: DictationSettings.encoderPrecision,
-        processing: processing),
+        processing: processing, refinementRequested: refineAfterStop,
+        refinementAudio: refineAfterStop ? (try? MeetingRefinementAudio()) : nil),
         resuming: false)
     } catch {
       self.error = error.localizedDescription
@@ -188,7 +195,8 @@ final class MeetingTranscription: ObservableObject {
     }
     phase = resuming ? .resuming : .preparing
     self.session = session
-    let capture = MeetingAudioCapture(startingAtSample: resuming ? resumeAtSample : 0)
+    let capture = MeetingAudioCapture(
+      startingAtSample: resuming ? resumeAtSample : 0, measuresCoverage: session.refinementAudio != nil)
     self.capture = capture
     task = Task {
       let transcriber = ParakeetTranscriber.shared
@@ -219,7 +227,8 @@ final class MeetingTranscription: ObservableObject {
         let finalWindow = finishing && phase == .finishing && audio.endSample == capture.endSample
         let update = try await transcriber.transcribeMeetingAudio(
           audio, finishing: finishing, preferredEchoDelaySamples: delay, processingSessionID: session.id,
-          allowNeuralEcho: !neuralRouteChanged && !prefersClassic, finishSpeakerTimeline: finalWindow)
+          allowNeuralEcho: !neuralRouteChanged && !prefersClassic, finishSpeakerTimeline: finalWindow,
+          refinementAudio: session.refinementAudio)
         applySpeakerRevisions(update.speakerRevisions)
         if !session.processing.isEmpty {
           var requested = session.processing
@@ -318,7 +327,7 @@ final class MeetingTranscription: ObservableObject {
         }
       }
       error = captureError
-      await transcriber.setMeetingActive(false)
+      if phase == .pausing || phase == .resuming { await transcriber.setMeetingActive(false) }
       preparingProcessing = false
       preview = []
       self.capture = nil
@@ -371,6 +380,13 @@ final class MeetingTranscription: ObservableObject {
     // Stop can happen while paused or after the last decodable chunk.
     applySpeakerRevisions(await transcriber.finishMeetingSpeakerLabels(sessionID: id))
     await transcriber.endMeetingProcessing(sessionID: id)
+    if session.stopRequested && session.startedAt != nil && !committed.isEmpty
+      && session.refinementRequested && replyAfterRefinementArchive == nil
+    {
+      await refineTranscript(session)
+    }
+    session.refinementAudio?.close()
+    await transcriber.setMeetingActive(false)
     if session.stopRequested, let startedAt = session.startedAt, !committed.isEmpty {
       do {
         let duration = Self.duration(through: endingAtSample)
@@ -388,6 +404,45 @@ final class MeetingTranscription: ObservableObject {
     }
     self.session = nil
     phase = .idle
+    let reply = replyAfterRefinementArchive
+    replyAfterRefinementArchive = nil
+    reply?()
+  }
+
+  func finishStoppedRefinementBeforeQuit(_ reply: @escaping () -> Void) -> Bool {
+    guard phase == .finishing, let session, session.stopRequested, session.refinementRequested else { return false }
+    replyAfterRefinementArchive = reply
+    cancelRefinement()
+    return true
+  }
+
+  func cancelRefinement() {
+    refinementTask?.cancel()
+  }
+
+  private func refineTranscript(_ session: Session) async {
+    guard replyAfterRefinementArchive == nil else { return }
+    guard let audio = session.refinementAudio, audio.isAvailable else {
+      reportUnavailableRefinement("Temporary audio was unavailable. The live transcript was kept.")
+      return
+    }
+    let work = Task(priority: .utility) { [lines = committed] in
+      try await ParakeetTranscriber.shared.refineMeetingTranscript(
+        lines, using: audio, precision: session.precision, processing: session.processing)
+    }
+    refinementTask = work
+    defer { refinementTask = nil }
+    do {
+      let refined = try await work.value
+      if !work.isCancelled { committed = refined }
+    } catch is CancellationError {
+    } catch {
+      reportUnavailableRefinement("Refinement could not finish. The live transcript was kept.")
+    }
+  }
+
+  private func reportUnavailableRefinement(_ message: String) {
+    processingNotice = [processingNotice, message].compactMap { $0 }.joined(separator: " ")
   }
 
   private func applySpeakerRevisions(_ revisions: [MeetingTranscriptRevision]) {
@@ -552,9 +607,17 @@ struct MeetingTranscriptView: View {
           .help("Allow the on-device echo model. Kbdcmd follows your saved filter choice for this setup. The model downloads on first use.")
         Toggle("Label speakers", isOn: $speakerLabels)
           .help("Try numbered labels for voices from the selected app. The model downloads on first use.")
+        Toggle("Refine after Stop", isOn: $meeting.refineAfterStop)
+          .help("Use temporary audio on this Mac to check words at transcript boundaries after recording.")
       }
       .toggleStyle(.checkbox)
       .padding(.top, 4)
+      if meeting.refineAfterStop {
+        Text("Uses temporary audio on this Mac to check transcript boundaries.")
+          .font(.caption)
+          .foregroundStyle(palette.secondaryText)
+          .fixedSize(horizontal: false, vertical: true)
+      }
     }
   }
 
@@ -565,7 +628,10 @@ struct MeetingTranscriptView: View {
         .lineLimit(1)
       Spacer(minLength: 0)
       HStack(spacing: 6) {
-        if let progressLabel = meeting.phase.progressLabel {
+        if meeting.isRefining {
+          ProgressView().controlSize(.small)
+          Text("Refining transcript…")
+        } else if let progressLabel = meeting.phase.progressLabel {
           ProgressView().controlSize(.small)
           Text(meeting.preparingProcessing ? "Preparing optional models…" : progressLabel)
         } else {
@@ -693,6 +759,8 @@ struct MeetingTranscriptView: View {
         .disabled(meeting.selectedApplication == nil)
       } else if meeting.phase == .preparing {
         Button("Cancel", action: meeting.stop)
+      } else if meeting.isRefining {
+        Button("Cancel refinement", action: meeting.cancelRefinement)
       } else {
         if meeting.phase == .transcribing {
           Button("Pause", action: meeting.pause)

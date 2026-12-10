@@ -107,6 +107,8 @@ Turn on **Timestamps** in the title bar to show elapsed recording time beside ea
 
 Before pressing **Start**, try **Neural echo cleanup** with the microphone on, or **Label speakers** to group voices from the selected app as Speaker 1, Speaker 2, and so on. Either can run on its own. Kbdcmd downloads the selected models on first use and runs them locally. Text appears while the speaker model processes the latest words. **Stop** settles any remaining labels before saving. The transcript uses **Speaker** for uncertain sections. If an optional model fails to load, the meeting can continue with standard processing.
 
+Enable **Refine after Stop** before starting a meeting to check difficult joins in the transcript. Kbdcmd temporarily keeps cleaned audio on this Mac and uses the existing Parakeet model after **Stop**. The live transcript stays available to copy during this step. **Cancel refinement** saves the live transcript. Kbdcmd discards temporary audio when refinement finishes or is canceled.
+
 Under **Settings → Meeting Transcript**, manage **LocalVQE** for echo cleanup and **LS-EEND AMI** for speaker labels. A paused transcript keeps its models in use until you stop it.
 
 **Test performance** compares compute settings for Parakeet and the enabled meeting models using locally generated speech. Run it while Kbdcmd is idle after downloading those models. The settings show the measured load and replay times and save the selected profile for meetings with that model combination. **Use defaults** clears an optimized profile.
