@@ -212,20 +212,15 @@ public actor MeetingTranscriptArchive {
       guard fstatat(root, removed, &moved, AT_SYMLINK_NOFOLLOW) == 0,
         moved.st_dev == identity.st_dev, moved.st_ino == identity.st_ino
       else { throw ArchiveError.unavailableEntry }
-      let filenames = Self.archiveFiles(for: entry)
+      let filenames = try Self.deletableFiles(for: entry, in: fd)
       try Self.requireArchiveFiles(filenames, in: fd)
-      if let expectedCount = entry.timedTurnsByteCount {
-        let (file, count) = try Self.openFile(Self.timedTurnsFile, in: fd)
-        defer { try? file.close() }
-        guard count == expectedCount else { throw ArchiveError.unavailableEntry }
-      }
       for filename in filenames {
         guard unlinkat(fd, filename, 0) == 0 else { throw Self.posixError(errno) }
         removedFile = true
       }
       guard unlinkat(root, removed, AT_REMOVEDIR) == 0 else { throw Self.posixError(errno) }
     } catch {
-      // Restore only while all archived files are intact. An incomplete
+      // Restore only if this deletion has removed no files. A partial
       // deletion stays hidden and never replaces a concurrently saved entry.
       if !removedFile, renameatx_np(root, removed, root, name, UInt32(RENAME_EXCL)) == 0 { throw error }
       throw ArchiveError.incompleteDeletion
@@ -298,9 +293,19 @@ public actor MeetingTranscriptArchive {
     return entry
   }
 
-  private static func archiveFiles(for entry: Entry) -> [String] {
+  private static func deletableFiles(for entry: Entry, in directory: Int32) throws -> [String] {
     var files = [transcriptFile, metadataFile]
-    if entry.timedTurnsByteCount != nil { files.insert(timedTurnsFile, at: 1) }
+    guard entry.timedTurnsByteCount != nil else { return files }
+
+    // The timing sidecar is optional for deletion. Check its type and privacy
+    // if present so missing or damaged timing data can't trap readable text.
+    let fd = openat(directory, timedTurnsFile, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+    if fd < 0, errno == ENOENT { return files }
+    guard let (file, _) = privateHandle(fd, type: mode_t(S_IFREG)) else {
+      throw ArchiveError.unavailableEntry
+    }
+    try file.close()
+    files.insert(timedTurnsFile, at: 1)
     return files
   }
 

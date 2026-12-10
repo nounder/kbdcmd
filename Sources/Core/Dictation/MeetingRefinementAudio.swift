@@ -29,13 +29,12 @@ public final class MeetingRefinementAudio: @unchecked Sendable {
   }
 
   private enum ScratchError: LocalizedError {
-    case closed, invalidCommit, storageLimit
+    case closed, invalidCommit
 
     var errorDescription: String? {
       switch self {
       case .closed: return "The temporary meeting audio is unavailable."
       case .invalidCommit: return "The temporary meeting audio could not be aligned."
-      case .storageLimit: return "The temporary meeting audio reached its storage limit."
       }
     }
   }
@@ -69,23 +68,23 @@ public final class MeetingRefinementAudio: @unchecked Sendable {
 
   /// Offsets use the active-audio clock. Padding before a capture's first
   /// sample and frames already committed during a preceding capture are skipped.
+  /// Samples past the storage limit leave the retained audio available for refinement.
   func append(
     tracks input: [MeetingAudioSource: [Float]], startSample: Int, frameCount: Int, captureStartSample: Int = 0
   ) throws {
     try lock.withLock {
       guard !tracks.isEmpty else { throw ScratchError.closed }
       do {
-        let (end, overflow) = startSample.addingReportingOverflow(frameCount)
+        let (commitEnd, overflow) = startSample.addingReportingOverflow(frameCount)
         guard !overflow, frameCount >= 0, captureStartSample >= 0,
           input.values.allSatisfy({ $0.count >= frameCount })
         else { throw ScratchError.invalidCommit }
-        guard end <= Self.maximumSamples else { throw ScratchError.storageLimit }
         let start = max(startSample, captureStartSample, committedThrough)
-        guard start < end else { return }
+        let end = min(commitEnd, Self.maximumSamples)
+        guard start < end, commitEnds.count < Self.maximumCommits else { return }
         if !input.isEmpty {
-          guard commitEnds.count < Self.maximumCommits else { throw ScratchError.storageLimit }
           let range = start..<end
-          let sourceFrames = (start - startSample)..<frameCount
+          let sourceFrames = (start - startSample)..<(end - startSample)
           for (source, samples) in input {
             guard var track = tracks[source] else { throw ScratchError.closed }
             try Self.write(samples, frames: sourceFrames, to: track.file.fileDescriptor, at: start)

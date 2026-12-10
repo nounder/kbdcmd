@@ -546,11 +546,14 @@ public actor ParakeetTranscriber {
     if chunkContext && committed {
       meetingChunkContext.commit(tracks, startSample: audio.bufferStartSample, cut: cut, lines: filtered, lookahead: lookahead)
     }
-    if committed, let refinementAudio, refinementAudio.isAvailable {
+    if committed, let refinementAudio, audio.bufferStartSample < MeetingRefinementAudio.maximumSamples,
+      refinementAudio.isAvailable
+    {
+      let retainedFrames = min(cut, MeetingRefinementAudio.maximumSamples - audio.bufferStartSample)
       do {
-        let coveredTracks = tracks.filter { audio.coverage[$0.key]?.gapFrames(through: cut) == 0 }
+        let coveredTracks = tracks.filter { audio.coverage[$0.key]?.gapFrames(through: retainedFrames) == 0 }
         try refinementAudio.append(tracks: coveredTracks, startSample: audio.bufferStartSample,
-          frameCount: cut, captureStartSample: audio.captureStartSample)
+          frameCount: retainedFrames, captureStartSample: audio.captureStartSample)
       } catch {
         refinementAudio.close()
         debugLog("Meeting refinement audio became unavailable: \(error)")

@@ -388,7 +388,7 @@ public final class MeetingAudioCapture: NSObject, SCStreamOutput, SCStreamDelega
   }
 
   public func stream(_ stream: SCStream, didOutputSampleBuffer buffer: CMSampleBuffer, of type: SCStreamOutputType) {
-    guard acceptingAudio, audioStream === stream, type == .audio || type == .microphone,
+    guard acceptingAudio, !audio.exceededCapacity, audioStream === stream, type == .audio || type == .microphone,
       buffer.isValid, buffer.numSamples > 0,
       let description = buffer.formatDescription,
       let frameCount = Int32(exactly: buffer.numSamples)

@@ -188,7 +188,7 @@ private struct MenuBarContent: View {
     Button("Meeting Transcript…") {
       meetingWindow.show(meeting: meeting)
     }
-    if meeting.phase == .transcribing {
+    if meeting.phase.canPause {
       Button("Pause Meeting Transcription", action: meeting.pause)
     } else if meeting.phase == .paused {
       Button("Resume Meeting Transcription", action: meeting.resume)

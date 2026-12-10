@@ -52,6 +52,32 @@ struct MeetingAudioBufferTests {
     #expect(buffer.snapshot(finishing: true).tracks == snapshot.tracks)
   }
 
+  @Test func aFullStartupBufferRetainsItsFirstAudioForDraining() {
+    let start: Int64 = 100_000
+    let padding = MeetingAudioBuffer.sampleRate / 4
+    let bufferedFrames = MeetingAudioBuffer.maximumFrames - padding
+    var buffer = MeetingAudioBuffer()
+    var playback = Array(repeating: Float(0.25), count: bufferedFrames)
+    playback[0] = 0.75
+    append(playback, from: .call, to: &buffer, at: start)
+    append(Array(repeating: 0.5, count: bufferedFrames), from: .microphone, to: &buffer, at: start)
+    append([1], from: .call, to: &buffer, at: start + Int64(bufferedFrames))
+
+    #expect(buffer.exceededCapacity)
+    #expect(buffer.endSample == bufferedFrames)
+    let first = buffer.snapshot(finishing: true)
+    #expect(first.tracks[.call]?[padding] == 0.75)
+    #expect(first.tracks[.microphone]?[padding] == 0.5)
+    buffer.consume(first.frameCount)
+
+    let rest = buffer.snapshot(finishing: true)
+    #expect(first.frameCount + rest.frameCount - padding == bufferedFrames)
+    #expect(rest.tracks[.call]?.last == 0.25)
+    #expect(rest.tracks[.microphone]?.last == 0.5)
+    buffer.consume(rest.frameCount)
+    #expect(buffer.snapshot(finishing: true).frameCount == 0)
+  }
+
   @Test func measuresInteriorCaptureGapsUsingPacketTimestamps() {
     var buffer = MeetingAudioBuffer(measuresCoverage: true)
     append(Array(repeating: 0.1, count: 160), from: .call, to: &buffer, at: 10_000)

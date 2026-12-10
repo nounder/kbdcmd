@@ -58,15 +58,29 @@ struct MeetingRefinementAudioTests {
     }
   }
 
-  @Test func exceededCapacityDiscardsAllScratch() throws {
+  @Test func keepsRetainedAudioWhenLaterCommitsStartAfterTheLimit() throws {
     let audio = try MeetingRefinementAudio()
     try audio.append(tracks: [.call: [0.5]], startSample: 0, frameCount: 1)
 
-    #expect(throws: (any Error).self) {
-      try audio.append(tracks: [.microphone: [0.75]], startSample: MeetingRefinementAudio.maximumSamples, frameCount: 1)
-    }
-    #expect(!audio.isAvailable)
-    #expect(try audio.read(source: .call, range: 0..<1) == nil)
-    #expect(audio.boundaries().isEmpty)
+    try audio.append(tracks: [.microphone: [0.75]], startSample: MeetingRefinementAudio.maximumSamples, frameCount: 1)
+
+    #expect(audio.isAvailable)
+    #expect(try audio.read(source: .call, range: 0..<1) == [0.5])
+    #expect(audio.boundaries() == [1])
+  }
+
+  @Test func clipsACommitAtTheLimitAndKeepsItsCoveredPrefix() throws {
+    let audio = try MeetingRefinementAudio()
+    let limit = MeetingRefinementAudio.maximumSamples
+    try audio.append(tracks: [.call: [0.25]], startSample: limit - 3, frameCount: 1)
+    try audio.append(tracks: [.call: [0.5, 0.75, 1], .microphone: [-0.5, -0.75, -1]],
+      startSample: limit - 2, frameCount: 3)
+    try audio.append(tracks: [.call: [0.875]], startSample: limit + 1, frameCount: 1)
+
+    #expect(audio.isAvailable)
+    #expect(audio.boundaries() == [limit - 2, limit])
+    #expect(try audio.read(source: .call, range: (limit - 3)..<limit) == [0.25, 0.5, 0.75])
+    #expect(try audio.read(source: .microphone, range: (limit - 2)..<limit) == [-0.5, -0.75])
+    #expect(try audio.read(source: .call, range: (limit - 1)..<(limit + 1)) == nil)
   }
 }

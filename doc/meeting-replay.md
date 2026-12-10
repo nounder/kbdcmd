@@ -108,7 +108,7 @@ swift run -c release kbdcmd-meeting-replay "$manifest" --speaker-labels > /tmp/m
 swift run -c release kbdcmd-meeting-replay "$manifest" --speaker-labels --refine-after-stop > /tmp/meeting-refined.json
 ```
 
-In the app, enable **Refine after Stop** before **Start**. Temporary PCM covers at most one hour of recorded audio and stays local. The pass reads available audio from one capture span at a time. The archive stores the final text and timings. If you cancel the pass or temporary audio becomes unavailable, **Stop** saves the live transcript.
+In the app, enable **Refine after Stop** before **Start**. Temporary PCM for the first hour of recorded audio stays local and remains available in longer meetings. The pass reads available audio from one capture span at a time. The archive stores the final text and timings. If you cancel the pass or temporary audio becomes unavailable, **Stop** saves the live transcript.
 
 On the ten-clip holdout used for the speaker-label replay, refinement corrected one duplicated “to” at the 8.07-second join in the overlapping-replies clip. The other nine transcripts stayed the same, including the AMI excerpt. The edited clip retained both genuine repeated replies.
 

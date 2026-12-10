@@ -33,6 +33,34 @@ struct MeetingTranscriptRefinementTests {
     #expect(windows.allSatisfy { $0.count <= ParakeetConstants.maxModelSamples })
   }
 
+  @Test func refinesAJoinInTheRetainedPortionOfALongMeeting() throws {
+    let rate = ParakeetConstants.sampleRate
+    let limit = MeetingRefinementAudio.maximumSamples
+    let seam = limit - 4 * rate
+    let audio = try MeetingRefinementAudio()
+    try audio.append(tracks: [.call: voiced((seam - 5 * rate)..<seam)], startSample: seam - 5 * rate,
+      frameCount: 5 * rate)
+    try audio.append(tracks: [.call: voiced(seam..<(seam + 6 * rate))], startSample: seam, frameCount: 6 * rate)
+    try audio.append(tracks: [.call: [0.03]], startSample: limit + 2 * rate, frameCount: 1)
+
+    let left = line(["send", "the", "results", "to"], endingAt: seam)
+    let right = line(["to", "the", "manager."], startingAt: seam)
+    let later = line(["We", "can", "continue."], startingAt: limit + rate)
+    let corrected = line(["the", "manager."], startingAt: seam + frame)
+    var windows: [Range<Int>] = []
+
+    let result = try MeetingTranscriptRefinement.refine([left, right, later], boundaries: audio.boundaries(),
+      read: { source, range in
+        windows.append(range)
+        return try audio.read(source: source, range: range)
+      }, decode: { _, _, _ in [left, corrected] }, normalize: identity)
+
+    #expect(windows.count == 2)
+    #expect(windows.allSatisfy { $0.upperBound == limit })
+    #expect(result.map(\.text) == ["send the results to", "the manager.", "We can continue."])
+    #expect(result.last == later)
+  }
+
   @Test func repairsOneWordWithTimedAnchorsAndPreservesPunctuationAndSpeaker() throws {
     let left = line(["open", "the", "model", "seem,"], endingAt: boundary, speaker: 2)
     let right = line(["before", "the", "next", "test."], startingAt: boundary, speaker: 2)

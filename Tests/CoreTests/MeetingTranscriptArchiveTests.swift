@@ -96,6 +96,34 @@ struct MeetingTranscriptArchiveTests {
     }
   }
 
+  @Test(arguments: [nil, Data(), Data("{".utf8)] as [Data?])
+  func deletesTranscriptWithMissingOrDamagedTimings(_ replacement: Data?) async throws {
+    let manager = FileManager.default
+    let directory = archiveDirectory()
+    defer { try? manager.removeItem(at: directory) }
+    let archive = MeetingTranscriptArchive(directory: directory)
+    let line = timedLine(.call, text: "Hello.", startSample: 0, speakerID: 0)
+    let text = "00:00 Speaker 1: Hello."
+    let saved = try await archive.save(id: UUID(), applicationName: "Zoom", startedAt: start,
+      duration: 2, text: text, turns: [line])
+    let record = try #require(saved)
+    let sidecar = directory.appendingPathComponent(record.id.uuidString).appendingPathComponent("timed-turns.json")
+    if let replacement {
+      try replacement.write(to: sidecar)
+    } else {
+      try manager.removeItem(at: sidecar)
+    }
+
+    let reopened = MeetingTranscriptArchive(directory: directory)
+    #expect(try await reopened.entries() == [record])
+    #expect(try await reopened.textData(for: record) == Data(text.utf8))
+    await #expect(throws: (any Error).self) { try await reopened.timedTurns(for: record) }
+
+    try await reopened.delete(record)
+    #expect(try await reopened.entries().isEmpty)
+    #expect(try manager.contentsOfDirectory(atPath: directory.path).isEmpty)
+  }
+
   @Test func refusesToReadOrDeleteLinkedTimingsButKeepsPlainTextAvailable() async throws {
     let manager = FileManager.default
     let root = archiveDirectory()

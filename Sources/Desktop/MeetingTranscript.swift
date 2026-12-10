@@ -25,18 +25,21 @@ final class MeetingTranscription: ObservableObject {
   private static let lastApplicationKey = "meetingTranscript.lastApplication"
 
   enum Phase {
-    case idle, preparing, transcribing, pausing, paused, resuming, finishing
+    case idle, preparing, buffering, transcribing, pausing, paused, resuming, finishing
+
+    var canPause: Bool { self == .buffering || self == .transcribing }
 
     var canStop: Bool {
       switch self {
-      case .transcribing, .pausing, .paused, .resuming: return true
+      case .buffering, .transcribing, .pausing, .paused, .resuming: return true
       case .idle, .preparing, .finishing: return false
       }
     }
 
     var progressLabel: String? {
       switch self {
-      case .preparing: return "Preparing…"
+      case .preparing: return "Opening audio capture…"
+      case .buffering: return "Recording while the model loads…"
       case .pausing: return "Pausing…"
       case .resuming: return "Resuming…"
       case .finishing: return "Finishing…"
@@ -57,6 +60,7 @@ final class MeetingTranscription: ObservableObject {
     let refinementAudio: MeetingRefinementAudio?
     var startedAt: Date?
     var stopRequested = false
+    var optionalPreparationCompleted = false
   }
 
   @Published private(set) var phase: Phase = .idle
@@ -81,6 +85,7 @@ final class MeetingTranscription: ObservableObject {
   private var session: Session?
   private var capture: MeetingAudioCapture?
   private var captureStopTask: Task<Void, Never>?
+  private var optionalPreparationTask: Task<MeetingProcessingOptions, Error>?
   @Published private var refinementTask: Task<[MeetingTranscriptLine], Error>?
   private var resumeAtSample = 0
   private var replyAfterRefinementArchive: (() -> Void)?
@@ -168,7 +173,7 @@ final class MeetingTranscription: ObservableObject {
   }
 
   func pause() {
-    guard phase == .transcribing else { return }
+    guard phase.canPause else { return }
     phase = .pausing
     stopCapture()
   }
@@ -248,36 +253,45 @@ final class MeetingTranscription: ObservableObject {
         }
         return update
       }
-      var captureStarted = false
+      var speechPrepared = false
       var shouldDrain = false
       var captureError: String?
-      await transcriber.setMeetingActive(true)
       do {
         try Task.checkCancellation()
-        try await transcriber.prepare(precision: session.precision, meetingOptions: session.processing)
-        if !resuming && !session.processing.isEmpty {
-          preparingProcessing = true
-          let available = try await transcriber.prepareMeetingProcessing(session.processing, sessionID: session.id)
-          preparingProcessing = false
-          reportUnavailableProcessing(session.processing.subtracting(available))
-        }
-        try Task.checkCancellation()
         guard phase != .finishing else { throw CancellationError() }
-        try await capture.start(
-          application: session.application, microphoneUID: session.microphoneUID)
+        try await capture.start(application: session.application, microphoneUID: session.microphoneUID)
         try Task.checkCancellation()
-        captureStarted = true
+        let capturedAt = Date().addingTimeInterval(-Self.duration(through: capture.endSample))
+        if phase != .finishing {
+          phase = .buffering
+          startMeters(capture)
+        }
 
+        await transcriber.setMeetingActive(true)
+        try await transcriber.prepare(precision: session.precision, meetingOptions: session.processing)
+        try Task.checkCancellation()
+        speechPrepared = true
         if !resuming {
-          self.session?.startedAt = Date().addingTimeInterval(-Self.duration(through: capture.endSample))
+          self.session?.startedAt = capturedAt
           UserDefaults.standard.set(Self.applicationIdentity(session.application), forKey: Self.lastApplicationKey)
         }
         previousTranscript = nil
         preview = []
-        if phase != .finishing {
-          phase = .transcribing
-          startMeters(capture)
+        if phase == .buffering && !session.processing.isEmpty && self.session?.optionalPreparationCompleted == false {
+          preparingProcessing = true
+          let preparation = Task {
+            try await transcriber.prepareMeetingProcessing(session.processing, sessionID: session.id)
+          }
+          optionalPreparationTask = preparation
+          let available = try? await preparation.value
+          optionalPreparationTask = nil
+          preparingProcessing = false
+          if let available {
+            self.session?.optionalPreparationCompleted = true
+            reportUnavailableProcessing(session.processing.subtracting(available))
+          }
         }
+        if phase == .buffering { phase = .transcribing }
         var previousRevision: UInt?
         var microphoneFailure: String?
         while phase == .transcribing && !session.application.isTerminated {
@@ -305,16 +319,16 @@ final class MeetingTranscription: ObservableObject {
           if phase == .transcribing { try await Task.sleep(for: .milliseconds(750)) }
         }
 
-        let captureFailure = phase == .transcribing ? capture.failure : nil
+        let captureFailure = capture.failure
         if phase == .transcribing { phase = .finishing }
         shouldDrain = true
         captureError = microphoneFailure ?? captureFailure
       } catch is CancellationError {
-        shouldDrain = resuming && phase == .finishing && !Task.isCancelled
+        shouldDrain = speechPrepared && !Task.isCancelled
       } catch {
-        shouldDrain = resuming && !captureStarted && phase == .finishing
         captureError = error.localizedDescription
-        if !shouldDrain { append(preview) }
+        if resuming && !speechPrepared && phase == .buffering { phase = .pausing }
+        append(preview)
       }
 
       stopCapture()
@@ -336,18 +350,20 @@ final class MeetingTranscription: ObservableObject {
         }
       }
       error = captureError
-      if phase == .pausing || phase == .resuming { await transcriber.setMeetingActive(false) }
+      let canResume = resuming || speechPrepared
+      if canResume && (phase == .pausing || phase == .resuming) { await transcriber.setMeetingActive(false) }
       preparingProcessing = false
       preview = []
       self.capture = nil
       captureStopTask = nil
       task = nil
-      if phase == .pausing || phase == .resuming {
-        resumeAtSample = capture.endSample
+      let endingAtSample = resuming && !speechPrepared ? resumeAtSample : capture.endSample
+      if canResume && (phase == .pausing || phase == .resuming) {
+        resumeAtSample = endingAtSample
         phase = .paused
       } else {
         if let previousTranscript { committed = previousTranscript }
-        await finishSession(id: session.id, endingAtSample: capture.endSample)
+        await finishSession(id: session.id, endingAtSample: endingAtSample)
       }
     }
   }
@@ -363,11 +379,11 @@ final class MeetingTranscription: ObservableObject {
   func stop() {
     if phase.canStop { session?.stopRequested = true }
     switch phase {
-    case .preparing:
-      capture?.stopAcceptingAudio()
+    case .preparing, .resuming:
       phase = .finishing
+      stopCapture()
       task?.cancel()
-    case .transcribing, .resuming:
+    case .buffering, .transcribing:
       phase = .finishing
       stopCapture()
     case .pausing:
@@ -464,6 +480,8 @@ final class MeetingTranscription: ObservableObject {
     // Close the input immediately, even while the preview decoder is busy.
     // The session task waits for the same stop before it drains the buffer.
     capture.stopAcceptingAudio()
+    // The queued audio can be transcribed without waiting on optional models.
+    optionalPreparationTask?.cancel()
     meterTask?.cancel()
     meterTask = nil
     meters.reset()
@@ -473,8 +491,13 @@ final class MeetingTranscription: ObservableObject {
   private func startMeters(_ capture: MeetingAudioCapture) {
     meterTask = Task { [weak self] in
       while !Task.isCancelled {
-        guard self?.phase == .transcribing else { return }
-        self?.meters.push(capture.takeLevels())
+        guard let self, self.phase.canPause else { return }
+        if self.phase == .buffering, let failure = capture.failure {
+          self.error = failure
+          self.pause()
+          return
+        }
+        self.meters.push(capture.takeLevels())
         try? await Task.sleep(for: .milliseconds(50))
       }
     }
@@ -642,7 +665,8 @@ struct MeetingTranscriptView: View {
           Text("Refining transcript…")
         } else if let progressLabel = meeting.phase.progressLabel {
           ProgressView().controlSize(.small)
-          Text(meeting.preparingProcessing ? "Preparing optional models…" : progressLabel)
+          Text(meeting.phase == .buffering && meeting.preparingProcessing
+            ? "Recording while optional models load…" : progressLabel)
         } else {
           let paused = meeting.phase == .paused
           Circle()
@@ -736,7 +760,7 @@ struct MeetingTranscriptView: View {
       if meeting.phase != .idle && meeting.phase != .preparing {
         MeetingWaveforms(
           meters: meeting.meters, includeMicrophone: meeting.includesMicrophone,
-          frozen: meeting.phase != .transcribing)
+          frozen: !meeting.phase.canPause)
       }
       actions
     }
@@ -771,7 +795,7 @@ struct MeetingTranscriptView: View {
       } else if meeting.isRefining {
         Button("Cancel refinement", action: meeting.cancelRefinement)
       } else {
-        if meeting.phase == .transcribing {
+        if meeting.phase.canPause {
           Button("Pause", action: meeting.pause)
         } else if meeting.phase == .paused {
           Button("Resume", action: meeting.resume)
