@@ -41,6 +41,7 @@ final class MeetingEchoTest: ObservableObject {
   struct Result: Sendable {
     let quiet: MeetingEchoDiagnostics.Report
     let speakingMicrophone: MeetingEchoDiagnostics.TrackLevel
+    let tailMicrophone: MeetingEchoDiagnostics.TrackLevel
     let calibration: Calibration
     let assessment: MeetingEchoCalibration.FilterAssessment
     let filterSaved: Bool
@@ -111,6 +112,7 @@ final class MeetingEchoTest: ObservableObject {
         let worker = Task.detached(priority: .userInitiated) {
           let report = MeetingEchoDiagnostics.analyze(quiet)
           let voice = MeetingEchoDiagnostics.trackLevel(.microphone, in: speaking)
+          let tailVoice = MeetingEchoDiagnostics.trackLevel(.microphone, in: tail)
           let calibration = MeetingEchoCalibration.evaluate(quiet: quiet, speaking: speaking, report: report)
           let preferredDelay: Int?
           if case .accepted(let measuredDelay, _) = calibration { preferredDelay = measuredDelay }
@@ -118,16 +120,16 @@ final class MeetingEchoTest: ObservableObject {
           let assessment = await MeetingEchoCalibration.assessFilters(quiet: quiet, speaking: speaking, tail: tail,
             report: report, overlapPrompt: Stage.overlapPrompt, tailPrompt: Stage.tailPrompt,
             precision: precision, preferredDelaySamples: preferredDelay)
-          return (report, voice, calibration, assessment)
+          return (report, voice, tailVoice, calibration, assessment)
         }
-        let (report, voice, outcome, assessment) = await withTaskCancellationHandler {
+        let (report, voice, tailVoice, outcome, assessment) = await withTaskCancellationHandler {
           await worker.value
         } onCancel: {
           worker.cancel()
         }
         try Task.checkCancellation()
         let saved = saveCalibration(outcome, strategy: assessment.selectedStrategy, for: verifiedRoute)
-        result = Result(quiet: report, speakingMicrophone: voice,
+        result = Result(quiet: report, speakingMicrophone: voice, tailMicrophone: tailVoice,
           calibration: saved.calibration, assessment: assessment, filterSaved: saved.filter,
           routeVerified: verifiedRoute != nil)
       } catch {

@@ -38,6 +38,40 @@ struct MeetingEchoCalibrationTests {
     #expect(improvement >= 1.5)
   }
 
+  @Test func missingCaptureCannotWinTheDelayOrAcousticFilterComparison() throws {
+    let quiet = makeWindow(seconds: 4, localLevel: 0)
+    let speaking = makeWindow(seconds: 2, localLevel: 0.04)
+    let interruptedQuiet = missing(.call, in: quiet, range: 0..<rate / 2)
+    let interruptedSpeech = missing(.microphone, in: speaking, range: 3 * rate / 2..<2 * rate)
+    for (quiet, speaking) in [(interruptedQuiet, speaking), (quiet, interruptedSpeech)] {
+      let report = MeetingEchoDiagnostics.analyze(quiet)
+      let delay = MeetingEchoCalibration.evaluate(quiet: quiet, speaking: speaking, report: report, filter: modeledFilter)
+      #expect(delay == .declined(.incompleteAudio))
+      let filter = try MeetingEchoCalibration.compareFilters(quiet: quiet, speaking: speaking,
+        report: report, classic: { _, _ in
+          Issue.record("Comparison ran without complete capture")
+          return []
+        }, neural: { _, _ in
+          Issue.record("Comparison ran without complete capture")
+          return nil
+        })
+      #expect(filter == .declined(.incompleteAudio))
+    }
+  }
+
+  @Test func missingTailMicrophoneAlsoBlocksAnAcousticFallback() async {
+    let quiet = makeWindow(seconds: 4, localLevel: 0)
+    let speaking = makeWindow(seconds: 2, localLevel: 0.04)
+    let tail = wordWindow(start: 6, duration: 7, playback: 0..<1)
+    let interruptedTail = missing(.microphone, in: tail, range: rate..<3 * rate / 2)
+
+    let assessment = await MeetingEchoCalibration.assessFilters(quiet: quiet, speaking: speaking, tail: interruptedTail,
+      report: MeetingEchoDiagnostics.analyze(quiet), overlapPrompt: "Blue folder", tailPrompt: "Red folder", precision: .int8)
+
+    #expect(assessment.acoustic == .declined(.incompleteAudio))
+    #expect(assessment.selectedStrategy == nil)
+  }
+
   @Test func rejectsWhenTheSpeakingPhaseContainsOnlyPlayback() {
     let quiet = makeWindow(seconds: 4, localLevel: 0)
     let speaking = makeWindow(seconds: 2, localLevel: 0)
@@ -161,6 +195,27 @@ struct MeetingEchoCalibrationTests {
     #expect(test != nil)
   }
 
+  @Test func wordComparisonAllowsPausedPlaybackButRejectsDropoutBeforeThePause() {
+    let quiet = wordWindow(start: 0, duration: 8, playback: 0..<8)
+    let overlap = wordWindow(start: 8, duration: 6, playback: 0..<6)
+    let tail = wordWindow(start: 14, duration: 7, playback: 0..<2)
+    let paused = missing(.call, in: tail, range: 2 * rate..<7 * rate)
+    let interrupted = missing(.call, in: tail, range: rate..<3 * rate / 2)
+
+    #expect(MeetingEchoWordTest(quiet: quiet, overlap: overlap, tail: paused,
+      overlapPrompt: "Blue folder", tailPrompt: "Red folder") != nil)
+    #expect(MeetingEchoWordTest(quiet: quiet, overlap: overlap, tail: interrupted,
+      overlapPrompt: "Blue folder", tailPrompt: "Red folder") == nil)
+  }
+
+  private func missing(_ source: MeetingAudioSource, in audio: MeetingAudioWindow, range: Range<Int>) -> MeetingAudioWindow {
+    var coverage = audio.coverage
+    coverage[source] = .init(packetCount: 1, missingRanges: [range])
+    return MeetingAudioWindow(tracks: audio.tracks, playbackHistory: audio.playbackHistory,
+      microphoneHistory: audio.microphoneHistory, coverage: coverage, captureStartSample: audio.captureStartSample,
+      bufferStartSample: audio.bufferStartSample, frameCount: audio.frameCount, revision: audio.revision)
+  }
+
   private func wordTest(tailPlayback: Range<Int> = 0..<2) -> MeetingEchoWordTest? {
     MeetingEchoWordTest(quiet: wordWindow(start: 0, duration: 8, playback: 0..<8),
       overlap: wordWindow(start: 8, duration: 6, playback: 0..<3),
@@ -176,7 +231,8 @@ struct MeetingEchoCalibrationTests {
     let render: [Float] = (0..<count).map { audible.contains($0) ? 0.02 : 0 }
     return MeetingAudioWindow(tracks: [.call: render, .microphone: [Float](repeating: 0, count: count)],
       playbackHistory: playbackHistory, microphoneHistory: [],
-      coverage: [.call: .init(packetCount: playbackPackets, gapFrames: 0)], captureStartSample: start * rate,
+      coverage: [.call: .init(packetCount: playbackPackets, missingRanges: playbackPackets == 0 ? [0..<count] : [])],
+      captureStartSample: start * rate,
       bufferStartSample: start * rate, frameCount: count, revision: 0)
   }
 

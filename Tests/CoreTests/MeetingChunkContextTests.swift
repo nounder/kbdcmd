@@ -95,6 +95,71 @@ struct MeetingChunkContextTests {
     #expect(window.ownedLines([repeatAfterCut], normalize: { $0 }).map(\.text) == ["Original notes."])
   }
 
+  @Test func removesACopyRetimedPastTheBoundaryWhenBothHypothesesAgreeOnWhatFollows() {
+    let track = [Float](repeating: 0.1, count: 32 * frame)
+    var context = MeetingChunkContext()
+    let first = context.decodeWindow(track, source: .call, startSample: 0, cut: 16 * frame)
+    let previous = line(.call, [("results", 12...14), ("to", 15...15), ("the", 17...17), ("manager", 18...21)])
+    let retained = first.ownedLines([previous], normalize: { $0 })
+    context.commit([.call: track], startSample: 0, cut: 16 * frame, lines: retained,
+      lookahead: [.call: first.lookaheadWords(in: [previous])])
+
+    let second = context.decodeWindow(track, source: .call, startSample: 16 * frame, cut: 16 * frame)
+    let retimed = line(.call, [("results", 12...15), ("to", 17...17), ("the", 19...19), ("manager", 20...23)])
+    let repeated = line(.call, [("results", 12...14), ("to", 15...15), ("to", 17...17),
+      ("the", 19...19), ("manager", 20...23)])
+    let diverging = line(.call, [("results", 12...14), ("to", 17...17), ("review", 19...22), ("them", 23...23)])
+
+    #expect(second.ownedLines([retimed], normalize: { $0 }).map(\.text) == ["the manager"])
+    #expect(second.ownedLines([repeated], normalize: { $0 }).map(\.text) == ["to the manager"])
+    #expect(second.ownedLines([diverging], normalize: { $0 }).map(\.text) == ["to review them"])
+  }
+
+  @Test func usesBothDecodesToRecoverAudioOmittedByTheContextualJoin() {
+    let track = [Float](repeating: 0.1, count: 64 * frame)
+    var context = MeetingChunkContext()
+    let first = context.decodeWindow(track, source: .call, startSample: 0, cut: 16 * frame)
+    let previous = line(.call, [("of", 15...15), ("the", 17...17), ("new", 18...19), ("door.", 20...23)])
+    let retained = first.ownedLines([previous], normalize: { $0 })
+    context.commit([.call: track], startSample: 0, cut: 16 * frame, lines: retained,
+      lookahead: [.call: first.lookaheadWords(in: [previous])])
+
+    let second = context.decodeWindow(track, source: .call, startSample: 16 * frame, cut: 48 * frame)
+    let contextual = line(.call, [("Thanks.", 61...65)])
+    let owned = second.ownedLines([contextual], normalize: { $0 })
+    let plain = line(.call, [("the", 3...3), ("new", 4...5), ("door.", 6...42), ("Thanks.", 44...48)])
+    let disagreement = line(.call, [("the", 3...3), ("new", 4...5), ("wall.", 6...8)])
+    let alreadySpoken = line(.call, [("the", 17...17), ("new", 18...19), ("door.", 20...23)])
+
+    #expect(second.needsPrefixRecovery(owned))
+    let recovered = second.recoveringPrefix(from: [plain], before: owned, normalize: { $0 })
+    #expect(recovered.map(\.text) == ["the new door.", "Thanks."])
+    #expect(recovered.map(\.encoderFrame) == [3, 45])
+    #expect(recovered.first?.lastEncoderFrame == 7)
+    #expect(second.recoveringPrefix(from: [disagreement], before: owned, normalize: { $0 }) == owned)
+    #expect(!second.needsPrefixRecovery(second.ownedLines([alreadySpoken], normalize: { $0 })))
+  }
+
+  @Test func avoidsRecoveringOnlyPartOfANormalizedAmount() {
+    let track = [Float](repeating: 0.1, count: 40 * frame)
+    var context = MeetingChunkContext()
+    let first = context.decodeWindow(track, source: .call, startSample: 0, cut: 16 * frame)
+    let previous = line(.call, [("want", 15...15), ("about", 17...17), ("twenty", 18...19)])
+    let retained = first.ownedLines([previous], normalize: InverseTextNormalizer.normalize)
+    context.commit([.call: track], startSample: 0, cut: 16 * frame, lines: retained,
+      lookahead: [.call: first.lookaheadWords(in: [previous])])
+
+    let second = context.decodeWindow(track, source: .call, startSample: 16 * frame, cut: 24 * frame)
+    let owned = second.ownedLines([line(.call, [("Thanks.", 31...31)])], normalize: InverseTextNormalizer.normalize)
+    let words = line(.call, [("about", 1...1), ("twenty", 2...3), ("five", 4...4), ("dollars", 5...7)])
+    let isolated = words.keepingWords(in: words.words.indices, normalize: InverseTextNormalizer.normalize)
+
+    #expect(isolated.text == "about $25")
+    #expect(second.needsPrefixRecovery(owned))
+    #expect(second.recoveringPrefix(from: [isolated], before: owned,
+      normalize: InverseTextNormalizer.normalize) == owned)
+  }
+
   private func line(_ source: MeetingAudioSource, _ words: [(String, ClosedRange<Int>)]) -> MeetingTranscriptLine {
     MeetingTranscriptLine(source: source, text: words.map(\.0).joined(separator: " "),
       encoderFrame: words[0].1.lowerBound, lastEncoderFrame: words[words.count - 1].1.upperBound,

@@ -169,6 +169,8 @@ private struct MeetingEchoTestResults: View {
       return "Keep playback on one identifiable speaker throughout the test, then try again."
     case .unableToSave:
       return "The calibration passed. Saving it failed."
+    case .declined(.incompleteAudio):
+      return "Some playback or microphone audio was missing. Keep playback running until the pause prompt and try again."
     case .declined(.insufficientPlayback):
       return "Play continuous speech in \(appName) throughout the test to verify the delay."
     case .declined(.noImprovement):
@@ -211,6 +213,8 @@ private struct MeetingEchoTestResults: View {
       return ("Filter comparison unavailable", "LocalVQE could not finish this test. Check the model in Settings.")
     case .declined(.unsupportedAudio):
       return ("Filter comparison unavailable", "LocalVQE could not process the captured playback and microphone audio.")
+    case .declined(.incompleteAudio):
+      return ("Audio was interrupted", "Some audio was missing during the test. Keep playback running until prompted to pause, then try again.")
     case .declined(.insufficientPlayback):
       return ("Filter comparison inconclusive", "The test needed a consistent playback echo in the microphone.")
     case .declined(.noImprovement):
@@ -266,6 +270,7 @@ private struct MeetingEchoTestResults: View {
       Measurement(label: "Speaker audio", value: describe(result.quiet.speaker)),
       Measurement(label: "Mic while quiet", value: describe(result.quiet.microphone)),
       Measurement(label: "Mic while speaking", value: describe(result.speakingMicrophone)),
+      Measurement(label: "Mic after playback", value: describe(result.tailMicrophone)),
     ]
   }
 

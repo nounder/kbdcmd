@@ -159,20 +159,23 @@ struct MeetingEchoWordTest {
 
   private static func canScore(_ audio: MeetingAudioWindow, allowsSilentPlayback: Bool = false) -> Bool {
     guard (rate...10 * rate).contains(audio.frameCount) else { return false }
-    return MeetingAudioSource.allCases.allSatisfy { source in
-      let level = MeetingEchoDiagnostics.trackLevel(source, in: audio)
-      // Some apps stop producing render packets when paused. Retained
-      // playback history still has to place the pause at the tail boundary.
-      let allowsNoPackets = source == .call && allowsSilentPlayback
-      return level.sampleCount == audio.frameCount && level.clippedSamples == 0
-        && (allowsNoPackets || (level.packetCount ?? 1) > 0) && (level.gapMilliseconds ?? 0) <= 20
+    let hasCoverage = allowsSilentPlayback ? hasCompleteTailCapture(audio) : MeetingEchoCalibration.hasCompleteCapture(audio)
+    return hasCoverage && MeetingAudioSource.allCases.allSatisfy { source in
+      MeetingEchoDiagnostics.trackLevel(source, in: audio).clippedSamples == 0
     }
   }
 
+  static func hasCompleteTailCapture(_ audio: MeetingAudioWindow) -> Bool {
+    // Pausing playback may stop the app's render packets while the mic still
+    // records. Require complete render only up to the last audible playback.
+    let lastPlayback = audiblePlayback(in: audio, includeHistory: true).last?.upperBound ?? audio.bufferStartSample
+    return MeetingEchoCalibration.hasCaptureCoverage(.microphone, in: audio)
+      && MeetingEchoCalibration.hasCaptureCoverage(.call, in: audio, through: lastPlayback - audio.bufferStartSample)
+  }
+
   private static func audiblePlayback(in audio: MeetingAudioWindow, includeHistory: Bool = false) -> [Range<Int>] {
-    guard let playback = audio.tracks[.call] else { return [] }
     let history = includeHistory ? audio.playbackHistory : []
-    let render = history + playback
+    let render = history + (audio.tracks[.call] ?? [])
     let origin = audio.bufferStartSample - history.count
     return stride(from: 0, to: render.count, by: renderBlockSamples).compactMap { start in
       let end = min(start + renderBlockSamples, render.count)

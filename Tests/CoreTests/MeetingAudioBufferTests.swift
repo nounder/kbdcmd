@@ -45,6 +45,7 @@ struct MeetingAudioBufferTests {
     let snapshot = buffer.snapshot(finishing: true)
     #expect(snapshot.tracks[.call]?.suffix(4).elementsEqual([0.25, 0, 0, 0.5]) == true)
     #expect(snapshot.tracks[.microphone] == nil)
+    #expect(snapshot.coverage.isEmpty)
 
     append([0.5], from: .call, to: &buffer, at: 10_000 + Int64(MeetingAudioBuffer.maximumFrames))
     #expect(buffer.exceededCapacity)
@@ -61,14 +62,44 @@ struct MeetingAudioBufferTests {
     #expect(first.coverage[.call]?.packetCount == 3)
     #expect(first.coverage[.call]?.gapFrames == 120)
     #expect(first.coverage[.microphone]?.packetCount == 1)
-    #expect(first.coverage[.microphone]?.gapFrames == 0)
+    #expect(first.coverage[.microphone]?.gapFrames == 300)
 
     buffer.consume(first.frameCount)
     append(Array(repeating: 0.25, count: 160), from: .microphone, to: &buffer, at: 10_400)
     let second = buffer.snapshot(finishing: true)
     #expect(second.coverage[.call]?.packetCount == 0)
+    #expect(second.coverage[.call]?.gapFrames == 160)
     #expect(second.coverage[.microphone]?.packetCount == 1)
     #expect(second.coverage[.microphone]?.gapFrames == 0)
+  }
+
+  @Test func reportsLateMicrophoneAndMissingTailWithoutCountingAlignmentPadding() {
+    let rate = MeetingAudioBuffer.sampleRate
+    var buffer = MeetingAudioBuffer(measuresCoverage: true)
+    append(Array(repeating: 0.1, count: 2 * rate), from: .call, to: &buffer, at: 100_000)
+    append(Array(repeating: 0, count: rate), from: .microphone, to: &buffer, at: 100_000 + Int64(rate / 2))
+
+    let window = buffer.snapshot(finishing: true)
+
+    #expect(window.coverage[.call]?.gapFrames == 0)
+    #expect(window.coverage[.microphone]?.packetCount == 1)
+    #expect(window.coverage[.microphone]?.gapFrames == rate)
+    #expect(window.coverage[.microphone]?.missingRanges == [rate / 4..<3 * rate / 4, 7 * rate / 4..<9 * rate / 4])
+  }
+
+  @Test func aTrailingGapOnlyDisqualifiesThePrefixThatReachesIt() {
+    let rate = MeetingAudioBuffer.sampleRate
+    var buffer = MeetingAudioBuffer(measuresCoverage: true)
+    append(Array(repeating: 0.1, count: 2 * rate), from: .call, to: &buffer, at: 100_000)
+    append(Array(repeating: 0, count: 3 * rate / 2), from: .microphone, to: &buffer, at: 100_000)
+
+    let live = buffer.snapshot(finishing: false)
+    let finishing = buffer.snapshot(finishing: true)
+
+    #expect(live.coverage[.microphone]?.gapFrames == rate / 4)
+    #expect(finishing.coverage[.microphone]?.gapFrames == rate / 2)
+    #expect(finishing.coverage[.microphone]?.gapFrames(through: 7 * rate / 4) == 0)
+    #expect(finishing.coverage[.microphone]?.gapFrames(through: 2 * rate) == rate / 4)
   }
 
   @Test func keepsElapsedTimeAcrossCommitsAndResumedCapture() {

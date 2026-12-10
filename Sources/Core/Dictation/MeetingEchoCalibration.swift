@@ -8,7 +8,7 @@ public enum MeetingEchoCalibration {
   }
 
   public enum Reason: Equatable, Sendable {
-    case insufficientPlayback, noImprovement, insufficientSpeech, speechReduced, cancelled
+    case incompleteAudio, insufficientPlayback, noImprovement, insufficientSpeech, speechReduced, cancelled
   }
 
   public enum Strategy: String, Codable, Equatable, Sendable {
@@ -22,12 +22,13 @@ public enum MeetingEchoCalibration {
 
   public enum FilterReason: Equatable, Sendable {
     case modelNotInstalled, modelUnavailable, unsupportedAudio
-    case insufficientPlayback, noImprovement, insufficientSpeech, speechReduced, cancelled
+    case incompleteAudio, insufficientPlayback, noImprovement, insufficientSpeech, speechReduced, cancelled
   }
 
   private static let rate = ParakeetConstants.sampleRate
   private static let blockLength = rate / 5
   private static let delayTolerance = 3 * rate / 1_000
+  private static let captureGapTolerance = rate / 50
   private static let signalFloor = 2e-7 // Approximately −67 dBFS.
 
   public static func evaluate(
@@ -41,6 +42,7 @@ public enum MeetingEchoCalibration {
     preferredDelaySamples: Int? = nil
   ) async -> FilterComparison {
     guard !Task.isCancelled else { return .declined(.cancelled) }
+    guard hasCompleteCapture(quiet), hasCompleteCapture(speaking) else { return .declined(.incompleteAudio) }
     do {
       guard let filter = try await installedNeuralFilter() else {
         return .declined(.modelNotInstalled)
@@ -61,6 +63,8 @@ public enum MeetingEchoCalibration {
   ) async -> FilterAssessment {
     do {
       try Task.checkCancellation()
+      guard hasCompleteCapture(quiet), hasCompleteCapture(speaking), MeetingEchoWordTest.hasCompleteTailCapture(tail)
+      else { return FilterAssessment(acoustic: .declined(.incompleteAudio)) }
       guard let filter = try await installedNeuralFilter() else {
         return FilterAssessment(acoustic: .declined(.modelNotInstalled))
       }
@@ -101,6 +105,7 @@ public enum MeetingEchoCalibration {
     filter: (MeetingAudioWindow, Int?) -> [Float]
   ) -> Outcome {
     guard !Task.isCancelled else { return .declined(.cancelled) }
+    guard hasCompleteCapture(quiet), hasCompleteCapture(speaking) else { return .declined(.incompleteAudio) }
     guard let evidence = evidence(from: quiet, report: report) else { return .declined(.insufficientPlayback) }
     let delay = evidence.delay
     guard let quietComparison = compare(quiet, delay: delay, filter: filter) else { return .declined(.cancelled) }
@@ -122,6 +127,7 @@ public enum MeetingEchoCalibration {
     neural: (MeetingAudioWindow, Int?) throws -> [Float]?
   ) throws -> FilterComparison {
     guard !Task.isCancelled else { return .declined(.cancelled) }
+    guard hasCompleteCapture(quiet), hasCompleteCapture(speaking) else { return .declined(.incompleteAudio) }
     guard let evidence = evidence(from: quiet, report: report) else { return .declined(.insufficientPlayback) }
     return try compareFilters(quiet: quiet, speaking: speaking, evidence: evidence,
       preferredDelaySamples: preferredDelaySamples, classic: classic, neural: neural)
@@ -170,6 +176,19 @@ public enum MeetingEchoCalibration {
       abs(requested - measured) <= delayTolerance
     else { return nil }
     return requested
+  }
+
+  static func hasCompleteCapture(_ audio: MeetingAudioWindow) -> Bool {
+    MeetingAudioSource.allCases.allSatisfy { hasCaptureCoverage($0, in: audio) }
+  }
+
+  static func hasCaptureCoverage(_ source: MeetingAudioSource, in audio: MeetingAudioWindow, through frame: Int? = nil)
+    -> Bool
+  {
+    let end = frame ?? audio.frameCount
+    guard end > 0 else { return true }
+    guard let track = audio.tracks[source], track.count >= end else { return false }
+    return (audio.coverage[source]?.gapFrames(through: end) ?? 0) <= captureGapTolerance
   }
 
   private struct Evidence {

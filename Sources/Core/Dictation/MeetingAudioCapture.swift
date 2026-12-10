@@ -19,7 +19,18 @@ public enum MeetingAudioSource: CaseIterable, Sendable {
 
 struct MeetingAudioCoverage: Sendable {
   let packetCount: Int
-  let gapFrames: Int
+  let missingRanges: [Range<Int>]
+
+  var gapFrames: Int { gapFrames(through: .max) }
+
+  func gapFrames(through frame: Int) -> Int {
+    let end = max(0, frame)
+    return missingRanges.reduce(0) { total, range in
+      let missing = min(end, range.upperBound) - range.lowerBound
+      // Allow for small discrepancies from timestamp rounding and resampling.
+      return missing > MeetingAudioBuffer.sampleRate / 1_000 ? total + missing : total
+    }
+  }
 }
 
 public struct MeetingAudioWindow: Sendable {
@@ -133,18 +144,19 @@ struct MeetingAudioBuffer {
 
   private func captureCoverage(through count: Int) -> [MeetingAudioSource: MeetingAudioCoverage] {
     guard let receivedRanges else { return [:] }
+    // Samples reserved for the initial synchronization are outside this capture.
+    let active = min(count, max(0, captureStartSample - bufferStartSample))..<count
     return Dictionary(uniqueKeysWithValues: MeetingAudioSource.allCases.map { source in
-      let packets = receivedRanges[source, default: []].filter { $0.lowerBound < count }
+      let packets = receivedRanges[source, default: []].filter { $0.overlaps(active) }
         .sorted { $0.lowerBound < $1.lowerBound }
-      var previousEnd = packets.first?.lowerBound ?? 0
-      var gapFrames = 0
+      var previousEnd = active.lowerBound
+      var missing: [Range<Int>] = []
       for packet in packets {
-        let gap = packet.lowerBound - previousEnd
-        // Ignore small differences from timestamp rounding and resampling.
-        if gap > Self.sampleRate / 1_000 { gapFrames += gap }
-        previousEnd = max(previousEnd, packet.upperBound)
+        if previousEnd < packet.lowerBound { missing.append(previousEnd..<packet.lowerBound) }
+        previousEnd = max(previousEnd, min(active.upperBound, packet.upperBound))
       }
-      return (source, MeetingAudioCoverage(packetCount: packets.count, gapFrames: gapFrames))
+      if previousEnd < active.upperBound { missing.append(previousEnd..<active.upperBound) }
+      return (source, MeetingAudioCoverage(packetCount: packets.count, missingRanges: missing))
     })
   }
 
@@ -339,7 +351,9 @@ public final class MeetingAudioCapture: NSObject, SCStreamOutput, SCStreamDelega
 
   public func takeDiagnosticWindow() -> MeetingAudioWindow {
     audioQueue.sync {
-      let window = audio.snapshot(finishing: true)
+      // The next diagnostic stage is still recording. Leave late packets the
+      // same alignment time as live decoding at this boundary.
+      let window = audio.snapshot(finishing: false)
       audio.consume(window.frameCount)
       return window
     }

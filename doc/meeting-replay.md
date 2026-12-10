@@ -65,6 +65,8 @@ Optional fields include `pauses`, an array of active-audio times at which to dra
 
 Use the same manifest and input files for both reports. Compare each case independently before summarizing a corpus. Prefer fewer false **You** words with comparable recall on genuine short replies.
 
+Capture coverage distinguishes received silence from leading, interior, and trailing packet loss on each source. **Test echo setup** requires usable microphone audio for all three phases and permits playback packets to stop after the final pause. **Refine after Stop** uses a track only through the committed samples covered by capture.
+
 ## Initial baseline
 
 The first run used the `macos-synthetic-v1` corpus generated on macOS 27.2.1, the pinned Parakeet INT8 encoder, and automatic echo delay. Both runs processed the same six cases and 102 seconds of audio.
@@ -84,6 +86,8 @@ Replayed the six baseline cases and three additional synthetic cases for low-lev
 
 At the continuous bilingual seam, the new path transcribed “the original spreadsheet” once. The previous standard decoder inserted “array” at that seam. The new path reduced mic errors in that case from 1 to 0 with standard cleanup and from 5 to 0 with LocalVQE. LocalVQE retained all 8 overlapping mic words in quiet double-talk. The context trade-off was one additional remote word error in each of the low-level inverted echo and repetition clips. These are replay results on synthetic audio. Test the actual audio routes before generalizing the gains.
 
+A follow-up uses the previous chunk’s lookahead to check for a dropped phrase at the start of the next chunk. The committed pass adds the missing words when a separate decode agrees on their text and timing. It also checks the surrounding words before removing a duplicate whose timestamp drifted past the join. Over the same nine clips with standard cleanup, remote errors were 12 with acoustic-only cleanup, 13 with the earlier context logic, and 9 with the follow-up. Mic errors were 16, 15, and 15. The follow-up recovered “the new door,” removed the extra “to,” kept both genuine “Take your time” replies, and preserved the bilingual improvement. It needed one extra decode at commit across the nine clips.
+
 ## Deferred speaker-label replay
 
 With `--speaker-labels`, the report includes absolute sample indices for each word and `speakerCoverage` counts at commit and at Stop. Unresolved labels can update in place as LS-EEND produces frames. Stop applies the remaining revisions before the report or archive is written.
@@ -91,6 +95,8 @@ With `--speaker-labels`, the report includes absolute sample indices for each wo
 The same Parakeet INT8 and LS-EEND AMI revisions processed nine synthetic cases and the first 180 seconds of the AMI ES2004a headset mix. On that excerpt, numbered labels covered 211 of 283 displayed words before the change and 262 of 283 after it. Using manual single-speaker annotations and matching anonymous speaker IDs one-to-one, correct 100 ms points rose from 695 of 1,155 (60.2%) to 894 of 1,155 (77.4%). In the last 1.4 seconds before each unchanged ASR cut, correct points rose from 106 of 214 (49.5%) to 167 of 214 (78.0%). [AMI audio and annotations, CC BY 4.0](https://groups.inf.ed.ac.uk/ami/download/)
 
 All ten replays kept the same word-error counts. Some synthetic clips had fewer numbered words where evidence stayed ambiguous. These figures measure attribution in the rendered transcript on one AMI excerpt. Broader claims about accuracy need additional meetings and overlap-aware scoring.
+
+The [browser speaker benchmark](meeting-browser-speaker-benchmark.md) compares displayed labels and model output against per-speaker annotations from four VoxConverse playback excerpts.
 
 ## Refinement after Stop
 

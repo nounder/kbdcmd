@@ -497,6 +497,7 @@ public actor ParakeetTranscriber {
       primary, otherTrack: activeTracks.dropFirst().first ?? [], finishing: finishing, chunkContext: chunkContext)
 
     var lines: [MeetingTranscriptLine] = []
+    var lookahead: [MeetingAudioSource: [MeetingChunkContext.LookaheadWord]] = [:]
     for source in MeetingAudioSource.allCases {
       try Task.checkCancellation()
       guard let track = tracks[source], track.prefix(cut).contains(where: { abs($0) > 0.000_01 })
@@ -509,7 +510,28 @@ public actor ParakeetTranscriber {
         window?.samples ?? Array(track.prefix(cut)), models: speech, state: &state, isLastChunk: true)
       let decoded = MeetingTranscriptLine.lines(
         from: hypothesis, source: source, tokenizer: speech.tokenizer, normalize: normalize)
-      lines += window?.ownedLines(decoded, normalize: normalize) ?? decoded
+      guard let window else {
+        lines += decoded
+        continue
+      }
+      var owned = window.ownedLines(decoded, normalize: normalize)
+      if committed {
+        lookahead[source] = window.lookaheadWords(in: decoded)
+        if window.needsPrefixRecovery(owned) {
+          do {
+            try Task.checkCancellation()
+            var isolatedState = try TdtDecoderState()
+            let isolated = try decodeChunk(Array(track.prefix(cut)), models: speech, state: &isolatedState, isLastChunk: true)
+            let isolatedLines = MeetingTranscriptLine.lines(
+              from: isolated, source: source, tokenizer: speech.tokenizer, normalize: normalize)
+            owned = window.recoveringPrefix(from: isolatedLines, before: owned, normalize: normalize)
+          } catch {
+            try Task.checkCancellation()
+            debugLog("Could not check the start of the meeting chunk: \(error)")
+          }
+        }
+      }
+      lines += owned
     }
     let committedFrames = committed && meetingActive ? cut / ParakeetConstants.samplesPerEncoderFrame : 0
     // LocalVQE already separates near-end speech. The residual checks below
@@ -522,11 +544,11 @@ public actor ParakeetTranscriber {
       evidence: evidence, normalize: normalize)
     try Task.checkCancellation()
     if chunkContext && committed {
-      meetingChunkContext.commit(tracks, startSample: audio.bufferStartSample, cut: cut, lines: filtered)
+      meetingChunkContext.commit(tracks, startSample: audio.bufferStartSample, cut: cut, lines: filtered, lookahead: lookahead)
     }
     if committed, let refinementAudio, refinementAudio.isAvailable {
       do {
-        let coveredTracks = tracks.filter { (audio.coverage[$0.key]?.gapFrames ?? 0) == 0 }
+        let coveredTracks = tracks.filter { audio.coverage[$0.key]?.gapFrames(through: cut) == 0 }
         try refinementAudio.append(tracks: coveredTracks, startSample: audio.bufferStartSample,
           frameCount: cut, captureStartSample: audio.captureStartSample)
       } catch {
