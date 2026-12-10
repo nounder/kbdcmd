@@ -656,7 +656,8 @@ struct SettingsView: View {
 
   private var meetingTranscriptSettings: some View {
     settingsGroup("Meeting Transcript") {
-      toggleRow("Neural echo cleanup", isOn: $neuralEcho)
+      toggleRow("Neural echo on untested setups",
+        detail: "Test echo setup saves the preferred filter for a calibrated microphone and speaker.", isOn: $neuralEcho)
         .disabled(meetingOptionsLocked)
         .help(meetingOptionsLocked
           ? "Stop the transcript to change this setting"

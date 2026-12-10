@@ -52,6 +52,7 @@ final class MeetingTranscription: ObservableObject {
     let microphoneUID: String?
     let precision: ParakeetEncoderPrecision
     let processing: MeetingProcessingOptions
+    let neuralEchoFallback: Bool
     let refinementRequested: Bool
     let refinementAudio: MeetingRefinementAudio?
     var startedAt: Date?
@@ -132,11 +133,20 @@ final class MeetingTranscription: ObservableObject {
     do {
       let microphoneUID = microphone ? try MicrophoneDevices.selectedUID() : nil
       let defaults = UserDefaults.standard
+      let neuralEchoFallback = defaults.bool(forKey: MeetingTranscriptPreferences.neuralEchoKey)
       var processing: MeetingProcessingOptions = []
-      if let microphoneUID, defaults.bool(forKey: MeetingTranscriptPreferences.neuralEchoKey) {
+      if let microphoneUID {
         let route = MeetingEchoRoute.current(application: application, microphoneUID: microphoneUID)
-        let strategy = route.flatMap { MeetingEchoCalibrationStore().strategies[$0] }
-        if strategy != .classic { processing.insert(.neuralEcho) }
+        let strategies = MeetingEchoCalibrationStore().strategies
+        let strategy = route.flatMap { strategies[$0] }
+        // A quiet app may only reveal its route after playback starts.
+        let mayUseCalibratedNeural = strategy == .neural || (route == nil && strategies.contains {
+          $0.key.microphoneUID == microphoneUID && $0.value == .neural
+        })
+        let calibratedNeuralAvailable = mayUseCalibratedNeural && MeetingOptionalModel.neuralEcho.isDownloaded
+        if strategy != .classic && (neuralEchoFallback || calibratedNeuralAvailable) {
+          processing.insert(.neuralEcho)
+        }
       }
       if defaults.bool(forKey: MeetingTranscriptPreferences.speakerLabelsKey) {
         processing.insert(.speakerLabels)
@@ -144,7 +154,7 @@ final class MeetingTranscription: ObservableObject {
       beginCapture(Session(
         application: application, applicationName: application.localizedName ?? "Unnamed app",
         microphoneUID: microphoneUID, precision: DictationSettings.encoderPrecision,
-        processing: processing, refinementRequested: refineAfterStop,
+        processing: processing, neuralEchoFallback: neuralEchoFallback, refinementRequested: refineAfterStop,
         refinementAudio: refineAfterStop ? (try? MeetingRefinementAudio()) : nil),
         resuming: false)
     } catch {
@@ -202,39 +212,38 @@ final class MeetingTranscription: ObservableObject {
       let transcriber = ParakeetTranscriber.shared
       let calibrations = MeetingEchoCalibrationStore()
       let savedDelays = session.microphoneUID == nil ? [:] : calibrations.delays
-      let savedStrategies = session.processing.contains(.neuralEcho) ? calibrations.strategies : [:]
+      let savedStrategies = session.microphoneUID == nil ? [:] : calibrations.strategies
       var verifiedRoute: MeetingEchoRoute?
-      var canUseSavedDelay = true
-      var neuralRouteChanged = false
-      func preferredEchoDelay() -> Int? {
-        let observesNeuralRoute = session.processing.contains(.neuralEcho) && !neuralRouteChanged
-        guard let uid = session.microphoneUID, (canUseSavedDelay && !savedDelays.isEmpty) || observesNeuralRoute
-        else { return nil }
+      var routeChanged = false
+      func echoPolicy() -> (delay: Int?, neural: Bool) {
+        guard let uid = session.microphoneUID, !routeChanged,
+          !savedDelays.isEmpty || !savedStrategies.isEmpty || session.neuralEchoFallback
+        else { return (nil, false) }
         let route = MeetingEchoRoute.current(application: session.application, microphoneUID: uid)
-        if let verifiedRoute, verifiedRoute != route {
-          canUseSavedDelay = false
-          // A quiet app can have no active output stream. Wait for a known
-          // different route before disabling the neural model.
-          if route != nil { neuralRouteChanged = true }
+        if let route {
+          if let verifiedRoute, verifiedRoute != route {
+            routeChanged = true
+            return (nil, false)
+          }
+          verifiedRoute = route
         }
-        guard let route else { return nil }
-        if verifiedRoute == nil { verifiedRoute = route }
-        return canUseSavedDelay ? savedDelays[route] : nil
+        let selected = verifiedRoute.flatMap { savedStrategies[$0] }
+        let neural = selected.map { $0 == .neural } ?? session.neuralEchoFallback
+        return (route.flatMap { savedDelays[$0] }, neural)
       }
       @MainActor func transcribe(_ audio: MeetingAudioWindow, finishing: Bool) async throws -> MeetingTranscriptUpdate {
-        let delay = preferredEchoDelay()
-        let prefersClassic = verifiedRoute.flatMap { savedStrategies[$0] } == .classic
+        let (delay, neural) = echoPolicy()
         let finalWindow = finishing && phase == .finishing && audio.endSample == capture.endSample
         let update = try await transcriber.transcribeMeetingAudio(
           audio, finishing: finishing, preferredEchoDelaySamples: delay, processingSessionID: session.id,
-          allowNeuralEcho: !neuralRouteChanged && !prefersClassic, finishSpeakerTimeline: finalWindow,
+          allowNeuralEcho: neural, finishSpeakerTimeline: finalWindow,
           refinementAudio: session.refinementAudio)
         applySpeakerRevisions(update.speakerRevisions)
-        if !session.processing.isEmpty {
-          var requested = session.processing
-          if prefersClassic { requested.remove(.neuralEcho) }
+        var requested = session.processing.intersection(.speakerLabels)
+        if neural || (routeChanged && session.processing.contains(.neuralEcho)) { requested.insert(.neuralEcho) }
+        if !requested.isEmpty || processingNotice != nil {
           var available = await transcriber.meetingProcessingOptions(for: session.id)
-          if neuralRouteChanged { available.remove(.neuralEcho) }
+          if routeChanged { available.remove(.neuralEcho) }
           reportUnavailableProcessing(requested.subtracting(available))
         }
         return update
@@ -602,9 +611,9 @@ struct MeetingTranscriptView: View {
         .foregroundStyle(palette.secondaryText)
         .fixedSize(horizontal: false, vertical: true)
       HStack(spacing: 14) {
-        Toggle("Neural echo cleanup", isOn: $neuralEcho)
+        Toggle("Neural echo on untested setups", isOn: $neuralEcho)
           .disabled(!meeting.microphone)
-          .help("Allow the on-device echo model. Kbdcmd follows your saved filter choice for this setup. The model downloads on first use.")
+          .help("Use LocalVQE before testing this setup. A saved filter choice takes priority. The model downloads on first use.")
         Toggle("Label speakers", isOn: $speakerLabels)
           .help("Try numbered labels for voices from the selected app. The model downloads on first use.")
         Toggle("Refine after Stop", isOn: $meeting.refineAfterStop)

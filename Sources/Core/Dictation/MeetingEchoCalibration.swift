@@ -1,5 +1,4 @@
 import Accelerate
-@preconcurrency import CoreML
 import Foundation
 
 public enum MeetingEchoCalibration {
@@ -43,23 +42,58 @@ public enum MeetingEchoCalibration {
   ) async -> FilterComparison {
     guard !Task.isCancelled else { return .declined(.cancelled) }
     do {
-      guard let url = try await MeetingOptionalModel.neuralEcho.cachedURL() else {
+      guard let filter = try await installedNeuralFilter() else {
         return .declined(.modelNotInstalled)
       }
-      guard let evidence = evidence(from: quiet, report: report) else { return .declined(.insufficientPlayback) }
-      try Task.checkCancellation()
-      // Use the same compute policy as the standard LocalVQE profile. The
-      // separate hardware benchmark chooses compute units for speed.
-      let config = MLModelConfiguration()
-      config.computeUnits = .cpuOnly
-      let filter = try MeetingNeuralEcho(model: MLModel(contentsOf: url, configuration: config))
-      return try compareFilters(quiet: quiet, speaking: speaking, evidence: evidence,
+      return try compareFilters(quiet: quiet, speaking: speaking, report: report,
         preferredDelaySamples: preferredDelaySamples, classic: classicFilter) { audio, delay in
         try filter.clean(audio, preferredDelaySamples: delay)
       }
     } catch {
       return .declined(Task.isCancelled || error is CancellationError ? .cancelled : .modelUnavailable)
     }
+  }
+
+  public static func assessFilters(
+    quiet: MeetingAudioWindow, speaking: MeetingAudioWindow, tail: MeetingAudioWindow,
+    report: MeetingEchoDiagnostics.Report, overlapPrompt: String, tailPrompt: String,
+    precision: ParakeetEncoderPrecision, preferredDelaySamples: Int? = nil
+  ) async -> FilterAssessment {
+    do {
+      try Task.checkCancellation()
+      guard let filter = try await installedNeuralFilter() else {
+        return FilterAssessment(acoustic: .declined(.modelNotInstalled))
+      }
+      let measured = evidence(from: quiet, report: report)
+      let acoustic: FilterComparison
+      if let measured {
+        acoustic = try compareFilters(quiet: quiet, speaking: speaking, evidence: measured,
+          preferredDelaySamples: preferredDelaySamples, classic: classicFilter) { audio, delay in
+          try filter.clean(audio, preferredDelaySamples: delay)
+        }
+      } else {
+        acoustic = .declined(.insufficientPlayback)
+      }
+      try Task.checkCancellation()
+      var words: TranscriptComparison?
+      if let test = MeetingEchoWordTest(quiet: quiet, overlap: speaking, tail: tail,
+        overlapPrompt: overlapPrompt, tailPrompt: tailPrompt)
+      {
+        let delay = delayHint(preferredDelaySamples, matching: measured?.delay)
+        words = try? await test.compare(precision: precision, neuralFilter: filter, preferredDelaySamples: delay)
+      }
+      try Task.checkCancellation()
+      return FilterAssessment(acoustic: acoustic, transcript: words)
+    } catch {
+      return FilterAssessment(acoustic: .declined(Task.isCancelled || error is CancellationError ? .cancelled : .modelUnavailable))
+    }
+  }
+
+  private static func installedNeuralFilter() async throws -> MeetingNeuralEcho? {
+    guard let url = try await MeetingOptionalModel.neuralEcho.cachedURL() else { return nil }
+    guard case .echo(let filter) = try await MeetingModelLifecycle.loadModel(.neuralEcho, from: url, policy: .standard)
+    else { return nil }
+    return filter
   }
 
   static func evaluate(
@@ -97,10 +131,7 @@ public enum MeetingEchoCalibration {
     quiet: MeetingAudioWindow, speaking: MeetingAudioWindow, evidence: Evidence, preferredDelaySamples: Int?,
     classic: (MeetingAudioWindow, Int?) -> [Float], neural: (MeetingAudioWindow, Int?) throws -> [Float]?
   ) throws -> FilterComparison {
-    let delay = preferredDelaySamples.flatMap { saved in
-      MeetingEchoSuppressor.supportsPreferredDelay(saved) && abs(saved - evidence.delay) <= delayTolerance
-        ? saved : nil
-    }
+    let delay = delayHint(preferredDelaySamples, matching: evidence.delay)
     func outputs(for audio: MeetingAudioWindow) throws -> Comparison? {
       try Task.checkCancellation()
       let baseline = classic(audio, delay)
@@ -132,6 +163,13 @@ public enum MeetingEchoCalibration {
       return .declined(reason == .speechReduced ? .speechReduced : .insufficientSpeech)
     }
     return Task.isCancelled ? .declined(.cancelled) : .preferred(strategy, echoImprovementDB: improvement)
+  }
+
+  private static func delayHint(_ requested: Int?, matching measured: Int?) -> Int? {
+    guard let requested, let measured, MeetingEchoSuppressor.supportsPreferredDelay(requested),
+      abs(requested - measured) <= delayTolerance
+    else { return nil }
+    return requested
   }
 
   private struct Evidence {

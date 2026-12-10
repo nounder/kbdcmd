@@ -32,6 +32,14 @@ struct MeetingEchoCalibrationStoreTests {
     #expect(reopened.delays == [studio: 1_035])
     #expect(reopened.strategies == [studio: .neural, headphones: .classic])
     #expect(reopened.strategies[untested] == nil)
+
+    #expect(!reopened.save(for: studio))
+    #expect(reopened.strategies == [studio: .neural, headphones: .classic])
+
+    #expect(reopened.save(strategy: .classic, for: studio))
+    #expect(reopened.save(strategy: .neural, for: headphones))
+    #expect(reopened.delays == [studio: 1_035])
+    #expect(reopened.strategies == [studio: .classic, headphones: .neural])
   }
 
   @MainActor

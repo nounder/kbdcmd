@@ -557,6 +557,30 @@ public actor ParakeetTranscriber {
     return result.lines
   }
 
+  // Echo setup uses a temporary transcriber with only the models for this test.
+  // Each window represents a complete, prompted stage on the original timeline.
+  func runEchoCalibration(
+    _ windows: [MeetingAudioWindow], strategy: MeetingEchoCalibration.Strategy, preferredDelaySamples: Int?
+  ) throws -> [[MeetingTranscriptLine]] {
+    let processing = try beginReplay()
+    defer { meetingProcessing = nil }
+    let neural = strategy == .neural
+    return try windows.enumerated().map { index, window in
+      let result = try autoreleasepool {
+        try decodeMeetingAudio(window, finishing: true, preferredEchoDelaySamples: preferredDelaySamples,
+          processingSessionID: processing.sessionID, allowNeuralEcho: neural, finishSpeakerTimeline: false,
+          chunkContext: false, normalize: InverseTextNormalizer.normalize)
+      }
+      // The tail can be silent on the render track, at which point the live
+      // path also falls back to standard cleanup. The first two stages must
+      // exercise the requested filter.
+      guard result.consumedFrames == window.frameCount,
+        !neural || (index == windows.count - 1 ? processing.echo != nil : result.enhancedMicrophone)
+      else { throw DictationError.processingFailed("The selected echo filter could not process the test audio.") }
+      return result.lines
+    }
+  }
+
   func runQualityReplay(
     _ audio: MeetingQualityReplayAudio, options: MeetingProcessingOptions, preferredEchoDelaySamples: Int?,
     acousticEchoEvidence: Bool, chunkContext: Bool, refineAfterStop: Bool

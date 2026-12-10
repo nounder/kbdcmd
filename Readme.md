@@ -105,7 +105,7 @@ Use **Pause** to stop capturing both sources and keep the transcript so far. **R
 
 Turn on **Timestamps** in the title bar to show elapsed recording time beside each turn and include it in copied transcripts. Elapsed time counts only recorded audio.
 
-Before pressing **Start**, try **Neural echo cleanup** with the microphone on, or **Label speakers** to group voices from the selected app as Speaker 1, Speaker 2, and so on. Either can run on its own. Kbdcmd downloads the selected models on first use and runs them locally. Text appears while the speaker model processes the latest words. **Stop** settles any remaining labels before saving. The transcript uses **Speaker** for uncertain sections. If an optional model fails to load, the meeting can continue with standard processing.
+Before pressing **Start**, enable **Neural echo on untested setups** to use LocalVQE before calibrating your microphone and speakers. Enable **Label speakers** to group voices from the selected app as Speaker 1, Speaker 2, and so on. The options can run independently. Kbdcmd downloads models on first use and runs them locally. Text appears while the speaker model processes the latest words. **Stop** settles any remaining labels before saving. The transcript uses **Speaker** for uncertain sections. If an optional model fails to load, the meeting can continue with standard processing.
 
 Enable **Refine after Stop** before starting a meeting to check difficult joins in the transcript. Kbdcmd temporarily keeps cleaned audio on this Mac and uses the existing Parakeet model after **Stop**. The live transcript stays available to copy during this step. **Cancel refinement** saves the live transcript. Kbdcmd discards temporary audio when refinement finishes or is canceled.
 
@@ -113,7 +113,7 @@ Under **Settings → Meeting Transcript**, manage **LocalVQE** for echo cleanup 
 
 **Test performance** compares compute settings for Parakeet and the enabled meeting models using locally generated speech. Run it while Kbdcmd is idle after downloading those models. The settings show the measured load and replay times and save the selected profile for meetings with that model combination. **Use defaults** clears an optimized profile.
 
-**Test echo setup…** measures playback leaking into the microphone for the current audio route. When LocalVQE is installed, the test also compares it with standard cleanup using the same recording. Automatic cleanup choices apply to that microphone and output setup when **Neural echo cleanup** is enabled.
+**Test echo setup…** compares standard cleanup and installed LocalVQE on the same captured audio. Stay quiet during playback, read the first prompt over playback, then pause playback and read the second prompt. The test compares false **You** words and words retained in both prompts, alongside echo measurements. Kbdcmd automatically uses a saved filter for the verified microphone and output setup. An inconclusive test preserves the previous choice.
 
 ### Command line
 

@@ -110,6 +110,82 @@ struct MeetingEchoCalibrationTests {
     #expect(outcome == .declined(.speechReduced))
   }
 
+  @Test func transcriptComparisonSelectsFewerFalseWordsWhenBothRepliesSurvive() throws {
+    let test = try #require(wordTest())
+    let standard = [[turn([("stray", 2)])], [turn([("blue", 9), ("folder", 9.2)])],
+      [turn([("red", 17), ("folder", 17.2)])]]
+    let neural = [[], standard[1], standard[2]]
+    let words = try #require(try test.compare(standard: standard, neural: neural))
+    let assessment = MeetingEchoCalibration.FilterAssessment(acoustic: .declined(.noImprovement), transcript: words)
+    #expect(words.standard.falseYouWords == 1)
+    #expect(words.neural.falseYouWords == 0)
+    #expect(words.neural.overlapWords == 2)
+    #expect(words.neural.tailWords == 2)
+    #expect(assessment.selectedStrategy == .neural)
+    #expect(assessment.selectedByTranscript)
+  }
+
+  @Test func cleanSilenceCannotConcealMissingOverlapOrTailWords() throws {
+    let test = try #require(wordTest())
+    let standard = [[turn([("stray", 2)])], [turn([("blue", 9), ("folder", 9.2)])],
+      [turn([("red", 17), ("folder", 17.2)])]]
+    // Neither word from outside its prompted playback interval earns credit.
+    let neural = [[], [turn([("blue", 9), ("folder", 13)])], [turn([("red", 14.5), ("folder", 17.2)])]]
+    let words = try #require(try test.compare(standard: standard, neural: neural))
+    let assessment = MeetingEchoCalibration.FilterAssessment(acoustic: .preferred(.neural, echoImprovementDB: 8), transcript: words)
+    #expect(words.neural.overlapWords == 1)
+    #expect(words.neural.tailWords == 1)
+    #expect(assessment.selectedStrategy == nil)
+    #expect(!assessment.selectedByTranscript)
+  }
+
+  @Test func retainsAcousticSelectionWhenPromptCouldNotBeCompared() throws {
+    let test = try #require(wordTest())
+    let words = try #require(try test.compare(standard: [[], [], []], neural: [[], [], []]))
+    let assessment = MeetingEchoCalibration.FilterAssessment(acoustic: .preferred(.classic, echoImprovementDB: 4), transcript: words)
+    #expect(assessment.selectedStrategy == .classic)
+    #expect(!assessment.selectedByTranscript)
+  }
+
+  @Test func requiresPlaybackToStopForTheTailReply() {
+    #expect(wordTest(tailPlayback: 0..<7) == nil)
+    #expect(wordTest(tailPlayback: 0..<0) == nil)
+  }
+
+  @Test func usesRetainedPlaybackWhenTheAppStopsEmittingPacketsAtTheTailBoundary() {
+    let tail = wordWindow(start: 14, duration: 7, playback: 0..<0,
+      playbackHistory: Array(repeating: 0.02, count: rate / 4), playbackPackets: 0)
+    let test = MeetingEchoWordTest(quiet: wordWindow(start: 0, duration: 8, playback: 0..<8),
+      overlap: wordWindow(start: 8, duration: 6, playback: 0..<6), tail: tail,
+      overlapPrompt: "Blue folder", tailPrompt: "Red folder")
+    #expect(test != nil)
+  }
+
+  private func wordTest(tailPlayback: Range<Int> = 0..<2) -> MeetingEchoWordTest? {
+    MeetingEchoWordTest(quiet: wordWindow(start: 0, duration: 8, playback: 0..<8),
+      overlap: wordWindow(start: 8, duration: 6, playback: 0..<3),
+      tail: wordWindow(start: 14, duration: 7, playback: tailPlayback),
+      overlapPrompt: "Blue folder", tailPrompt: "Red folder")
+  }
+
+  private func wordWindow(
+    start: Int, duration: Int, playback: Range<Int>, playbackHistory: [Float] = [], playbackPackets: Int = 1
+  ) -> MeetingAudioWindow {
+    let count = duration * rate
+    let audible = (playback.lowerBound * rate)..<(playback.upperBound * rate)
+    let render: [Float] = (0..<count).map { audible.contains($0) ? 0.02 : 0 }
+    return MeetingAudioWindow(tracks: [.call: render, .microphone: [Float](repeating: 0, count: count)],
+      playbackHistory: playbackHistory, microphoneHistory: [],
+      coverage: [.call: .init(packetCount: playbackPackets, gapFrames: 0)], captureStartSample: start * rate,
+      bufferStartSample: start * rate, frameCount: count, revision: 0)
+  }
+
+  private func turn(_ words: [(String, Double)]) -> MeetingTranscriptLine {
+    .init(source: .microphone, text: words.map(\.0).joined(separator: " "), encoderFrame: 0, lastEncoderFrame: 0,
+      timedWords: words.map { .init(text: $0.0, startSample: Int($0.1 * Double(rate)),
+        endSample: Int(($0.1 + 0.1) * Double(rate))) })
+  }
+
   private func makeWindow(seconds: Int, localLevel: Float, includesEcho: Bool = true) -> MeetingAudioWindow {
     let playback = signal(count: seconds * rate, seed: 1)
     let local = signal(count: seconds * rate, seed: 2)

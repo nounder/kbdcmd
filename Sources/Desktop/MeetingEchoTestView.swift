@@ -44,8 +44,8 @@ struct MeetingEchoTestView: View {
     switch test.phase {
     case .idle:
       VStack(alignment: .leading, spacing: 8) {
-        Text("Play a video or other speech in \(appName), then start the test. Stay quiet until prompted to speak.")
-        Text("Kbdcmd can save a delay and, when LocalVQE is installed, a filter choice for this setup. It discards the test audio.")
+        Text("Play speech in \(appName), then start the test. You’ll read two short prompts and pause playback for the second.")
+        Text("Kbdcmd saves a filter choice for this microphone and speaker when the test finds a clear result. Test audio is discarded.")
           .foregroundStyle(Color.primary.opacity(0.8))
       }
       .fixedSize(horizontal: false, vertical: true)
@@ -53,19 +53,32 @@ struct MeetingEchoTestView: View {
       progressMessage("Opening audio capture…")
     case .capturing(let stage, let remaining):
       VStack(alignment: .leading, spacing: 6) {
-        Text(stage == .quiet ? "Stay quiet" : "Speak now").fontWeight(.semibold)
-        Text(stage == .quiet ? "Keep speech playing in \(appName)."
-          : "Say a sentence, pause briefly, then add a short reply as \(appName) keeps playing.")
-          .foregroundStyle(Color.primary.opacity(0.8))
+        let guidance = stageGuidance(stage)
+        Text(guidance.title).fontWeight(.semibold)
+        Text(guidance.detail).foregroundStyle(Color.primary.opacity(0.8))
+        if let prompt = stage.prompt {
+          Text(prompt).font(.title3.weight(.semibold))
+        }
         ProgressView(value: Double(stage.duration - remaining), total: Double(stage.duration)) {
           Text("\(remaining) s remaining").monospacedDigit()
         }
-        .accessibilityLabel(stage == .quiet ? "Quiet phase" : "Speaking phase")
+        .accessibilityLabel(guidance.title)
       }
     case .analyzing:
       progressMessage("Comparing echo filters…")
     case .cancelling:
       progressMessage("Closing audio capture…")
+    }
+  }
+
+  private func stageGuidance(_ stage: MeetingEchoTest.Stage) -> (title: String, detail: String) {
+    switch stage {
+    case .quiet:
+      return ("Stay quiet", "Keep speech playing in \(appName).")
+    case .speaking:
+      return ("Speak over playback", "Keep \(appName) playing. Read the prompt and pause briefly before “Thanks.”")
+    case .tail:
+      return ("Pause playback, then speak", "Pause \(appName) now and read the prompt as soon as playback stops.")
     }
   }
 
@@ -170,20 +183,28 @@ private struct MeetingEchoTestResults: View {
   }
 
   private var filterResult: (title: String, detail: String) {
-    switch result.comparison {
-    case .preferred(let winner, let improvement):
-      let title = winner == .neural ? "Neural echo cleanup performed better" : "Standard echo cleanup performed better"
-      let measure = "The filter reduced measured echo by \(decimal(improvement)) dB and preserved speech in this test."
-      let application: String
-      if result.filterSaved {
-        application = winner == .neural
-          ? "Kbdcmd will use this choice on this setup when Neural echo cleanup is enabled."
-          : "Kbdcmd will use standard cleanup on this setup."
+    if let winner = result.assessment.selectedStrategy {
+      let filter = winner == .neural ? "Neural cleanup" : "Standard cleanup"
+      let basis: String
+      if result.assessment.selectedByTranscript, let scores = result.assessment.transcript {
+        basis = scores.standard.falseYouWords != scores.neural.falseYouWords
+          ? "Preserved both prompts and produced fewer false You words."
+          : "Preserved more of the prompted speech with the same false You count."
+      } else if case .preferred(_, let improvement) = result.assessment.acoustic {
+        basis = "Reduced measured echo by \(decimal(improvement)) dB and passed the speech check."
       } else {
-        application = result.routeVerified ? "Kbdcmd could not save this choice."
-          : "Keep playback on one identifiable speaker to save a choice."
+        basis = "Passed the speech check."
       }
-      return (title, "\(measure) \(application)")
+      if result.filterSaved {
+        return ("\(filter) saved", "\(basis) Kbdcmd will use it automatically on this setup.")
+      }
+      let detail = result.routeVerified ? "Kbdcmd could not save the choice."
+        : "Keep audio on the same speaker throughout the test to save the choice."
+      return ("\(filter) performed better", "\(basis) \(detail)")
+    }
+    switch result.assessment.acoustic {
+    case .preferred:
+      return ("Filter comparison inconclusive", "Read both prompts again so the test can check that each reply is retained.")
     case .declined(.modelNotInstalled):
       return ("Filter comparison unavailable", "Download LocalVQE in Settings to compare filters.")
     case .declined(.modelUnavailable):
@@ -201,6 +222,17 @@ private struct MeetingEchoTestResults: View {
     case .declined(.cancelled):
       return ("Filter comparison interrupted", "Start a new test to compare the filters.")
     }
+  }
+
+  private var wordMeasurements: [(label: String, standard: String, neural: String)] {
+    guard let scores = result.assessment.transcript else { return [] }
+    return [
+      ("False You words", "\(scores.standard.falseYouWords)", "\(scores.neural.falseYouWords)"),
+      ("Words over playback", "\(scores.standard.overlapWords) of \(scores.overlapTotalWords)",
+        "\(scores.neural.overlapWords) of \(scores.overlapTotalWords)"),
+      ("Words after playback", "\(scores.standard.tailWords) of \(scores.tailTotalWords)",
+        "\(scores.neural.tailWords) of \(scores.tailTotalWords)"),
+    ]
   }
 
   private var measurements: [Measurement] {
@@ -248,13 +280,32 @@ private struct MeetingEchoTestResults: View {
         Text(filterResult.detail).foregroundStyle(Color.primary.opacity(0.8))
       }
       .fixedSize(horizontal: false, vertical: true)
-      if !measurements.isEmpty { rows(measurements) }
-      Divider()
-      rows(tracks)
-      Divider()
-      VStack(alignment: .leading, spacing: 4) {
-        Text(calibrationTitle).fontWeight(.semibold)
-        Text(calibrationDetail).foregroundStyle(Color.primary.opacity(0.8))
+      if !wordMeasurements.isEmpty {
+        Grid(alignment: .trailing, horizontalSpacing: 12, verticalSpacing: 5) {
+          GridRow {
+            Color.clear.frame(height: 1)
+            Text("Standard").fontWeight(.semibold)
+            Text("Neural").fontWeight(.semibold)
+          }
+          ForEach(wordMeasurements, id: \.label) { row in
+            GridRow {
+              Text(row.label).frame(maxWidth: .infinity, alignment: .leading).gridColumnAlignment(.leading)
+              Text(row.standard).monospacedDigit()
+              Text(row.neural).monospacedDigit()
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("\(row.label), standard \(row.standard), neural \(row.neural)")
+          }
+        }
+        .font(.caption)
+      }
+      DisclosureGroup("Audio diagnostics") {
+        VStack(alignment: .leading, spacing: 9) {
+          rows(measurements + tracks)
+          Text(calibrationTitle).fontWeight(.semibold)
+          Text(calibrationDetail).foregroundStyle(Color.primary.opacity(0.8))
+        }
+        .padding(.top, 8)
       }
       .fixedSize(horizontal: false, vertical: true)
     }
@@ -266,6 +317,10 @@ private struct MeetingEchoTestResults: View {
     if let microphoneName { lines.append(microphoneName) }
     lines.append(headline)
     lines += [filterResult.title, filterResult.detail]
+    if !wordMeasurements.isEmpty {
+      lines.append("Transcript comparison\tStandard\tNeural")
+      lines += wordMeasurements.map { "\($0.label)\t\($0.standard)\t\($0.neural)" }
+    }
     lines += (measurements + tracks).map { "\($0.label)\t\($0.value)" }
     lines += [calibrationTitle, calibrationDetail]
     return lines.joined(separator: "\n")
