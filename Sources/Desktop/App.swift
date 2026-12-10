@@ -213,6 +213,7 @@ private struct MenuBarContent: View {
 struct KbdcmdApp: App {
   @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
   private let settingsWindow = SettingsWindowPresentation()
+  private let archivedTranscriptWindow = ArchivedMeetingTranscriptWindow()
 
   var body: some Scene {
     MenuBarExtra {
@@ -224,7 +225,7 @@ struct KbdcmdApp: App {
     }
 
     Settings {
-      SettingsView(meeting: appDelegate.meeting)
+      SettingsView(meeting: appDelegate.meeting, archivedTranscriptWindow: archivedTranscriptWindow)
         .background(SettingsWindowReader(presentation: settingsWindow))
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
     }

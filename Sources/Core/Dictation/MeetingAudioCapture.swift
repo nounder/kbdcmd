@@ -175,6 +175,8 @@ struct MeetingAudioBuffer {
 }
 
 public final class MeetingAudioCapture: NSObject, SCStreamOutput, SCStreamDelegate {
+  public static var sampleRate: Int { MeetingAudioBuffer.sampleRate }
+
   private struct AudioLevel {
     var energy: Float = 0
     var frames = 0

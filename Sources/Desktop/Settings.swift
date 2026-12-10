@@ -266,6 +266,7 @@ struct SettingsView: View {
   }
 
   private let meeting: MeetingTranscription
+  private let archivedTranscriptWindow: ArchivedMeetingTranscriptWindow
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.displayScale) private var displayScale
   @ObservedObject private var settings = SettingsStore.shared
@@ -285,8 +286,9 @@ struct SettingsView: View {
 
   private var palette: DesktopWindowPalette { DesktopWindowPalette(colorScheme: colorScheme) }
 
-  init(meeting: MeetingTranscription) {
+  init(meeting: MeetingTranscription, archivedTranscriptWindow: ArchivedMeetingTranscriptWindow) {
     self.meeting = meeting
+    self.archivedTranscriptWindow = archivedTranscriptWindow
     _meetingOptionsLocked = State(initialValue: meeting.phase != .idle)
   }
 
@@ -673,6 +675,8 @@ struct SettingsView: View {
       modelRow(.meeting(.speakerDiarization))
       rowDivider
       meetingModelUnloadRow(.speakerDiarization)
+      rowDivider
+      MeetingTranscriptArchiveList(meeting: meeting, archivedTranscriptWindow: archivedTranscriptWindow)
     }
   }
 

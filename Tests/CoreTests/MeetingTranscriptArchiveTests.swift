@@ -1,0 +1,186 @@
+import Foundation
+import Testing
+
+@testable import Core
+
+struct MeetingTranscriptArchiveTests {
+  private let start = Date(timeIntervalSince1970: 1_700_000_000.25)
+
+  @Test func persistsMetadataAndExactExportBytesAcrossReopening() async throws {
+    let directory = archiveDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let archive = MeetingTranscriptArchive(directory: directory)
+    let id = UUID()
+    let text = "00:02 Speaker 1: Zażółć gęślą jaźń.\n\n00:04 You: Thanks ☕️.\n"
+    let saved = try await archive.save(id: id, applicationName: "Brave Browser", startedAt: start,
+      duration: 96.75, text: text)
+    #expect(saved?.id == id)
+
+    let reopened = MeetingTranscriptArchive(directory: directory)
+    let entries = try await reopened.entries()
+    #expect(entries.count == 1)
+    let record = try #require(entries.first)
+    #expect(record.id == id)
+    #expect(record.applicationName == "Brave Browser")
+    #expect(record.startedAt == start)
+    #expect(record.duration == 96.75)
+    #expect(record.byteCount == text.utf8.count)
+    #expect(try await reopened.textData(for: record) == Data(text.utf8))
+
+    let session = directory.appendingPathComponent(id.uuidString)
+    let paths = [directory, session, session.appendingPathComponent("metadata.json"),
+      session.appendingPathComponent("transcript.txt")]
+    for path in paths {
+      let attributes = try FileManager.default.attributesOfItem(atPath: path.path)
+      let permissions = try #require(attributes[.posixPermissions] as? Int)
+      #expect(permissions & 0o077 == 0)
+    }
+  }
+
+  @Test func listsNewestFirstAndDeduplicatesRetriedSession() async throws {
+    let directory = archiveDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let archive = MeetingTranscriptArchive(directory: directory)
+    let newer = UUID()
+    let older = UUID()
+    let newerStart = start.addingTimeInterval(120)
+    let latest = "Speaker: The newer discussion."
+    _ = try await archive.save(id: newer, applicationName: "Brave Browser", startedAt: newerStart,
+      duration: 14, text: latest)
+    _ = try await archive.save(id: older, applicationName: "Zoom", startedAt: start,
+      duration: 28, text: "Speaker: The earlier discussion.")
+
+    let reopened = MeetingTranscriptArchive(directory: directory)
+    let retried = try await reopened.save(id: newer, applicationName: "Brave Browser", startedAt: newerStart,
+      duration: 14, text: latest)
+    #expect(retried?.id == newer)
+    await #expect(throws: (any Error).self) {
+      try await reopened.save(id: newer, applicationName: "Brave Browser", startedAt: newerStart,
+        duration: 14, text: "Speaker: The older discussion.")
+    }
+    let entries = try await reopened.entries()
+    #expect(entries.map(\.id) == [newer, older])
+    let record = try #require(entries.first)
+    #expect(try await reopened.textData(for: record) == Data(latest.utf8))
+  }
+
+  @Test func skipsIncompleteAndMalformedEntries() async throws {
+    let directory = archiveDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let archive = MeetingTranscriptArchive(directory: directory)
+    let intact = UUID()
+    let missingBody = UUID()
+    let damagedMetadata = UUID()
+    for (offset, id) in [intact, missingBody, damagedMetadata].enumerated() {
+      _ = try await archive.save(id: id, applicationName: "Brave Browser",
+        startedAt: start.addingTimeInterval(Double(offset)), duration: 20, text: "Speaker: Recorded text.")
+    }
+    let body = directory.appendingPathComponent(missingBody.uuidString).appendingPathComponent("transcript.txt")
+    try FileManager.default.removeItem(at: body)
+    let metadata = directory.appendingPathComponent(damagedMetadata.uuidString).appendingPathComponent("metadata.json")
+    try Data("{ malformed".utf8).write(to: metadata, options: .atomic)
+
+    let reopened = MeetingTranscriptArchive(directory: directory)
+    let visible = try await reopened.entries()
+    #expect(visible.map(\.id) == [intact])
+    let record = try #require(visible.first)
+    #expect(try await reopened.textData(for: record) == Data("Speaker: Recorded text.".utf8))
+  }
+
+  @Test func deletionRemovesOnlyTheSelectedTranscriptAndCanBeRetriedAfterReopening() async throws {
+    let manager = FileManager.default
+    let directory = archiveDirectory()
+    defer { try? manager.removeItem(at: directory) }
+    let archive = MeetingTranscriptArchive(directory: directory)
+    let removed = try await archive.save(id: UUID(), applicationName: "Brave Browser", startedAt: start,
+      duration: 20, text: "Speaker: Remove this one.")
+    let keptText = "Speaker: Keep this café transcript."
+    let kept = try await archive.save(id: UUID(), applicationName: "Zoom", startedAt: start.addingTimeInterval(60),
+      duration: 12, text: keptText)
+    let selected = try #require(removed)
+    let remaining = try #require(kept)
+    let selectedDirectory = directory.appendingPathComponent(selected.id.uuidString)
+
+    try await archive.delete(selected)
+
+    #expect(!manager.fileExists(atPath: selectedDirectory.path))
+    #expect(try manager.contentsOfDirectory(atPath: directory.path) == [remaining.id.uuidString])
+    #expect(try await archive.entries() == [remaining])
+    let reopened = MeetingTranscriptArchive(directory: directory)
+    try await reopened.delete(selected)
+    #expect(try await reopened.entries() == [remaining])
+    #expect(try await reopened.textData(for: remaining) == Data(keptText.utf8))
+    await #expect(throws: (any Error).self) { try await reopened.textData(for: selected) }
+  }
+
+  @Test func deletionRefusesStaleMetadataAndPreservesUnrelatedFiles() async throws {
+    let directory = archiveDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let archive = MeetingTranscriptArchive(directory: directory)
+    let text = "Speaker: Recorded text."
+    let saved = try await archive.save(id: UUID(), applicationName: "Brave Browser", startedAt: start,
+      duration: 12, text: text)
+    let record = try #require(saved)
+    let stale = MeetingTranscriptArchive.Entry(id: record.id, applicationName: record.applicationName,
+      startedAt: record.startedAt, duration: record.duration + 1, byteCount: record.byteCount)
+
+    await #expect(throws: (any Error).self) { try await archive.delete(stale) }
+    #expect(try await archive.entries() == [record])
+    #expect(try await archive.textData(for: record) == Data(text.utf8))
+
+    let notes = directory.appendingPathComponent(record.id.uuidString).appendingPathComponent("notes.txt")
+    let notesData = Data("Unrelated notes.".utf8)
+    try notesData.write(to: notes)
+
+    await #expect(throws: (any Error).self) { try await archive.delete(record) }
+    #expect(try await archive.entries() == [record])
+    #expect(try await archive.textData(for: record) == Data(text.utf8))
+    #expect(try Data(contentsOf: notes) == notesData)
+  }
+
+  @Test(arguments: ["", " \n\t\r\n"])
+  func blankTranscriptLeavesArchiveEmpty(_ text: String) async throws {
+    let directory = archiveDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let archive = MeetingTranscriptArchive(directory: directory)
+
+    let saved = try await archive.save(id: UUID(), applicationName: "Brave Browser", startedAt: start,
+      duration: 20, text: text)
+
+    #expect(saved == nil)
+    #expect(try await archive.entries().isEmpty)
+    #expect(!FileManager.default.fileExists(atPath: directory.path))
+  }
+
+  @Test func refusesToExportOrDeleteLinkedTranscript() async throws {
+    let manager = FileManager.default
+    let root = archiveDirectory()
+    try manager.createDirectory(at: root, withIntermediateDirectories: false)
+    defer { try? manager.removeItem(at: root) }
+    let directory = root.appendingPathComponent("archive", isDirectory: true)
+    let archive = MeetingTranscriptArchive(directory: directory)
+    let id = UUID()
+    let saved = try await archive.save(id: id, applicationName: "Brave Browser", startedAt: start,
+      duration: 12, text: "Speaker: Recorded text.")
+    let record = try #require(saved)
+    let outside = root.appendingPathComponent("external.txt")
+    let externalBytes = Data("Speaker: External text.".utf8)
+    #expect(externalBytes.count == record.byteCount)
+    try externalBytes.write(to: outside)
+
+    let body = directory.appendingPathComponent(id.uuidString).appendingPathComponent("transcript.txt")
+    try manager.removeItem(at: body)
+    try manager.createSymbolicLink(at: body, withDestinationURL: outside)
+
+    #expect(try await archive.entries().isEmpty)
+    await #expect(throws: (any Error).self) { try await archive.textData(for: record) }
+    await #expect(throws: (any Error).self) { try await archive.delete(record) }
+    #expect(try manager.destinationOfSymbolicLink(atPath: body.path) == outside.path)
+    #expect(try Data(contentsOf: outside) == externalBytes)
+  }
+
+  private func archiveDirectory() -> URL {
+    FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+      .appendingPathComponent("kbdcmd-transcripts-\(UUID().uuidString)", isDirectory: true)
+  }
+}

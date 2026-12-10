@@ -7,6 +7,18 @@ enum MeetingTranscriptPreferences {
   static let speakerLabelsKey = "meetingTranscript.speakerLabels"
 }
 
+enum MeetingTranscriptStyle {
+  static let horizontalPadding: CGFloat = 15
+  static let verticalPadding: CGFloat = 12
+  static let rowSpacing: CGFloat = 10
+  static let timestampSpacing: CGFloat = 9
+  static let timestampGlyphWidth: CGFloat = 7
+
+  static func timestampWidth(for length: Int, glyphWidth: CGFloat = timestampGlyphWidth) -> CGFloat {
+    glyphWidth * CGFloat(length) + 4
+  }
+}
+
 @MainActor
 final class MeetingTranscription: ObservableObject {
   private static let timestampsKey = "meetingTranscript.showTimestamps"
@@ -36,9 +48,12 @@ final class MeetingTranscription: ObservableObject {
   private struct Session {
     let id = UUID()
     let application: NSRunningApplication
+    let applicationName: String
     let microphoneUID: String?
     let precision: ParakeetEncoderPrecision
     let processing: MeetingProcessingOptions
+    var startedAt: Date?
+    var stopRequested = false
   }
 
   @Published private(set) var phase: Phase = .idle
@@ -47,6 +62,7 @@ final class MeetingTranscription: ObservableObject {
   @Published private(set) var error: String?
   @Published private(set) var processingNotice: String?
   @Published private(set) var preparingProcessing = false
+  @Published private(set) var lastArchivedTranscriptID: UUID?
   @Published var microphone = true
   @Published var selectedApplication: NSRunningApplication?
   @Published var showsTimestamps = UserDefaults.standard.bool(forKey: MeetingTranscription.timestampsKey) {
@@ -54,6 +70,7 @@ final class MeetingTranscription: ObservableObject {
   }
   let meters = MeetingAudioMeters()
   let echoTest = MeetingEchoTest()
+  let archive: MeetingTranscriptArchive
 
   private var task: Task<Void, Never>?
   private var meterTask: Task<Void, Never>?
@@ -61,6 +78,10 @@ final class MeetingTranscription: ObservableObject {
   private var capture: MeetingAudioCapture?
   private var captureStopTask: Task<Void, Never>?
   private var resumeAtSample = 0
+
+  init(archive: MeetingTranscriptArchive = .shared) {
+    self.archive = archive
+  }
 
   var hasTranscript: Bool { !committed.isEmpty || !preview.isEmpty }
   var activeApplicationName: String? { session?.application.localizedName }
@@ -113,7 +134,8 @@ final class MeetingTranscription: ObservableObject {
         processing.insert(.speakerLabels)
       }
       beginCapture(Session(
-        application: application, microphoneUID: microphoneUID, precision: DictationSettings.encoderPrecision,
+        application: application, applicationName: application.localizedName ?? "Unnamed app",
+        microphoneUID: microphoneUID, precision: DictationSettings.encoderPrecision,
         processing: processing),
         resuming: false)
     } catch {
@@ -202,6 +224,9 @@ final class MeetingTranscription: ObservableObject {
         }
         return update
       }
+      var captureStarted = false
+      var shouldDrain = false
+      var captureError: String?
       await transcriber.setMeetingActive(true)
       do {
         try Task.checkCancellation()
@@ -213,17 +238,22 @@ final class MeetingTranscription: ObservableObject {
           reportUnavailableProcessing(session.processing.subtracting(available))
         }
         try Task.checkCancellation()
+        guard phase != .finishing else { throw CancellationError() }
         try await capture.start(
           application: session.application, microphoneUID: session.microphoneUID)
         try Task.checkCancellation()
+        captureStarted = true
 
         if !resuming {
+          self.session?.startedAt = Date().addingTimeInterval(-Self.duration(through: capture.endSample))
           UserDefaults.standard.set(Self.applicationIdentity(session.application), forKey: Self.lastApplicationKey)
         }
         previousTranscript = nil
         preview = []
-        phase = .transcribing
-        startMeters(capture)
+        if phase != .finishing {
+          phase = .transcribing
+          startMeters(capture)
+        }
         var previousRevision: UInt?
         var microphoneFailure: String?
         while phase == .transcribing && !session.application.isTerminated {
@@ -253,26 +283,35 @@ final class MeetingTranscription: ObservableObject {
 
         let captureFailure = phase == .transcribing ? capture.failure : nil
         if phase == .transcribing { phase = .finishing }
-        stopCapture()
-        await captureStopTask?.value
-        var audio = capture.snapshot(finishing: true)
-        while audio.frameCount > 0 {
-          let update = try await transcribe(audio, finishing: true)
-          capture.consume(update.consumedFrames)
-          append(update.lines)
-          preview = []
-          audio = capture.snapshot(finishing: true)
-        }
-        error = microphoneFailure ?? captureFailure
+        shouldDrain = true
+        captureError = microphoneFailure ?? captureFailure
       } catch is CancellationError {
-        stopCapture()
-        await captureStopTask?.value
+        shouldDrain = resuming && phase == .finishing && !Task.isCancelled
       } catch {
-        stopCapture()
-        await captureStopTask?.value
-        self.error = error.localizedDescription
-        append(preview)
+        shouldDrain = resuming && !captureStarted && phase == .finishing
+        captureError = error.localizedDescription
+        if !shouldDrain { append(preview) }
       }
+
+      stopCapture()
+      await captureStopTask?.value
+      if shouldDrain {
+        do {
+          var audio = capture.snapshot(finishing: true)
+          while audio.frameCount > 0 {
+            let update = try await transcribe(audio, finishing: true)
+            capture.consume(update.consumedFrames)
+            append(update.lines)
+            preview = []
+            audio = capture.snapshot(finishing: true)
+          }
+        } catch is CancellationError {
+        } catch {
+          captureError = error.localizedDescription
+          append(preview)
+        }
+      }
+      error = captureError
       await transcriber.setMeetingActive(false)
       preparingProcessing = false
       preview = []
@@ -283,10 +322,8 @@ final class MeetingTranscription: ObservableObject {
         resumeAtSample = capture.endSample
         phase = .paused
       } else {
-        await transcriber.endMeetingProcessing(sessionID: session.id)
-        self.session = nil
-        phase = .idle
         if let previousTranscript { committed = previousTranscript }
+        await finishSession(id: session.id, endingAtSample: capture.endSample)
       }
     }
   }
@@ -300,12 +337,13 @@ final class MeetingTranscription: ObservableObject {
   }
 
   func stop() {
+    if phase.canStop { session?.stopRequested = true }
     switch phase {
-    case .preparing, .resuming:
+    case .preparing:
       capture?.stopAcceptingAudio()
       phase = .finishing
       task?.cancel()
-    case .transcribing:
+    case .transcribing, .resuming:
       phase = .finishing
       stopCapture()
     case .pausing:
@@ -314,13 +352,32 @@ final class MeetingTranscription: ObservableObject {
       guard let session else { return }
       phase = .finishing
       Task {
-        await ParakeetTranscriber.shared.endMeetingProcessing(sessionID: session.id)
-        self.session = nil
-        phase = .idle
+        await finishSession(id: session.id, endingAtSample: resumeAtSample)
       }
     case .idle, .finishing:
       break
     }
+  }
+
+  private func finishSession(id: UUID, endingAtSample: Int) async {
+    guard let session, session.id == id else { return }
+    await ParakeetTranscriber.shared.endMeetingProcessing(sessionID: id)
+    if session.stopRequested, let startedAt = session.startedAt, !committed.isEmpty {
+      do {
+        let duration = Self.duration(through: endingAtSample)
+        let text = Self.plainText(committed, includingTimestamps: true)
+        if let entry = try await archive.save(
+          id: id, applicationName: session.applicationName, startedAt: startedAt, duration: duration, text: text)
+        {
+          lastArchivedTranscriptID = entry.id
+        }
+      } catch {
+        let failure = "Couldn’t save the transcript. \(error.localizedDescription) Use Copy Transcript to keep a copy."
+        self.error = [self.error, failure].compactMap { $0 }.joined(separator: "\n")
+      }
+    }
+    self.session = nil
+    phase = .idle
   }
 
   private func stopCapture() {
@@ -346,10 +403,17 @@ final class MeetingTranscription: ObservableObject {
 
   func copy() {
     guard hasTranscript else { return }
-    let text = (committed + preview).map { $0.plainText(includingTimestamp: showsTimestamps) }
-      .joined(separator: "\n\n")
+    let text = Self.plainText(committed + preview, includingTimestamps: showsTimestamps)
     NSPasteboard.general.clearContents()
     NSPasteboard.general.setString(text, forType: .string)
+  }
+
+  private static func plainText(_ lines: [MeetingTranscriptLine], includingTimestamps: Bool) -> String {
+    lines.map { $0.plainText(includingTimestamp: includingTimestamps) }.joined(separator: "\n\n")
+  }
+
+  private static func duration(through sample: Int) -> TimeInterval {
+    Double(sample) / Double(MeetingAudioCapture.sampleRate)
   }
 
   private func append(_ lines: [MeetingTranscriptLine]) {
@@ -392,7 +456,7 @@ struct MeetingTranscriptView: View {
   @State private var echoTestTarget: EchoTestTarget?
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.displayScale) private var displayScale
-  @ScaledMetric(relativeTo: .caption) private var timestampGlyphWidth = 7.0
+  @ScaledMetric(relativeTo: .caption) private var timestampGlyphWidth = MeetingTranscriptStyle.timestampGlyphWidth
 
   private var palette: DesktopWindowPalette { DesktopWindowPalette(colorScheme: colorScheme) }
 
@@ -510,15 +574,15 @@ struct MeetingTranscriptView: View {
   private var transcript: some View {
     if meeting.hasTranscript {
       ScrollView {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: MeetingTranscriptStyle.rowSpacing) {
           transcriptSection(meeting.committed)
           transcriptSection(meeting.preview)
             .foregroundStyle(Color.primary.opacity(0.8))
         }
         .textSelection(.enabled)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 15)
-        .padding(.vertical, 12)
+        .padding(.horizontal, MeetingTranscriptStyle.horizontalPadding)
+        .padding(.vertical, MeetingTranscriptStyle.verticalPadding)
       }
       .defaultScrollAnchor(.bottom, for: .sizeChanges)
       .frame(maxHeight: .infinity)
@@ -544,11 +608,11 @@ struct MeetingTranscriptView: View {
   private func transcriptRows(_ lines: [MeetingTranscriptLine]) -> some View {
     let timestampLength = max(
       meeting.committed.last?.timestamp.count ?? 5, meeting.preview.last?.timestamp.count ?? 5)
-    let timeWidth = timestampGlyphWidth * CGFloat(timestampLength) + 4
-    return LazyVStack(alignment: .leading, spacing: 10) {
+    let timeWidth = MeetingTranscriptStyle.timestampWidth(for: timestampLength, glyphWidth: timestampGlyphWidth)
+    return LazyVStack(alignment: .leading, spacing: MeetingTranscriptStyle.rowSpacing) {
       ForEach(lines.indices, id: \.self) { index in
         let line = lines[index]
-        HStack(alignment: .firstTextBaseline, spacing: 9) {
+        HStack(alignment: .firstTextBaseline, spacing: MeetingTranscriptStyle.timestampSpacing) {
           Text(line.timestamp)
             .font(.caption.monospacedDigit())
             .foregroundStyle(palette.secondaryText)
@@ -665,7 +729,7 @@ private struct MeetingWaveforms: View {
   }
 }
 
-private extension MeetingAudioSource {
+extension MeetingAudioSource {
   func tint(in colorScheme: ColorScheme) -> Color {
     switch (self, colorScheme) {
     case (.call, .dark): return Color(red: 0.62, green: 0.77, blue: 1)
