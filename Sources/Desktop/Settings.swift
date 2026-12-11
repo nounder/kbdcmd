@@ -225,6 +225,9 @@ class SettingsStore: ObservableObject {
 }
 
 struct SettingsView: View {
+  private static let documentWidth: CGFloat = 640
+  private static let cardContentInset: CGFloat = 14
+
   private enum ManagedModel: Equatable {
     case dictation
     case meeting(MeetingOptionalModel)
@@ -264,7 +267,17 @@ struct SettingsView: View {
   }
 
   private let meeting: MeetingTranscription
-  private let archivedTranscriptWindow: ArchivedMeetingTranscriptWindow
+  private let archiveListRequest: UUID
+  @Binding private var destination: WorkspaceDestination
+  @Binding private var section: SettingsSection
+  @State private var scrollPosition: ScrollPosition
+  @State private var sectionOffsets: [SettingsSection: CGFloat] = [:]
+  @State private var scrollOffset: CGFloat = 0
+  @State private var archivedTranscript: ArchivedMeetingTranscript?
+  @State private var archiveNavigation = UUID()
+  @State private var visitedDestinations: Set<WorkspaceDestination> = []
+  @State private var hoveredDestination: WorkspaceDestination?
+  @FocusState private var focusedDestination: WorkspaceDestination?
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.displayScale) private var displayScale
   @ObservedObject private var settings = SettingsStore.shared
@@ -274,7 +287,7 @@ struct SettingsView: View {
   @AppStorage(MeetingTranscriptPreferences.speakerLabelsKey) private var speakerLabels = false
   @StateObject private var loginItem = LoginItemSettings()
   @StateObject private var shortcutRecorder = TranscribeShortcutRecorder()
-  @State private var meetingOptionsLocked: Bool
+  @State private var meetingPhase: MeetingTranscription.Phase
   @State private var showStartupSwitchConfirmation = false
   @State private var modelToDelete: ManagedModel?
   @State private var meetingUnloadDelays = Dictionary(uniqueKeysWithValues: MeetingOptionalModel.allCases.map {
@@ -283,225 +296,68 @@ struct SettingsView: View {
   @State private var modelOperationError: String?
 
   private var palette: DesktopWindowPalette { DesktopWindowPalette(colorScheme: colorScheme) }
+  private var meetingOptionsLocked: Bool { meetingPhase != .idle }
+  private var documentTopPadding: CGFloat { meetingOptionsLocked ? 0 : 6 }
 
-  init(meeting: MeetingTranscription, archivedTranscriptWindow: ArchivedMeetingTranscriptWindow) {
+  init(
+    meeting: MeetingTranscription,
+    destination: Binding<WorkspaceDestination>,
+    section: Binding<SettingsSection>,
+    archiveListRequest: UUID
+  ) {
     self.meeting = meeting
-    self.archivedTranscriptWindow = archivedTranscriptWindow
-    _meetingOptionsLocked = State(initialValue: meeting.phase != .idle)
+    self.archiveListRequest = archiveListRequest
+    _destination = destination
+    _section = section
+    _scrollPosition = State(initialValue: ScrollPosition(id: section.wrappedValue, anchor: .top))
+    _meetingPhase = State(initialValue: meeting.phase)
   }
 
   var body: some View {
-    ScrollView {
-      VStack(alignment: .leading, spacing: 16) {
-        settingsGroup("General") {
-          launchAtLoginRow
-          if let error = loginItem.errorMessage {
-            Text(error)
-              .font(.caption)
-              .foregroundStyle(.red)
-              .padding(.horizontal, 14)
-              .padding(.bottom, 8)
-          }
-        }
-
-        settingsGroup("Features") {
-          toggleRow(
-            "Enable Caps Lock shortcuts",
-            detail: "Use Caps Lock to move and resize windows or scroll.",
-            isOn: $settings.capsLockShortcutsEnabled
-          )
-          rowDivider
-          toggleRow(
-            "Enable click hints",
-            detail: "Press Right Command + / to show keyboard labels for clickable items.",
-            isOn: $settings.clickHintsEnabled
-          )
-          rowDivider
-          toggleRow(
-            "Enable date snippets",
-            detail: "Type tdf for YYYY-MM-DD or tds for YYMMDD.",
-            isOn: $settings.dateSnippetsEnabled
-          )
-        }
-
-        settingsGroup("App switching") {
-          toggleRow(
-            "Enable app switching",
-            detail: "Use Right Command and an assigned key to switch apps or cycle their windows.",
-            isOn: $settings.appSwitchingEnabled
-          )
-          rowDivider
-          toggleRow("Include minimized windows", detail: "Show minimized windows when cycling.", isOn: $settings.includeMinimizedWindows)
-            .disabled(!settings.appSwitchingEnabled)
-          rowDivider
-          toggleRow(
-            "Include windows from other Spaces",
-            detail: "Unavailable in this build.",
-            isOn: $settings.includeOtherSpacesWindows
-          )
-          .disabled(true)
-        }
-
-        settingsGroup("Dictation") {
-          toggleRow("Enable dictation", isOn: $settings.dictationEnabled)
-          rowDivider
-          transcribeShortcutRow
-            .disabled(!settings.dictationEnabled)
-          rowDivider
-          settingRow("Shortcut behavior", detail: shortcutBehaviorDescription) {
-            Picker("Shortcut behavior", selection: $settings.shortcutBehavior) {
-              ForEach(DictationSettings.ShortcutBehavior.allCases) { behavior in
-                Text(behavior.rawValue).tag(behavior)
-              }
-            }
-            .labelsHidden()
-            .pickerStyle(.menu)
-            .frame(width: 150, alignment: .trailing)
-          }
-          .disabled(!settings.dictationEnabled)
-          rowDivider
-          settingRow("Cancel shortcut", detail: "Discard a recording without inserting text.") {
-            Picker("Cancel shortcut", selection: $settings.cancelShortcut) {
-              ForEach(DictationSettings.CancelShortcut.allCases) { shortcut in
-                Text(shortcut.label).tag(shortcut)
-              }
-            }
-            .labelsHidden()
-            .pickerStyle(.menu)
-            .frame(width: 150, alignment: .trailing)
-          }
-          .disabled(!settings.dictationEnabled)
-          rowDivider
-          settingRow("Insert text using", detail: insertionModeDescription) {
-            Picker("Insert text using", selection: $settings.dictationInsertMode) {
-              ForEach(DictationSettings.InsertMode.allCases) { mode in
-                Text(mode.label).tag(mode)
-              }
-            }
-            .labelsHidden()
-            .pickerStyle(.menu)
-            .frame(width: 150, alignment: .trailing)
-          }
-          .disabled(!settings.dictationEnabled)
-          rowDivider
-          settingRow("Microphone", detail: "Default follows macOS Sound settings. Changes apply to the next recording.") {
-            Picker("Microphone", selection: $settings.microphoneUID) {
-              Text("Default").tag("")
-              ForEach(settings.microphones) { device in
-                Text(device.name).tag(device.id)
-              }
-              if !settings.microphoneUID.isEmpty &&
-                !settings.microphones.contains(where: { $0.id == settings.microphoneUID }) {
-                Text("Unavailable microphone").tag(settings.microphoneUID)
-              }
-            }
-            .labelsHidden()
-            .pickerStyle(.menu)
-            .frame(width: 150, alignment: .trailing)
-            Button {
-              settings.refreshMicrophones()
-            } label: {
-              Image(systemName: "arrow.clockwise")
-            }
-            .help("Refresh microphones")
-          }
-          .disabled(!settings.dictationEnabled)
-          rowDivider
-          toggleRow("Mute system audio", detail: "Restore the previous mute state when recording ends.", isOn: $settings.muteSystemAudioWhileListening)
-            .disabled(!settings.dictationEnabled)
-          rowDivider
-          toggleRow("Format numbers, dates, and times", detail: "For example, “ten thirty a m” becomes “10:30 AM”.", isOn: $settings.inverseTextNormalization)
-            .disabled(!settings.dictationEnabled)
-          rowDivider
-          modelRow(.dictation)
-          rowDivider
-          modelUnloadRow(
-            "Unload model", selection: $settings.modelUnloadDelay,
-            enabled: settings.dictationEnabled && canSetModelUnloadDelay)
-        }
-
-        settingsGroup("Custom vocabulary") {
-          VStack(alignment: .leading, spacing: 8) {
-            rowLabel(
-              "Hotwords",
-              detail: "Help dictation recognize words it often gets wrong, such as “Kbdcmd” or a teammate’s name. Enter one word or phrase per line."
-            )
-            TextEditor(text: $settings.hotwordsText)
-              .accessibilityLabel("Hotwords")
-              .scrollContentBackground(.hidden)
-              .padding(8)
-              .frame(height: 90)
-              .background(palette.insetFill, in: RoundedRectangle(cornerRadius: 8))
-              .overlay {
-                RoundedRectangle(cornerRadius: 8)
-                  .strokeBorder(palette.separator, lineWidth: 1 / displayScale)
-              }
-            if let error = settings.hotwordError {
-              Text(error)
-                .font(.caption)
-                .foregroundStyle(palette.secondaryText)
-            }
-          }
-          .padding(.horizontal, 14)
-          .padding(.vertical, 10)
-          rowDivider
-          VStack(alignment: .leading, spacing: 8) {
-            HStack {
-              Text("Recognition strength")
-              Spacer()
-              Text(recognitionStrengthLabel)
-                .font(.caption)
-                .foregroundStyle(palette.secondaryText)
-            }
-            Slider(value: $settings.hotwordBoost, in: 0.5...8)
-              .accessibilityValue(recognitionStrengthLabel)
-            HStack {
-              Text("Subtle")
-              Spacer()
-              Text("Balanced")
-              Spacer()
-              Text("Aggressive")
-            }
-            .font(.caption)
-            .foregroundStyle(palette.secondaryText)
-            Text("Higher strength favors your hotwords more, but can insert them when you said something else.")
-              .font(.caption)
-              .foregroundStyle(palette.secondaryText)
-          }
-          .padding(.horizontal, 14)
-          .padding(.vertical, 10)
-        }
-
-        meetingTranscriptSettings
+    VStack(spacing: 0) {
+      windowNavigation
+      if meetingOptionsLocked {
+        captureStrip
       }
-      .padding(.horizontal, 15)
-      .padding(.vertical, 12)
-      .frame(maxWidth: .infinity, alignment: .leading)
+      detail
     }
     .font(.callout)
     .controlSize(.small)
-    .frame(width: 600, height: 660)
-    .clipped()
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .ignoresSafeArea(.container, edges: .top)
     .background { DesktopWindowSurface().ignoresSafeArea() }
-    .onAppear {
-      modelStatus.refresh()
-      meetingModelStatus.refresh()
-      settings.refreshMicrophones()
-      loginItem.refresh()
-    }
     .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-      loginItem.refresh()
+      if destination == .settings { loginItem.refresh() }
     }
     .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
       shortcutRecorder.stop()
     }
-    .onReceive(meeting.$phase.map { $0 != .idle }.removeDuplicates()) { locked in
-      meetingOptionsLocked = locked
+    .onReceive(meeting.$phase.removeDuplicates()) { phase in
+      meetingPhase = phase
     }
     .onChange(of: settings.dictationEnabled) { _, enabled in
       if !enabled { shortcutRecorder.stop() }
     }
-    .onDisappear { shortcutRecorder.stop() }
+    .onChange(of: section) { _, selected in
+      if selected != .dictation { shortcutRecorder.stop() }
+    }
+    .onChange(of: archiveListRequest) {
+      showArchiveList()
+    }
+    .onChange(of: destination, initial: true) { previous, current in
+      visitedDestinations.insert(current)
+      if previous == .archive && current != .archive { archiveNavigation = UUID() }
+      if current == .settings {
+        loginItem.refresh()
+        updateVisibleSection()
+      } else {
+        shortcutRecorder.stop()
+      }
+    }
+    .onDisappear {
+      archiveNavigation = UUID()
+      shortcutRecorder.stop()
+    }
     .alert("Model operation failed", isPresented: Binding(
       get: { modelOperationError != nil },
       set: { if !$0 { modelOperationError = nil } }
@@ -509,6 +365,406 @@ struct SettingsView: View {
       Button("OK") { modelOperationError = nil }
     } message: {
       Text(modelOperationError ?? "")
+    }
+  }
+
+  private var windowNavigation: some View {
+    HStack(spacing: 6) {
+      ForEach(WorkspaceDestination.allCases, id: \.self) { destination in
+        navigationButton(destination)
+      }
+    }
+    .frame(maxWidth: .infinity)
+    .frame(height: 32)
+    .background(palette.insetFill)
+    .overlay(alignment: .bottom) {
+      Rectangle()
+        .fill(palette.separator)
+        .frame(height: 1 / displayScale)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+    .onMoveCommand(perform: moveNavigationFocus)
+    .accessibilityElement(children: .contain)
+    .accessibilityLabel("Kbdcmd navigation")
+  }
+
+  private func navigationButton(_ target: WorkspaceDestination) -> some View {
+    let isSelected = destination == target
+    let fillOpacity = isSelected ? 0.16 : 0.06
+    return Button {
+      select(target)
+    } label: {
+      Text(target.title)
+        .font(.system(size: 15, weight: .semibold))
+        .foregroundStyle(.primary)
+        .fixedSize(horizontal: true, vertical: false)
+        .padding(.horizontal, 12)
+        .frame(height: 28)
+        .background(
+          isSelected || hoveredDestination == target ? Color.primary.opacity(fillOpacity) : Color.clear,
+          in: RoundedRectangle(cornerRadius: 6))
+        .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .focused($focusedDestination, equals: target)
+    .accessibilityAddTraits(isSelected ? .isSelected : [])
+    .onHover { inside in
+      if inside {
+        hoveredDestination = target
+      } else if hoveredDestination == target {
+        hoveredDestination = nil
+      }
+    }
+  }
+
+  private func moveNavigationFocus(_ direction: MoveCommandDirection) {
+    let destinations = WorkspaceDestination.allCases
+    guard let focusedDestination, let index = destinations.firstIndex(of: focusedDestination) else { return }
+    let nextIndex: Int
+    switch direction {
+    case .left: nextIndex = index - 1
+    case .right: nextIndex = index + 1
+    default: return
+    }
+    guard destinations.indices.contains(nextIndex) else { return }
+    let destination = destinations[nextIndex]
+    self.focusedDestination = destination
+    select(destination)
+  }
+
+  private func select(_ target: WorkspaceDestination) {
+    if target == .archive && destination == .archive { showArchiveList() }
+    destination = target
+  }
+
+  private func hasVisited(_ target: WorkspaceDestination) -> Bool {
+    destination == target || visitedDestinations.contains(target)
+  }
+
+  private var captureStrip: some View {
+    MeetingCaptureControls(
+      meeting: meeting,
+      showLive: destination == .liveTranscript ? nil : { select(.liveTranscript) }
+    )
+    .overlay(alignment: .bottom) {
+      Rectangle()
+        .fill(palette.separator)
+        .frame(height: 1 / displayScale)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+  }
+
+  private var detail: some View {
+    ZStack {
+      if hasVisited(.settings) {
+        settingsPage
+          .padding(.top, documentTopPadding)
+          .workspacePageVisible(destination == .settings)
+      }
+      if hasVisited(.archive) {
+        archivePage
+          .workspacePageVisible(destination == .archive)
+      }
+      if hasVisited(.liveTranscript) {
+        MeetingTranscriptView(meeting: meeting)
+          .workspacePageVisible(destination == .liveTranscript)
+      }
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+  }
+
+  private var settingsPage: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 24) {
+        ForEach(SettingsSection.allCases) { target in
+          settingsSection(for: target)
+            .padding(.top, 10)
+            .onGeometryChange(for: CGFloat.self) { geometry in
+              geometry.frame(in: .named("settingsDocument")).minY
+            } action: { offset in
+              sectionOffsets[target] = offset
+              updateVisibleSection()
+            }
+            .id(target)
+        }
+      }
+      .scrollTargetLayout()
+      .coordinateSpace(name: "settingsDocument")
+      .frame(maxWidth: Self.documentWidth)
+      .padding(.horizontal, MeetingTranscriptStyle.horizontalPadding)
+      .padding(.bottom, 20)
+      .frame(maxWidth: .infinity)
+    }
+    .clipped()
+    .scrollPosition($scrollPosition, anchor: .top)
+    .onScrollGeometryChange(for: CGFloat.self) { geometry in
+      geometry.contentOffset.y + geometry.contentInsets.top
+    } action: { _, offset in
+      scrollOffset = offset
+      updateVisibleSection()
+    }
+    .onAppear {
+      modelStatus.refresh()
+      meetingModelStatus.refresh()
+      settings.refreshMicrophones()
+    }
+  }
+
+  private var archivePage: some View {
+    ZStack {
+      archiveList
+        .padding(.top, documentTopPadding)
+        .workspacePageVisible(archivedTranscript == nil)
+      if let archivedTranscript {
+        ArchivedMeetingTranscriptView(
+          transcript: archivedTranscript, isVisible: destination == .archive
+        ) {
+          showArchiveList()
+        }
+        .id(archivedTranscript.id)
+      }
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+  }
+
+  private var archiveList: some View {
+    let navigation = archiveNavigation
+    return ScrollView {
+      MeetingTranscriptArchiveList(meeting: meeting) { transcript in
+        guard destination == .archive, archiveNavigation == navigation else { return }
+        archivedTranscript = transcript
+      } onDelete: { id in
+        if archivedTranscript?.entry.id == id { archivedTranscript = nil }
+      }
+      .frame(maxWidth: Self.documentWidth, alignment: .leading)
+      .padding(.horizontal, MeetingTranscriptStyle.horizontalPadding)
+      .padding(.vertical, 10)
+      .frame(maxWidth: .infinity)
+    }
+  }
+
+  private func showArchiveList() {
+    archiveNavigation = UUID()
+    archivedTranscript = nil
+  }
+
+  private func updateVisibleSection() {
+    guard destination == .settings else { return }
+    guard let visible = SettingsSection.allCases.last(where: { destination in
+      guard let offset = sectionOffsets[destination] else { return false }
+      return offset <= scrollOffset + 1
+    }), visible != section else { return }
+    section = visible
+  }
+
+  private func settingsSection(for destination: SettingsSection) -> some View {
+    VStack(alignment: .leading, spacing: 16) {
+      Text(destination.title)
+        .font(.title2.weight(.semibold))
+        .accessibilityAddTraits(.isHeader)
+        .padding(.leading, Self.cardContentInset)
+      VStack(alignment: .leading, spacing: 20) {
+        switch destination {
+        case .general: generalSettings
+        case .shortcuts: shortcutSettings
+        case .dictation: dictationSettings
+        case .meetingTranscript: meetingTranscriptSettings
+        }
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+  }
+
+  private var generalSettings: some View {
+    settingsGroup("Startup") {
+      launchAtLoginRow
+      if let error = loginItem.errorMessage {
+        Text(error)
+          .font(.caption)
+          .foregroundStyle(.red)
+          .padding(.horizontal, Self.cardContentInset)
+          .padding(.bottom, 8)
+      }
+    }
+  }
+
+  @ViewBuilder
+  private var shortcutSettings: some View {
+    settingsGroup("Keyboard") {
+      toggleRow(
+        "Enable Caps Lock shortcuts",
+        detail: "Use Caps Lock to move and resize windows or scroll.",
+        isOn: $settings.capsLockShortcutsEnabled
+      )
+      rowDivider
+      toggleRow(
+        "Enable click hints",
+        detail: "Press Right Command + / to show keyboard labels for clickable items.",
+        isOn: $settings.clickHintsEnabled
+      )
+      rowDivider
+      toggleRow(
+        "Enable date snippets",
+        detail: "Type tdf for YYYY-MM-DD or tds for YYMMDD.",
+        isOn: $settings.dateSnippetsEnabled
+      )
+    }
+
+    settingsGroup("App switching") {
+      toggleRow(
+        "Enable app switching",
+        detail: "Use Right Command and an assigned key to switch apps or cycle their windows.",
+        isOn: $settings.appSwitchingEnabled
+      )
+      rowDivider
+      toggleRow("Include minimized windows", detail: "Show minimized windows when cycling.", isOn: $settings.includeMinimizedWindows)
+        .disabled(!settings.appSwitchingEnabled)
+      rowDivider
+      toggleRow(
+        "Include windows from other Spaces",
+        detail: "Unavailable in this build.",
+        isOn: $settings.includeOtherSpacesWindows
+      )
+      .disabled(true)
+    }
+  }
+
+  @ViewBuilder
+  private var dictationSettings: some View {
+    settingsGroup("Recording") {
+      toggleRow("Enable dictation", isOn: $settings.dictationEnabled)
+      rowDivider
+      transcribeShortcutRow
+        .disabled(!settings.dictationEnabled)
+      rowDivider
+      settingRow("Shortcut behavior", detail: shortcutBehaviorDescription) {
+        Picker("Shortcut behavior", selection: $settings.shortcutBehavior) {
+          ForEach(DictationSettings.ShortcutBehavior.allCases) { behavior in
+            Text(behavior.rawValue).tag(behavior)
+          }
+        }
+        .labelsHidden()
+        .pickerStyle(.menu)
+        .frame(width: 150, alignment: .trailing)
+      }
+      .disabled(!settings.dictationEnabled)
+      rowDivider
+      settingRow("Cancel shortcut", detail: "Discard a recording without inserting text.") {
+        Picker("Cancel shortcut", selection: $settings.cancelShortcut) {
+          ForEach(DictationSettings.CancelShortcut.allCases) { shortcut in
+            Text(shortcut.label).tag(shortcut)
+          }
+        }
+        .labelsHidden()
+        .pickerStyle(.menu)
+        .frame(width: 150, alignment: .trailing)
+      }
+      .disabled(!settings.dictationEnabled)
+      rowDivider
+      settingRow("Microphone", detail: "Default follows macOS Sound settings. Changes apply to the next recording.") {
+        Picker("Microphone", selection: $settings.microphoneUID) {
+          Text("Default").tag("")
+          ForEach(settings.microphones) { device in
+            Text(device.name).tag(device.id)
+          }
+          if !settings.microphoneUID.isEmpty &&
+            !settings.microphones.contains(where: { $0.id == settings.microphoneUID }) {
+            Text("Unavailable microphone").tag(settings.microphoneUID)
+          }
+        }
+        .labelsHidden()
+        .pickerStyle(.menu)
+        .frame(width: 150, alignment: .trailing)
+        Button {
+          settings.refreshMicrophones()
+        } label: {
+          Image(systemName: "arrow.clockwise")
+        }
+        .help("Refresh microphones")
+      }
+      .disabled(!settings.dictationEnabled)
+      rowDivider
+      toggleRow("Mute system audio", detail: "Restore the previous mute state when recording ends.", isOn: $settings.muteSystemAudioWhileListening)
+        .disabled(!settings.dictationEnabled)
+    }
+
+    settingsGroup("Text insertion") {
+      settingRow("Insert text using", detail: insertionModeDescription) {
+        Picker("Insert text using", selection: $settings.dictationInsertMode) {
+          ForEach(DictationSettings.InsertMode.allCases) { mode in
+            Text(mode.label).tag(mode)
+          }
+        }
+        .labelsHidden()
+        .pickerStyle(.menu)
+        .frame(width: 150, alignment: .trailing)
+      }
+      .disabled(!settings.dictationEnabled)
+      rowDivider
+      toggleRow("Format numbers, dates, and times", detail: "For example, “ten thirty a m” becomes “10:30 AM”.", isOn: $settings.inverseTextNormalization)
+        .disabled(!settings.dictationEnabled)
+    }
+
+    settingsGroup("Speech model") {
+      modelRow(.dictation)
+      rowDivider
+      modelUnloadRow(
+        "Unload model", selection: $settings.modelUnloadDelay,
+        enabled: settings.dictationEnabled && canSetModelUnloadDelay)
+    }
+
+    settingsGroup("Custom vocabulary") {
+      VStack(alignment: .leading, spacing: 8) {
+        rowLabel(
+          "Hotwords",
+          detail: "Help dictation recognize words it often gets wrong, such as “Kbdcmd” or a teammate’s name. Enter one word or phrase per line."
+        )
+        TextEditor(text: $settings.hotwordsText)
+          .accessibilityLabel("Hotwords")
+          .scrollContentBackground(.hidden)
+          .padding(8)
+          .frame(height: 90)
+          .background(palette.insetFill, in: RoundedRectangle(cornerRadius: 8))
+          .overlay {
+            RoundedRectangle(cornerRadius: 8)
+              .strokeBorder(palette.separator, lineWidth: 1 / displayScale)
+          }
+        if let error = settings.hotwordError {
+          Text(error)
+            .font(.caption)
+            .foregroundStyle(palette.secondaryText)
+        }
+      }
+      .padding(.horizontal, Self.cardContentInset)
+      .padding(.vertical, 10)
+      rowDivider
+      VStack(alignment: .leading, spacing: 8) {
+        HStack {
+          Text("Recognition strength")
+          Spacer()
+          Text(recognitionStrengthLabel)
+            .font(.caption)
+            .foregroundStyle(palette.secondaryText)
+        }
+        Slider(value: $settings.hotwordBoost, in: 0.5...8)
+          .accessibilityValue(recognitionStrengthLabel)
+        HStack {
+          Text("Subtle")
+          Spacer()
+          Text("Balanced")
+          Spacer()
+          Text("Aggressive")
+        }
+        .font(.caption)
+        .foregroundStyle(palette.secondaryText)
+        Text("Higher strength favors your hotwords more, but can insert them when you said something else.")
+          .font(.caption)
+          .foregroundStyle(palette.secondaryText)
+      }
+      .padding(.horizontal, Self.cardContentInset)
+      .padding(.vertical, 10)
     }
   }
 
@@ -570,7 +826,7 @@ struct SettingsView: View {
       Text(title)
         .fontWeight(.semibold)
         .accessibilityAddTraits(.isHeader)
-        .padding(.leading, 14)
+        .padding(.leading, Self.cardContentInset)
       VStack(spacing: 0, content: content)
         .background(palette.insetFill, in: RoundedRectangle(cornerRadius: 12))
     }
@@ -581,7 +837,7 @@ struct SettingsView: View {
     Rectangle()
       .fill(palette.separator)
       .frame(height: 1 / displayScale)
-      .padding(.leading, 14)
+      .padding(.leading, Self.cardContentInset)
   }
 
   private func settingRow<Control: View>(
@@ -592,7 +848,7 @@ struct SettingsView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
       HStack(spacing: 8, content: control)
     }
-    .padding(.horizontal, 14)
+    .padding(.horizontal, Self.cardContentInset)
     .padding(.vertical, 8)
     .frame(maxWidth: .infinity)
   }
@@ -654,8 +910,9 @@ struct SettingsView: View {
     }
   }
 
+  @ViewBuilder
   private var meetingTranscriptSettings: some View {
-    settingsGroup("Meeting Transcript") {
+    settingsGroup("Echo cleanup") {
       toggleRow("Neural echo on untested setups",
         detail: "Test echo setup saves the preferred filter for a calibrated microphone and speaker.", isOn: $neuralEcho)
         .disabled(meetingOptionsLocked)
@@ -666,7 +923,9 @@ struct SettingsView: View {
       modelRow(.meeting(.neuralEcho))
       rowDivider
       meetingModelUnloadRow(.neuralEcho)
-      rowDivider
+    }
+
+    settingsGroup("Speaker labels") {
       toggleRow("Label speakers", isOn: $speakerLabels)
         .disabled(meetingOptionsLocked)
         .help(meetingOptionsLocked ? "Stop the transcript to change this setting" : "Applies to the next transcript")
@@ -674,11 +933,11 @@ struct SettingsView: View {
       modelRow(.meeting(.speakerDiarization))
       rowDivider
       meetingModelUnloadRow(.speakerDiarization)
-      rowDivider
+    }
+
+    settingsGroup("Processing") {
       MeetingModelPerformanceSettings(meeting: meeting, workload: .init(
         precision: DictationSettings.encoderPrecision, options: meetingBenchmarkOptions))
-      rowDivider
-      MeetingTranscriptArchiveList(meeting: meeting, archivedTranscriptWindow: archivedTranscriptWindow)
     }
   }
 
@@ -722,7 +981,7 @@ struct SettingsView: View {
       modelStatusLabel("\(model.detail) \(size) download.")
         .fixedSize(horizontal: false, vertical: true)
     }
-    .padding(.horizontal, 14)
+    .padding(.horizontal, Self.cardContentInset)
     .padding(.vertical, 8)
     .confirmationDialog("Delete \(model.title)?", isPresented: Binding(
       get: { modelToDelete == model },
@@ -847,5 +1106,14 @@ struct SettingsView: View {
     Text(label)
       .font(.caption)
       .foregroundStyle(palette.secondaryText)
+  }
+}
+
+private extension View {
+  func workspacePageVisible(_ visible: Bool) -> some View {
+    opacity(visible ? 1 : 0)
+      .allowsHitTesting(visible)
+      .accessibilityHidden(!visible)
+      .disabled(!visible)
   }
 }

@@ -1,18 +1,26 @@
-import AppKit
 import Core
 import SwiftUI
 
-private extension MeetingTranscriptArchive.Entry {
+extension MeetingTranscriptArchive.Entry {
   var displayDate: String { startedAt.formatted(date: .abbreviated, time: .shortened) }
+
+  var archiveDetails: String {
+    let elapsed = Duration.seconds(duration).formatted(.time(
+      pattern: duration >= 3600 ? .hourMinuteSecond : .minuteSecond))
+    let size = ByteCountFormatter.string(fromByteCount: Int64(byteCount), countStyle: .file)
+    return "\(displayDate) · \(elapsed) · \(size)"
+  }
 }
 
+@MainActor
 struct MeetingTranscriptArchiveList: View {
   private enum TranscriptAction {
     case view, delete
   }
 
   let meeting: MeetingTranscription
-  let archivedTranscriptWindow: ArchivedMeetingTranscriptWindow
+  let onOpen: (ArchivedMeetingTranscript) -> Void
+  let onDelete: (UUID) -> Void
 
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.displayScale) private var displayScale
@@ -26,54 +34,43 @@ struct MeetingTranscriptArchiveList: View {
   private var palette: DesktopWindowPalette { DesktopWindowPalette(colorScheme: colorScheme) }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      Text("Transcript archive")
-        .fontWeight(.semibold)
-        .accessibilityAddTraits(.isHeader)
-        .padding(.horizontal, 14)
-        .padding(.top, 12)
-        .padding(.bottom, 5)
-
+    VStack(alignment: .leading, spacing: 10) {
       if let loadError {
         HStack(spacing: 10) {
           archiveErrorMessage(loadError)
           Spacer(minLength: 0)
-          Button("Retry") { Task { await loadEntries() } }
+          Button("Retry") { archiveRevision = UUID() }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
       }
       if let actionError {
         archiveErrorMessage(actionError)
-          .padding(.horizontal, 14)
-          .padding(.vertical, 8)
       }
-
-      if let entries {
-        if entries.isEmpty {
-          Text("Transcripts appear here after you click Stop.")
-            .font(.caption)
-            .foregroundStyle(palette.secondaryText)
-            .padding(.horizontal, 14)
-            .padding(.bottom, 12)
-        } else {
-          LazyVStack(alignment: .leading, spacing: 0) {
-            ForEach(entries) { entry in
-              if entry.id != entries.first?.id {
-                Rectangle()
-                  .fill(palette.separator)
-                  .frame(height: 1 / displayScale)
-                  .padding(.leading, 14)
-              }
-              transcriptRow(entry)
+      if let entries, !entries.isEmpty {
+        LazyVStack(alignment: .leading, spacing: 0) {
+          ForEach(entries) { entry in
+            if entry.id != entries.first?.id {
+              Rectangle()
+                .fill(palette.separator)
+                .frame(height: 1 / displayScale)
+                .padding(.horizontal, 16)
             }
+            transcriptRow(entry)
           }
         }
+        .background(palette.insetFill, in: RoundedRectangle(cornerRadius: 12))
       } else if loadError == nil {
-        ProgressView("Loading transcripts…")
-          .font(.caption)
-          .padding(.horizontal, 14)
-          .padding(.bottom, 12)
+        if entries == nil {
+          ProgressView("Loading transcripts…")
+        } else {
+          VStack(alignment: .leading, spacing: 4) {
+            Text("No saved transcripts")
+              .fontWeight(.medium)
+            Text("Transcripts appear here after you click Stop.")
+              .font(.caption)
+              .foregroundStyle(palette.secondaryText)
+          }
+          .accessibilityElement(children: .combine)
+        }
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
@@ -85,37 +82,40 @@ struct MeetingTranscriptArchiveList: View {
 
   private func transcriptRow(_ entry: MeetingTranscriptArchive.Entry) -> some View {
     let date = entry.displayDate
-    let duration = Duration.seconds(entry.duration).formatted(.time(
-      pattern: entry.duration >= 3600 ? .hourMinuteSecond : .minuteSecond))
-    let size = ByteCountFormatter.string(fromByteCount: Int64(entry.byteCount), countStyle: .file)
-    let details = "\(date) · \(duration) · \(size)"
-    return HStack(spacing: 8) {
-      HStack(alignment: .firstTextBaseline, spacing: 8) {
-        Text(entry.applicationName)
-          .fontWeight(.medium)
-          .help(entry.applicationName)
-        Text(details)
-          .font(.caption)
-          .foregroundStyle(palette.secondaryText)
-          .layoutPriority(1)
-          .help(details)
+    let details = entry.archiveDetails
+    return HStack(spacing: 12) {
+      Button {
+        run(.view, for: entry)
+      } label: {
+        HStack(spacing: 12) {
+          HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(entry.applicationName)
+              .fontWeight(.medium)
+            Text(details)
+              .font(.caption)
+              .foregroundStyle(palette.secondaryText)
+              .layoutPriority(1)
+          }
+          .lineLimit(1)
+          Spacer(minLength: 0)
+          Image(systemName: "chevron.right")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(palette.secondaryText)
+            .accessibilityHidden(true)
+        }
+        .padding(.vertical, 12)
+        .contentShape(Rectangle())
       }
-      .lineLimit(1)
-      .accessibilityElement(children: .combine)
-      Spacer(minLength: 4)
-      HStack(spacing: 8) {
-        Button("View") { run(.view, for: entry) }
-          .accessibilityLabel("View \(entry.applicationName) transcript from \(date)")
-          .help("Open the saved transcript")
-        Button("Delete…", role: .destructive) { entryToDelete = entry.id }
-          .accessibilityLabel("Delete \(entry.applicationName) transcript from \(date)")
-          .help("Remove this transcript from the archive")
-      }
-      .fixedSize(horizontal: true, vertical: false)
-      .disabled(isPerformingAction)
+      .buttonStyle(.plain)
+      .accessibilityLabel("View \(entry.applicationName) transcript, \(details)")
+      .help("Open \(entry.applicationName) · \(details)")
+      Button("Delete…", role: .destructive) { entryToDelete = entry.id }
+        .fixedSize(horizontal: true, vertical: false)
+        .accessibilityLabel("Delete \(entry.applicationName) transcript from \(date)")
+        .help("Remove this transcript from the archive")
     }
-    .padding(.horizontal, 14)
-    .padding(.vertical, 8)
+    .padding(.horizontal, 16)
+    .disabled(isPerformingAction)
     .confirmationDialog("Delete \(entry.applicationName) transcript?", isPresented: Binding(
       get: { entryToDelete == entry.id },
       set: { if !$0 && entryToDelete == entry.id { entryToDelete = nil } }
@@ -146,7 +146,6 @@ struct MeetingTranscriptArchiveList: View {
 
   private func run(_ action: TranscriptAction, for entry: MeetingTranscriptArchive.Entry) {
     guard !isPerformingAction else { return }
-    let window = NSApp.keyWindow
     isPerformingAction = true
     actionError = nil
     Task {
@@ -155,13 +154,11 @@ struct MeetingTranscriptArchiveList: View {
         switch action {
         case .view:
           let data = try await meeting.archive.textData(for: entry)
-          archivedTranscriptWindow.show(
-            data: data, entry: entry,
-            title: "\(entry.applicationName) \(entry.displayDate)", relativeTo: window)
+          onOpen(ArchivedMeetingTranscript(entry: entry, data: data))
         case .delete:
           try await meeting.archive.delete(entry)
-          archivedTranscriptWindow.close(ifShowing: entry.id)
           entries?.removeAll { $0.id == entry.id }
+          onDelete(entry.id)
           archiveRevision = UUID()
         }
       } catch {

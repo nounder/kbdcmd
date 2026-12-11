@@ -72,4 +72,110 @@ struct MeetingSummaryTests {
     #expect(filtered.openQuestions.isEmpty)
     #expect(summary.validatingSources([]).isEmpty)
   }
+
+  @Test func preservesNotesBeforeAndAfterADeclinedPart() async throws {
+    let first = MeetingSummary.Item(text: "Reviewed the budget.", sourceIDs: [1])
+    let last = MeetingSummary.Item(text: "Approved the launch plan.", sourceIDs: [3])
+    let chunks = MeetingSummarySource.parse("First\nDeclined\nLast").map { [$0] }
+    var processed = [Int]()
+
+    let result = try await MeetingSummaryResult.generate(chunks: chunks) { _, part in
+      processed.append(part)
+      switch part {
+      case 1: return MeetingSummary(highlights: [first])
+      case 2: return nil
+      default: return MeetingSummary(highlights: [last])
+      }
+    } merge: { earlier, later, _ in
+      MeetingSummary(highlights: earlier.highlights + later.highlights)
+    }
+
+    #expect(processed == [1, 2, 3])
+    #expect(result.partCount == 3)
+    #expect(result.skippedPartCount == 1)
+    #expect(result.sections.map(\.parts) == [1...3])
+    #expect(result.sections.map(\.summary.highlights) == [[first, last]])
+  }
+
+  @Test func keepsSectionsInOrderAndStopsMergingAfterADecline() async throws {
+    let chunks = MeetingSummarySource.parse("First\nSecond\nThird\nFourth").map { [$0] }
+    var mergeAttempts = [Int]()
+
+    let result = try await MeetingSummaryResult.generate(chunks: chunks) { chunk, part in
+      MeetingSummary(highlights: [.init(text: "Note \(part)", sourceIDs: chunk.map(\.id))])
+    } merge: { earlier, later, part in
+      mergeAttempts.append(part)
+      return part == 2 ? MeetingSummary(highlights: earlier.highlights + later.highlights) : nil
+    }
+
+    #expect(mergeAttempts == [2, 3])
+    #expect(result.skippedPartCount == 0)
+    #expect(result.sections.map(\.parts) == [1...2, 3...3, 4...4])
+    #expect(result.sections.map { $0.summary.highlights.flatMap(\.sourceIDs) } == [[1, 2], [3], [4]])
+  }
+
+  @Test func distinguishesDeclinedPartsFromAcceptedPartsWithNoNotes() async throws {
+    let chunks = MeetingSummarySource.parse("Empty notes\nDeclined").map { [$0] }
+
+    let result = try await MeetingSummaryResult.generate(chunks: chunks) { _, part in
+      part == 1 ? MeetingSummary() : nil
+    } merge: { _, _, _ in
+      Issue.record("Merging requires two sections containing notes.")
+      return nil
+    }
+
+    #expect(result.sections.isEmpty)
+    #expect(result.skippedPartCount == 1)
+    #expect(result.partCount == 2)
+  }
+
+  @Test func propagatesFailuresOtherThanDeclines() async throws {
+    let chunks = MeetingSummarySource.parse("First\nSecond").map { [$0] }
+    var processed = [Int]()
+
+    await #expect(throws: CancellationError.self) {
+      try await MeetingSummaryResult.generate(chunks: chunks) { _, part in
+        processed.append(part)
+        throw CancellationError()
+      } merge: { _, _, _ in
+        Issue.record("No notes were extracted.")
+        return nil
+      }
+    }
+    #expect(processed == [1])
+  }
+
+  @Test func decodesPlainModelNotesWithValidCitations() throws {
+    let response = """
+      ```json
+      [
+        {"kind":"highlight","text":" Reviewed the draft. ","sourceIDs":[2,2]},
+        {"kind":"decision","text":"Keep the date.","sourceIDs":[3]},
+        {"kind":"action","text":"Send the revision.","sourceIDs":[2,999]},
+        {"kind":"question","text":"Which team will attend?","sourceIDs":[2,3]}
+      ]
+      ```
+      """
+
+    let summary = try #require(MeetingSummary.decodeTextNotes(response, sourceIDs: [2, 3]))
+
+    #expect(summary.highlights == [.init(text: "Reviewed the draft.", sourceIDs: [2])])
+    #expect(summary.decisions == [.init(text: "Keep the date.", sourceIDs: [3])])
+    #expect(summary.actionItems.isEmpty)
+    #expect(summary.openQuestions == [.init(text: "Which team will attend?", sourceIDs: [2, 3])])
+  }
+
+  @Test func rejectsRefusalsAndUnusablePlainModelResponses() {
+    let responses = [
+      "I can't provide a summary.",
+      "[]",
+      #"[{"kind":"highlight","text":"Incomplete","sourceIDs":[1]"#,
+      #"[{"kind":"other","text":"Unsupported category.","sourceIDs":[1]}]"#,
+      #"[{"kind":"highlight","text":"Unsupported citation.","sourceIDs":[2]}]"#,
+    ]
+
+    for response in responses {
+      #expect(MeetingSummary.decodeTextNotes(response, sourceIDs: [1]) == nil)
+    }
+  }
 }

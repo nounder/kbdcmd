@@ -174,20 +174,16 @@ struct StepRow: View {
 }
 
 private struct MenuBarContent: View {
-  @Environment(\.openSettings) private var openSettings
   @ObservedObject private var modelStatus = DictationModelStatus.shared
   @ObservedObject var meeting: MeetingTranscription
-  let settingsWindow: SettingsWindowPresentation
-  let meetingWindow: MeetingTranscriptWindow
+  let workspace: WorkspaceWindow
   let onRestart: () -> Void
 
   var body: some View {
     Text("Kbdcmd v0.7.0")
     Text("Model: \(modelStatus.state.displayLabel)")
     Divider()
-    Button("Meeting Transcript…") {
-      meetingWindow.show(meeting: meeting)
-    }
+    Button("Meeting Transcript…", action: workspace.showLiveTranscript)
     if meeting.phase.canPause {
       Button("Pause Meeting Transcription", action: meeting.pause)
     } else if meeting.phase == .paused {
@@ -196,9 +192,10 @@ private struct MenuBarContent: View {
     if meeting.phase.canStop {
       Button("Stop Meeting Transcription", action: meeting.stop)
     }
+    Button("Transcript Archive…", action: workspace.showArchive)
     Divider()
     Button("Settings…") {
-      settingsWindow.show(using: openSettings)
+      workspace.showSettings()
     }
     .keyboardShortcut(",")
     Button("Restart", action: onRestart)
@@ -212,24 +209,14 @@ private struct MenuBarContent: View {
 @main
 struct KbdcmdApp: App {
   @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
-  private let settingsWindow = SettingsWindowPresentation()
-  private let archivedTranscriptWindow = ArchivedMeetingTranscriptWindow()
 
   var body: some Scene {
     MenuBarExtra {
       MenuBarContent(
-        meeting: appDelegate.meeting, settingsWindow: settingsWindow, meetingWindow: appDelegate.meetingWindow,
-        onRestart: restartApplication)
+        meeting: appDelegate.meeting, workspace: appDelegate.workspace, onRestart: restartApplication)
     } label: {
       MeetingMenuBarLabel(meeting: appDelegate.meeting)
     }
-
-    Settings {
-      SettingsView(meeting: appDelegate.meeting, archivedTranscriptWindow: archivedTranscriptWindow)
-        .background(SettingsWindowReader(presentation: settingsWindow))
-        .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
-    }
-    .windowToolbarStyle(.automatic)
   }
 
   private func restartApplication() {
@@ -260,7 +247,7 @@ private struct MeetingMenuBarLabel: View {
 @MainActor
 class AppDelegate: NSObject, NSApplicationDelegate {
   let meeting = MeetingTranscription()
-  let meetingWindow = MeetingTranscriptWindow()
+  lazy var workspace = WorkspaceWindow(meeting: meeting)
   private var permissionWindow: NSWindow?
   private var permissionTimer: Timer?
   private var permissionGranted = false
@@ -407,8 +394,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
   private func startDaemon() {
     let started = DaemonRuntime.start { [weak self] in
-      guard let self else { return }
-      meetingWindow.show(meeting: meeting)
+      self?.workspace.showLiveTranscript()
     }
     guard started else { return }
     print("✓ Kbdcmd daemon started - listening for keyboard shortcuts!")

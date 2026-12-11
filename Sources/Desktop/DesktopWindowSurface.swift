@@ -5,7 +5,7 @@ struct DesktopWindowPalette {
 
   var opaqueFill: Color {
     colorScheme == .dark
-      ? Color(red: 0.10, green: 0.12, blue: 0.16)
+      ? Color(nsColor: .windowBackgroundColor)
       : Color(red: 0.97, green: 0.98, blue: 0.995)
   }
 
@@ -22,7 +22,7 @@ struct DesktopWindowPalette {
   }
 
   var separator: Color {
-    Color.primary.opacity(colorScheme == .dark ? 0.13 : 0.14)
+    colorScheme == .dark ? Color(nsColor: .separatorColor) : Color.primary.opacity(0.14)
   }
 }
 
@@ -34,8 +34,8 @@ struct DesktopWindowSurface: View {
 
   private var tintOpacity: Double {
     if colorScheme == .light && !tintsLightMode { return 0 }
-    if reduceTransparency || contrast == .increased { return 1 }
-    return colorScheme == .dark ? 0.92 : 0.89
+    if colorScheme == .dark || reduceTransparency || contrast == .increased { return 1 }
+    return 0.89
   }
 
   var body: some View {

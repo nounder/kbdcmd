@@ -2,11 +2,13 @@
 
 Research snapshot from 2026-12-11. The target is a summary of a saved Kbdcmd meeting in English, Polish, or mixed Polish and English. The summary should identify what changed, who committed to an action, and what is unresolved. The transcript and its timing data are already available locally. [Archive data model](../Sources/Core/Dictation/MeetingTranscriptArchive.swift)
 
-## What to try
+Kbdcmd uses Apple Intelligence for archived meeting summaries. The local-model comparisons below record earlier experiments.
+
+## Initial candidates
 
 Prototype **Gemma 4 E2B-IT QAT (3.35 GB)** through **llama.cpp on Metal**, with **Qwen3.5-4B Q4_K_M (3.03 GB)** as the comparison at a similar download size. Both have Apache-2.0 weights. Gemma captured the confirmed English and Polish decisions and their deadlines in the local spot checks when the runner applied the JSON grammar directly. It still kept a superseded assignment in mixed speech. Test **Qwen3.5-2B (1.28 GB)** on 8 GB hardware and **Bielik 11B v3.2 (6.72 GB)** as a Polish-focused reference. Choose a shipped model after comparing grounded summaries and memory under load. [Gemma QAT files](https://huggingface.co/google/gemma-4-E2B-it-qat-q4_0-gguf/tree/675cff42a74c774d6cb76f76d8eacb49b48c9b93) · [Qwen 4B GGUF](https://huggingface.co/ggml-org/Qwen3.5-4B-GGUF/tree/8d43d974efc48399cb58957ad49c8b26bf5a109c) · [Bielik report](https://arxiv.org/abs/2612.10041)
 
-The first feature would be **Summarize** in the archived transcript viewer, with **Decisions**, **Action items**, and **Open questions**. Each item cites the turns that support it. An owner or deadline can be unknown. Generate a draft on request after Stop, using the final text and speaker labels. This keeps inference out of live capture and lets someone regenerate the summary from an older transcript. [Archive viewer](../Sources/Desktop/ArchivedMeetingTranscriptWindow.swift) · [Stop and save](../Sources/Desktop/MeetingTranscript.swift)
+The first feature would be **Summarize** in the archived transcript viewer, with **Decisions**, **Action items**, and **Open questions**. Each item cites the turns that support it. An owner or deadline can be unknown. Generate a draft on request after Stop, using the final text and speaker labels. This keeps inference out of live capture and lets someone regenerate the summary from an older transcript. [Archive viewer](../Sources/Desktop/ArchivedMeetingTranscriptView.swift) · [Stop and save](../Sources/Desktop/MeetingTranscript.swift)
 
 ## Model shortlist
 
@@ -41,6 +43,8 @@ The GGUF runs used SHA-256-verified text-only weights, llama.cpp build b12977, a
 
 In a separate Gemma chat-endpoint run, Polish and mixed requests spent the 512-token cap on reasoning despite the non-thinking request. Applying the same template and constraining the completion directly produced JSON on both. The runtime and decoding path are part of the candidate. [Gemma thinking controls](https://gemma.ai/get-started/capabilities/thinking/) · [llama.cpp completion API](https://github.com/ggml-org/llama.cpp/blob/b12977/tools/server/README.md)
 
+The text-only experiment used `gemma-4-E2B_q4_0-it.gguf` from revision `675cff42a74c774d6cb76f76d8eacb49b48c9b93`. Its Git LFS pointer specifies 3,349,516,256 bytes and SHA-256 `fa401b55b07ee70a54c6dae3903c783a6e65064312529ea57175cb5f8dec6634`. The `llama-b12977-bin-macos-arm64.tar.gz` release has SHA-256 `3eca6041c3a4e1a42c56136c34b88c55f5dc52028b8947f3e688548de1d7b1c9`. Its `llama-server` Mach-O targets macOS 13.3 and loads the included dylibs from its own directory. Keep the release's MIT notice with the runtime. [Gemma Git LFS pointer](https://huggingface.co/google/gemma-4-E2B-it-qat-q4_0-gguf/raw/675cff42a74c774d6cb76f76d8eacb49b48c9b93/gemma-4-E2B_q4_0-it.gguf) · [llama.cpp release assets](https://api.github.com/repos/ggml-org/llama.cpp/releases/tags/b12977) · [llama.cpp license](https://github.com/ggml-org/llama.cpp/blob/b12977/LICENSE)
+
 These are short synthetic examples. The timings exclude model load and template rendering for GGUF and cover one machine and these answers. Every GGUF model retained Adam’s superseded plan in some form. Validate whole meetings, 8 and 16 GB systems, and actual ASR output before choosing a default. A valid JSON record with a real turn ID can still state the wrong assignment.
 
 <details>
@@ -74,6 +78,32 @@ Mixed
 ```
 
 </details>
+
+## Gemma 4 E2B and E4B QAT comparison
+
+| Text-only Q4_0 weights | Exact bytes | Download size |
+| --- | ---: | ---: |
+| Gemma 4 E2B-IT QAT | 3,349,516,256 | 3.35 GB |
+| Gemma 4 E4B-IT QAT | 5,154,941,280 | 5.15 GB |
+
+E4B adds 1.81 GB on disk, a 54% increase over E2B. Keeping both uses 8.50 GB for the weights. The vision projector is a separate download. [E2B Git LFS pointer](https://huggingface.co/google/gemma-4-E2B-it-qat-q4_0-gguf/raw/675cff42a74c774d6cb76f76d8eacb49b48c9b93/gemma-4-E2B_q4_0-it.gguf) · [E4B Git LFS pointer](https://huggingface.co/google/gemma-4-E4B-it-qat-q4_0-gguf/raw/4b4a2c1d584be7264f87aac328a1bc739ce81b6c/gemma-4-E4B_q4_0-it.gguf)
+
+In Google's no-thinking evaluations, E4B scored 95.2 versus E2B's 83.0 on RULER at 32K and 86.6 versus 70.4 at 128K. RULER measures long-context information retrieval. The local test uses the app's QAT files, prompts, and output constraints to measure meeting notes. [Gemma 4 technical report, Table 9](https://arxiv.org/html/2607.02770v1#S4.T9)
+
+The paired runs used the Gemma prototype's prompts, transcript splitting, citation validation, and JSON grammar with llama.cpp b12977 and Metal on a 32 GiB M1 Pro. Both models used an 8,192-token context, greedy decoding, thinking disabled, and the same 768-token output limit per request. Each timed summary started a model worker and released it afterward. The short-fixture figures below time summarization after the worker became ready.
+
+| Short fixture | E2B | E4B | What changed |
+| --- | ---: | ---: | --- |
+| English | 4.61 s | 7.01 s | Both kept the approved budget, cancellation, and checklist assignment. E2B turned a quoted instruction into an action. E4B omitted it, then inferred a question about the replacement shipment date. |
+| Polish | 4.41 s | 6.05 s | Both kept the approved amount, cancellation, and checklist assignment. E4B dropped the rejected proposal that E2B listed as open. |
+| Mixed English and Polish | 5.93 s | 4.67 s | E4B cited the correct source for the EUR cap and dropped Adam's superseded assignment. It omitted the unnamed speaker's log check, which E2B kept. Both put Marta's commitment under decisions. |
+
+| Longer input | E2B after load | E4B after load | What changed |
+| --- | ---: | ---: | --- |
+| 139-turn synthetic meeting with a change of budget and owner | 12.89 s | 37.91 s | Both merged all three parts, kept the new $26,450.75 cap, and reassigned the report to Nia for Thursday at 16:00 UTC. E2B explicitly recorded the cancellation of the Tuesday send. E4B retained the open embargo question that E2B missed. |
+| 13-minute archive, 255 turns | 23.15 s | 49.98 s | Both merged both parts and returned eight notes with zero skipped. E2B cited 10 distinct turns and E4B cited 16. The citation counts measure breadth only. |
+
+Worker resident size at readiness was approximately 3.60 GB for E2B and 5.38 GB for E4B, including mapped pages. These are worker RSS snapshots. The timing figures come from one pass per fixture on one Mac, excluding model download, checksum verification, and startup. In these cases E4B avoided several false or stale commitments and cited more turns from the beginning and end of the archive, at the cost of 1.81 GB of storage and roughly double the archive summarization time.
 
 ## macOS runtime and throughput
 
