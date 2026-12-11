@@ -49,9 +49,10 @@ struct ArchivedMeetingTranscriptView: View {
   @State private var transcriptJump: ArchivedTranscriptJump?
   @State private var isBackHovered = false
   @Environment(\.colorScheme) private var colorScheme
-  @Environment(\.displayScale) private var displayScale
   @ScaledMetric(relativeTo: .body) private var toolbarHeight = MeetingTranscriptStyle.toolbarContentHeight
   @ScaledMetric(relativeTo: .caption) private var timestampGlyphWidth = MeetingTranscriptStyle.timestampGlyphWidth
+
+  private var palette: DesktopWindowPalette { DesktopWindowPalette(colorScheme: colorScheme) }
 
   private var generationID: UUID? {
     if case .generating(let id, _) = summaryState { return id }
@@ -64,11 +65,12 @@ struct ArchivedMeetingTranscriptView: View {
   }
 
   var body: some View {
-    let palette = DesktopWindowPalette(colorScheme: colorScheme)
     let requestID = isVisible ? generationID : nil
-    let unavailableReason = AppleMeetingSummarizer.unavailableReason
     VStack(spacing: 0) {
-      header(palette: palette, unavailableReason: unavailableReason)
+      archiveToolbar(unavailableReason: AppleMeetingSummarizer.unavailableReason)
+        .padding(.horizontal, MeetingTranscriptStyle.horizontalPadding)
+        .padding(.vertical, MeetingTranscriptStyle.toolbarVerticalPadding)
+        .overlay(alignment: .bottom) { WorkspaceDivider() }
 
       ZStack {
         ArchivedTranscriptTextView(text: transcript.text, colorScheme: colorScheme,
@@ -115,19 +117,7 @@ struct ArchivedMeetingTranscriptView: View {
     }
   }
 
-  private func header(palette: DesktopWindowPalette, unavailableReason: String?) -> some View {
-    archiveToolbar(palette: palette, unavailableReason: unavailableReason)
-      .padding(.horizontal, MeetingTranscriptStyle.horizontalPadding)
-      .padding(.vertical, MeetingTranscriptStyle.recordingStripVerticalPadding)
-      .overlay(alignment: .bottom) {
-        Rectangle()
-          .fill(palette.separator)
-          .frame(height: 1 / displayScale)
-          .accessibilityHidden(true)
-      }
-  }
-
-  private func archiveToolbar(palette: DesktopWindowPalette, unavailableReason: String?) -> some View {
+  private func archiveToolbar(unavailableReason: String?) -> some View {
     GeometryReader { geometry in
       // The trailing side must fit both transcript actions and progress when the transcript is visible.
       let compact = showsSummaryTabs && geometry.size.width < 980
@@ -138,7 +128,7 @@ struct ArchivedMeetingTranscriptView: View {
         HStack(spacing: 8) {
           backButton
             .fixedSize(horizontal: true, vertical: false)
-          archiveIdentity(palette: palette)
+          archiveIdentity
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .frame(width: showsSummaryTabs ? sideWidth : nil, alignment: .leading)
@@ -154,33 +144,21 @@ struct ArchivedMeetingTranscriptView: View {
     .frame(height: toolbarHeight)
   }
 
-  private func archiveIdentity(palette: DesktopWindowPalette) -> some View {
+  private var archiveIdentity: some View {
     let entry = transcript.entry
     let description = "\(entry.applicationName) · \(entry.archiveDetails)"
     return ViewThatFits(in: .horizontal) {
-      archiveTitle(details: entry.archiveDetails, palette: palette)
+      TranscriptSourceLabel(application: entry.applicationName, details: entry.archiveDetails)
         .fixedSize(horizontal: true, vertical: false)
-      archiveTitle(details: entry.displayDate, palette: palette)
+      TranscriptSourceLabel(application: entry.applicationName, details: entry.displayDate)
         .fixedSize(horizontal: true, vertical: false)
-      archiveTitle(details: entry.startedAt.formatted(date: .numeric, time: .shortened), palette: palette)
+      TranscriptSourceLabel(application: entry.applicationName,
+        details: entry.startedAt.formatted(date: .numeric, time: .shortened))
     }
     .help(description)
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(description)
     .accessibilityAddTraits(.isHeader)
-  }
-
-  private func archiveTitle(details: String, palette: DesktopWindowPalette) -> some View {
-    HStack(alignment: .firstTextBaseline, spacing: 6) {
-      Text(transcript.entry.applicationName)
-        .fontWeight(.semibold)
-        .lineLimit(1)
-      Text(details)
-        .font(.caption)
-        .foregroundStyle(palette.secondaryText)
-        .lineLimit(1)
-        .layoutPriority(1)
-    }
   }
 
   private var backButton: some View {
@@ -189,7 +167,7 @@ struct ArchivedMeetingTranscriptView: View {
       onBack()
     } label: {
       Label("Back", systemImage: "chevron.left")
-        .foregroundStyle(isBackHovered ? Color.primary : Color.secondary)
+        .foregroundStyle(isBackHovered ? Color.primary : palette.secondaryText)
         .frame(height: toolbarHeight)
         .background {
           RoundedRectangle(cornerRadius: 6)
@@ -254,7 +232,7 @@ struct ArchivedMeetingTranscriptView: View {
       ProgressView().controlSize(.small)
       label
         .font(.caption)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(palette.secondaryText)
     }
     .fixedSize(horizontal: true, vertical: false)
   }
@@ -348,11 +326,10 @@ struct ArchivedMeetingTranscriptView: View {
   }
 
   private func unavailableSummary(_ reason: String) -> some View {
-    ContentUnavailableView {
-      Label("Summary unavailable", systemImage: "doc.text")
-    } description: {
-      Text(reason)
-    }
+    WorkspaceStatusMessage(title: "Summary unavailable", detail: Text(reason), alignment: .center)
+      .multilineTextAlignment(.center)
+      .frame(maxWidth: 360)
+      .padding(.horizontal, MeetingTranscriptStyle.horizontalPadding)
   }
 
   private func startSummary() {

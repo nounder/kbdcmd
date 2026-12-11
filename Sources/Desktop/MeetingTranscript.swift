@@ -11,7 +11,7 @@ enum MeetingTranscriptStyle {
   static let horizontalPadding: CGFloat = 15
   static let verticalPadding: CGFloat = 12
   static let toolbarContentHeight: CGFloat = 28
-  static let recordingStripVerticalPadding: CGFloat = 7
+  static let toolbarVerticalPadding: CGFloat = 7
   static let rowSpacing: CGFloat = 10
   static let timestampSpacing: CGFloat = 9
   static let timestampGlyphWidth: CGFloat = 7
@@ -33,6 +33,23 @@ enum MeetingTranscriptStyle {
     func resolve(in environment: EnvironmentValues) -> Color.Resolved {
       source.tint(in: environment.colorScheme).resolve(in: environment)
     }
+  }
+}
+
+struct TranscriptSourceLabel: View {
+  let application: String
+  let details: String
+  @Environment(\.colorScheme) private var colorScheme
+
+  var body: some View {
+    HStack(alignment: .firstTextBaseline, spacing: 6) {
+      Text(application).fontWeight(.semibold)
+      Text(details)
+        .font(.caption)
+        .foregroundStyle(DesktopWindowPalette(colorScheme: colorScheme).secondaryText)
+        .layoutPriority(1)
+    }
+    .lineLimit(1)
   }
 }
 
@@ -578,7 +595,7 @@ struct MeetingTranscriptView: View {
   @State private var scrollPhase = ScrollPhase.idle
   @State private var scrollToLatestRequest = 0
   @Environment(\.colorScheme) private var colorScheme
-  @Environment(\.displayScale) private var displayScale
+  @ScaledMetric(relativeTo: .body) private var toolbarHeight = MeetingTranscriptStyle.toolbarContentHeight
   @Environment(\.isEnabled) private var isEnabled
   @ScaledMetric(relativeTo: .caption) private var timestampGlyphWidth = MeetingTranscriptStyle.timestampGlyphWidth
 
@@ -633,7 +650,6 @@ struct MeetingTranscriptView: View {
 
   private var header: some View {
     let isIdle = meeting.phase == .idle
-    let verticalPadding = isIdle ? MeetingTranscriptStyle.verticalPadding : MeetingTranscriptStyle.recordingStripVerticalPadding
     return HStack(spacing: 8) {
       if isIdle {
         sourcePicker
@@ -648,15 +664,10 @@ struct MeetingTranscriptView: View {
           .disabled(meeting.selectedApplication == nil)
       }
     }
-    .frame(minHeight: MeetingTranscriptStyle.toolbarContentHeight)
+    .frame(minHeight: toolbarHeight)
     .padding(.horizontal, MeetingTranscriptStyle.horizontalPadding)
-    .padding(.vertical, verticalPadding)
-    .overlay(alignment: .bottom) {
-      Rectangle()
-        .fill(palette.separator)
-        .frame(height: 1 / displayScale)
-        .accessibilityHidden(true)
-    }
+    .padding(.vertical, MeetingTranscriptStyle.toolbarVerticalPadding)
+    .overlay(alignment: .bottom) { WorkspaceDivider() }
   }
 
   @ViewBuilder
@@ -754,16 +765,10 @@ struct MeetingTranscriptView: View {
   private var captureSource: some View {
     let application = meeting.activeApplicationName ?? "Selected app"
     let source = meeting.includesMicrophone ? "Speaker audio and microphone" : "Speaker audio"
-    return HStack(spacing: 5) {
-      Text(application)
-        .lineLimit(1)
-      Text("· \(source)")
-        .foregroundStyle(palette.secondaryText)
-        .fixedSize(horizontal: true, vertical: false)
-    }
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .accessibilityElement(children: .combine)
-    .help("\(application) · \(source)")
+    return TranscriptSourceLabel(application: application, details: "· \(source)")
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .accessibilityElement(children: .combine)
+      .help("\(application) · \(source)")
   }
 
   private var readingControls: some View {
@@ -998,13 +1003,14 @@ private extension ScrollPhase {
 struct MeetingCaptureControls: View {
   @ObservedObject var meeting: MeetingTranscription
   var showLive: (() -> Void)? = nil
+  @ScaledMetric(relativeTo: .body) private var toolbarHeight = MeetingTranscriptStyle.toolbarContentHeight
 
   var body: some View {
     let activity = meterArea
       .padding(.leading, MeetingTranscriptStyle.horizontalPadding)
       .padding(.trailing, 12)
-      .frame(minHeight: MeetingTranscriptStyle.toolbarContentHeight)
-      .padding(.vertical, MeetingTranscriptStyle.recordingStripVerticalPadding)
+      .frame(minHeight: toolbarHeight)
+      .padding(.vertical, MeetingTranscriptStyle.toolbarVerticalPadding)
 
     HStack(spacing: 0) {
       if let showLive {
@@ -1134,8 +1140,7 @@ private struct MeetingSessionActions: View {
           .disabled(!meeting.phase.canPause)
       }
       Button(action: meeting.stop) {
-        Text("Stop").foregroundStyle(
-          colorScheme == .dark ? Color(red: 1, green: 0.75, blue: 0.74) : Color(nsColor: .systemRed))
+        Text("Stop").foregroundStyle(DesktopWindowPalette(colorScheme: colorScheme).destructiveText)
       }
     }
   }

@@ -66,7 +66,7 @@ struct MeetingModelPerformanceSettings: View {
         measurements(result)
       }
     }
-    .padding(.horizontal, 14)
+    .padding(.horizontal, WorkspaceDocumentStyle.cardContentInset)
     .padding(.vertical, 8)
     .task(id: workload) { await refreshResult() }
     .onReceive(meeting.$phase.map { $0 == .idle }.removeDuplicates()) { meetingIsIdle = $0 }

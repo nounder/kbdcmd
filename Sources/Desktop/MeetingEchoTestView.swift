@@ -10,13 +10,16 @@ struct MeetingEchoTestView: View {
   @State private var microphoneError: String?
 
   private var appName: String { application.localizedName ?? "the selected app" }
+  private var palette: DesktopWindowPalette { DesktopWindowPalette(colorScheme: colorScheme) }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 15) {
-      VStack(alignment: .leading, spacing: 4) {
-        Text("Test echo setup").font(.headline)
+    VStack(alignment: .leading, spacing: 16) {
+      VStack(alignment: .leading, spacing: 5) {
+        Text("Test echo setup")
+          .font(.title2.weight(.semibold))
+          .accessibilityAddTraits(.isHeader)
         Text(test.microphoneName.map { "\(appName) + \($0)" } ?? appName)
-          .foregroundStyle(Color.primary.opacity(0.8))
+          .foregroundStyle(palette.secondaryText)
       }
 
       if let result = test.result {
@@ -27,21 +30,18 @@ struct MeetingEchoTestView: View {
 
       if let error = microphoneError ?? test.error {
         Label(error, systemImage: "exclamationmark.triangle")
-          .foregroundStyle(Color.primary.opacity(0.8))
+          .font(.caption)
+          .foregroundStyle(palette.secondaryText)
           .fixedSize(horizontal: false, vertical: true)
       }
 
       actions
     }
-    .font(.callout)
+    .font(.body)
     .controlSize(.regular)
     .padding(18)
     .frame(width: 420)
-    .background {
-      if colorScheme == .dark {
-        DesktopWindowSurface().ignoresSafeArea()
-      }
-    }
+    .background { DesktopWindowSurface().ignoresSafeArea() }
     .interactiveDismissDisabled(test.isRunning)
   }
 
@@ -52,7 +52,7 @@ struct MeetingEchoTestView: View {
       VStack(alignment: .leading, spacing: 8) {
         Text("Play speech in \(appName), then start the test. You’ll read two short prompts and pause playback for the second.")
         Text("Kbdcmd saves a filter choice for this microphone and speaker when the test finds a clear result. Test audio is discarded.")
-          .foregroundStyle(Color.primary.opacity(0.8))
+          .foregroundStyle(palette.secondaryText)
       }
       .fixedSize(horizontal: false, vertical: true)
     case .preparing:
@@ -61,7 +61,7 @@ struct MeetingEchoTestView: View {
       VStack(alignment: .leading, spacing: 6) {
         let guidance = stageGuidance(stage)
         Text(guidance.title).fontWeight(.semibold)
-        Text(guidance.detail).foregroundStyle(Color.primary.opacity(0.8))
+        Text(guidance.detail).foregroundStyle(palette.secondaryText)
         if let prompt = stage.prompt {
           Text(prompt).font(.title3.weight(.semibold))
         }
@@ -91,7 +91,7 @@ struct MeetingEchoTestView: View {
   private func progressMessage(_ message: String) -> some View {
     HStack(spacing: 8) {
       ProgressView().controlSize(.small)
-      Text(message).foregroundStyle(Color.primary.opacity(0.8))
+      Text(message).foregroundStyle(palette.secondaryText)
     }
   }
 
@@ -133,6 +133,9 @@ struct MeetingEchoTestView: View {
 private struct MeetingEchoTestResults: View {
   let result: MeetingEchoTest.Result
   let appName: String
+  @Environment(\.colorScheme) private var colorScheme
+
+  private var palette: DesktopWindowPalette { DesktopWindowPalette(colorScheme: colorScheme) }
 
   private struct Measurement: Identifiable {
     let label: String
@@ -284,11 +287,11 @@ private struct MeetingEchoTestResults: View {
     VStack(alignment: .leading, spacing: 10) {
       VStack(alignment: .leading, spacing: 4) {
         Text(headline).fontWeight(.semibold)
-        if let guidance { Text(guidance).foregroundStyle(Color.primary.opacity(0.8)) }
+        if let guidance { Text(guidance).foregroundStyle(palette.secondaryText) }
       }
       VStack(alignment: .leading, spacing: 4) {
         Text(filterResult.title).fontWeight(.semibold)
-        Text(filterResult.detail).foregroundStyle(Color.primary.opacity(0.8))
+        Text(filterResult.detail).foregroundStyle(palette.secondaryText)
       }
       .fixedSize(horizontal: false, vertical: true)
       if !wordMeasurements.isEmpty {
@@ -314,7 +317,7 @@ private struct MeetingEchoTestResults: View {
         VStack(alignment: .leading, spacing: 9) {
           rows(measurements + tracks)
           Text(calibrationTitle).fontWeight(.semibold)
-          Text(calibrationDetail).foregroundStyle(Color.primary.opacity(0.8))
+          Text(calibrationDetail).foregroundStyle(palette.secondaryText)
         }
         .padding(.top, 8)
       }
@@ -345,7 +348,7 @@ private struct MeetingEchoTestResults: View {
           Spacer(minLength: 0)
           Text(row.value)
             .monospacedDigit()
-            .foregroundStyle(Color.primary.opacity(0.8))
+            .foregroundStyle(palette.secondaryText)
             .multilineTextAlignment(.trailing)
             .fixedSize(horizontal: false, vertical: true)
         }

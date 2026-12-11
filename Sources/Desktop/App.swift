@@ -6,6 +6,7 @@ import SwiftUI
 struct InstallDialogView: View {
   let onInstall: () -> Void
   let onCancel: () -> Void
+  @Environment(\.colorScheme) private var colorScheme
 
   var body: some View {
     VStack(spacing: 20) {
@@ -23,7 +24,7 @@ struct InstallDialogView: View {
           "Kbdcmd works best when installed in your Applications folder."
         )
         .font(.body)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(DesktopWindowPalette(colorScheme: colorScheme).secondaryText)
         .multilineTextAlignment(.center)
         .fixedSize(horizontal: false, vertical: true)
       }
@@ -49,7 +50,7 @@ struct InstallDialogView: View {
     }
     .padding(28)
     .frame(width: 280)
-    .background { DesktopWindowSurface(tintsLightMode: false).ignoresSafeArea() }
+    .background { DesktopWindowSurface().ignoresSafeArea() }
   }
 }
 
@@ -57,8 +58,10 @@ struct AccessibilityPermissionView: View {
   @Binding var permissionGranted: Bool
   let onOpenSettings: () -> Void
   let onQuit: () -> Void
+  @Environment(\.colorScheme) private var colorScheme
 
   var body: some View {
+    let palette = DesktopWindowPalette(colorScheme: colorScheme)
     VStack(spacing: 24) {
       // Animated icon
       ZStack {
@@ -85,13 +88,13 @@ struct AccessibilityPermissionView: View {
           .fontWeight(.semibold)
 
         if permissionGranted {
-          Text("Starting Kbdcmd...")
+          Text("Starting Kbdcmd…")
             .font(.body)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(palette.secondaryText)
         } else {
           Text("Kbdcmd needs Accessibility permission to monitor keyboard shortcuts and interact with other apps.")
             .font(.body)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(palette.secondaryText)
             .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
         }
@@ -109,13 +112,13 @@ struct AccessibilityPermissionView: View {
           Circle()
             .fill(Color.orange)
             .frame(width: 8, height: 8)
-          Text("Waiting for permission...")
+          Text("Waiting for permission…")
             .font(.caption)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(palette.secondaryText)
         }
         .padding(.vertical, 8)
         .padding(.horizontal, 16)
-        .background(Color.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+        .background(palette.insetFill, in: RoundedRectangle(cornerRadius: 8))
 
         VStack(spacing: 10) {
           Button(action: onOpenSettings) {
@@ -140,7 +143,7 @@ struct AccessibilityPermissionView: View {
     }
     .padding(32)
     .frame(width: 340)
-    .background { DesktopWindowSurface(tintsLightMode: false).ignoresSafeArea() }
+    .background { DesktopWindowSurface().ignoresSafeArea() }
     .animation(.spring(response: 0.4, dampingFraction: 0.8), value: permissionGranted)
   }
 }
@@ -149,6 +152,7 @@ struct StepRow: View {
   let number: Int
   let text: String
   var hint: String? = nil
+  @Environment(\.colorScheme) private var colorScheme
 
   var body: some View {
     HStack(alignment: .top, spacing: 12) {
@@ -166,7 +170,7 @@ struct StepRow: View {
         if let hint = hint {
           Text(hint)
             .font(.caption)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(DesktopWindowPalette(colorScheme: colorScheme).secondaryText)
         }
       }
     }

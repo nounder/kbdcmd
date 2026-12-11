@@ -241,8 +241,8 @@ struct SettingsView: View {
     var detail: String {
       switch self {
       case .dictation: return "Offline dictation in 25 languages."
-      case .meeting(.neuralEcho): return "Reduces playback echo picked up by the microphone."
-      case .meeting(.speakerDiarization): return "Numbers voices heard through the selected app."
+      case .meeting(.neuralEcho): return "Reduces echo from your speakers."
+      case .meeting(.speakerDiarization): return "Numbers speakers in the selected app."
       }
     }
 
@@ -270,8 +270,8 @@ struct SettingsView: View {
   @State private var visitedDestinations: Set<WorkspaceDestination> = []
   @State private var hoveredDestination: WorkspaceDestination?
   @FocusState private var focusedDestination: WorkspaceDestination?
+  @FocusState private var hotwordsFocused: Bool
   @Environment(\.colorScheme) private var colorScheme
-  @Environment(\.displayScale) private var displayScale
   @ObservedObject private var settings = SettingsStore.shared
   @ObservedObject private var modelStatus = DictationModelStatus.shared
   @ObservedObject private var meetingModelStatus = MeetingModelStatus.shared
@@ -377,13 +377,7 @@ struct SettingsView: View {
     .frame(maxWidth: .infinity)
     .frame(height: 30)
     .background(palette.insetFill)
-    .overlay(alignment: .bottom) {
-      Rectangle()
-        .fill(palette.separator)
-        .frame(height: 1 / displayScale)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
+    .overlay(alignment: .bottom) { WorkspaceDivider() }
     .onMoveCommand(perform: moveNavigationFocus)
     .accessibilityElement(children: .contain)
     .accessibilityLabel("Kbdcmd navigation")
@@ -456,13 +450,7 @@ struct SettingsView: View {
       meeting: meeting,
       showLive: destination == .liveTranscript ? nil : { select(.liveTranscript) }
     )
-    .overlay(alignment: .bottom) {
-      Rectangle()
-        .fill(palette.separator)
-        .frame(height: 1 / displayScale)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
+    .overlay(alignment: .bottom) { WorkspaceDivider() }
   }
 
   private var detail: some View {
@@ -587,7 +575,7 @@ struct SettingsView: View {
       if let error = loginItem.errorMessage {
         Text(error)
           .font(.caption)
-          .foregroundStyle(.red)
+          .foregroundStyle(palette.destructiveText)
           .padding(.horizontal, WorkspaceDocumentStyle.cardContentInset)
           .padding(.bottom, 8)
       }
@@ -649,9 +637,7 @@ struct SettingsView: View {
             Text(behavior.rawValue).tag(behavior)
           }
         }
-        .labelsHidden()
-        .pickerStyle(.menu)
-        .frame(width: 150, alignment: .trailing)
+        .settingsMenu()
       }
       .disabled(!settings.dictationEnabled)
       rowDivider
@@ -661,9 +647,7 @@ struct SettingsView: View {
             Text(shortcut.label).tag(shortcut)
           }
         }
-        .labelsHidden()
-        .pickerStyle(.menu)
-        .frame(width: 150, alignment: .trailing)
+        .settingsMenu()
       }
       .disabled(!settings.dictationEnabled)
       rowDivider
@@ -678,14 +662,13 @@ struct SettingsView: View {
             Text("Unavailable microphone").tag(settings.microphoneUID)
           }
         }
-        .labelsHidden()
-        .pickerStyle(.menu)
-        .frame(width: 150, alignment: .trailing)
+        .settingsMenu()
         Button {
           settings.refreshMicrophones()
         } label: {
           Image(systemName: "arrow.clockwise")
         }
+        .accessibilityLabel("Refresh microphones")
         .help("Refresh microphones")
       }
       .disabled(!settings.dictationEnabled)
@@ -701,9 +684,7 @@ struct SettingsView: View {
             Text(mode.label).tag(mode)
           }
         }
-        .labelsHidden()
-        .pickerStyle(.menu)
-        .frame(width: 150, alignment: .trailing)
+        .settingsMenu()
       }
       .disabled(!settings.dictationEnabled)
       rowDivider
@@ -726,15 +707,12 @@ struct SettingsView: View {
           detail: "Help dictation recognize words it often gets wrong, such as “Kbdcmd” or a teammate’s name. Enter one word or phrase per line."
         )
         TextEditor(text: $settings.hotwordsText)
+          .focused($hotwordsFocused)
           .accessibilityLabel("Hotwords")
           .scrollContentBackground(.hidden)
           .padding(8)
           .frame(height: 90)
-          .background(palette.insetFill, in: RoundedRectangle(cornerRadius: 8))
-          .overlay {
-            RoundedRectangle(cornerRadius: 8)
-              .strokeBorder(palette.separator, lineWidth: 1 / displayScale)
-          }
+          .modifier(WorkspaceFieldStyle(focused: $hotwordsFocused))
         if let error = settings.hotwordError {
           Text(error)
             .font(.caption)
@@ -753,6 +731,7 @@ struct SettingsView: View {
             .foregroundStyle(palette.secondaryText)
         }
         Slider(value: $settings.hotwordBoost, in: 0.5...8)
+          .accessibilityLabel("Recognition strength")
           .accessibilityValue(recognitionStrengthLabel)
         HStack {
           Text("Subtle")
@@ -815,7 +794,7 @@ struct SettingsView: View {
         shortcutRecorder.stop()
         settings.transcribeShortcut = .fn
       } label: {
-        Image(systemName: "arrow.clockwise")
+        Image(systemName: "arrow.counterclockwise")
       }
       .accessibilityLabel("Reset transcribe shortcut to Fn")
       .help("Reset to Fn")
@@ -835,10 +814,7 @@ struct SettingsView: View {
   }
 
   private var rowDivider: some View {
-    Rectangle()
-      .fill(palette.separator)
-      .frame(height: 1 / displayScale)
-      .padding(.leading, WorkspaceDocumentStyle.cardContentInset)
+    WorkspaceDocumentStyle.rowDivider
   }
 
   private func settingRow<Control: View>(
@@ -966,28 +942,19 @@ struct SettingsView: View {
     let hasModelFiles = files != .missing
     let downloadBytes = model.downloadSizeBytes(precision: encoderPrecision)
     let size = ByteCountFormatter.string(fromByteCount: Int64(downloadBytes), countStyle: .file)
-    return VStack(alignment: .leading, spacing: 5) {
-      HStack(spacing: 10) {
-        Text(model.title)
-          .fixedSize(horizontal: false, vertical: true)
-        Spacer(minLength: 0)
-        HStack(spacing: 8) {
-          modelStatusControls(model, state: state, inUse: inUse, hasModelFiles: hasModelFiles)
-          if hasModelFiles || state == .loaded {
-            Button("Delete files…", role: .destructive) { modelToDelete = model }
-              .disabled(state.isBusy || inUse)
-              .accessibilityLabel("Delete \(model.title) files")
-              .help("Remove the downloaded files to free disk space")
-          }
+    return settingRow(model.title, detail: "\(model.detail) \(size) download.") {
+      HStack(spacing: 8) {
+        modelStatusControls(model, state: state, inUse: inUse, hasModelFiles: hasModelFiles)
+        if hasModelFiles || state == .loaded {
+          Button("Delete files…", role: .destructive) { modelToDelete = model }
+            .disabled(state.isBusy || inUse)
+            .accessibilityLabel("Delete \(model.title) files")
+            .help("Remove the downloaded files to free disk space")
         }
-        .lineLimit(1)
-        .fixedSize(horizontal: true, vertical: false)
       }
-      modelStatusLabel("\(model.detail) \(size) download.")
-        .fixedSize(horizontal: false, vertical: true)
+      .lineLimit(1)
+      .fixedSize(horizontal: true, vertical: false)
     }
-    .padding(.horizontal, WorkspaceDocumentStyle.cardContentInset)
-    .padding(.vertical, 8)
     .confirmationDialog("Delete \(model.title)?", isPresented: Binding(
       get: { modelToDelete == model },
       set: { if !$0 && modelToDelete == model { modelToDelete = nil } }
@@ -1056,9 +1023,7 @@ struct SettingsView: View {
           Text(delay.label).tag(delay)
         }
       }
-      .labelsHidden()
-      .pickerStyle(.menu)
-      .frame(width: 150, alignment: .trailing)
+      .settingsMenu()
       .disabled(!enabled)
     }
   }
@@ -1101,8 +1066,8 @@ struct SettingsView: View {
   }
 
   private func modelProgress(_ message: String) -> some View {
-    HStack {
-      ProgressView()
+    HStack(spacing: 6) {
+      ProgressView().controlSize(.small)
       modelStatusLabel(message)
     }
   }
@@ -1115,6 +1080,23 @@ struct SettingsView: View {
 }
 
 private extension View {
+  func settingsMenu() -> some View {
+    Group {
+      #if compiler(>=6.2)
+      if #available(macOS 26, *) {
+        buttonSizing(.flexible)
+      } else {
+        self
+      }
+      #else
+      self
+      #endif
+    }
+    .labelsHidden()
+    .pickerStyle(.menu)
+    .frame(width: 150, alignment: .trailing)
+  }
+
   func workspacePageVisible(_ visible: Bool) -> some View {
     opacity(visible ? 1 : 0)
       .allowsHitTesting(visible)

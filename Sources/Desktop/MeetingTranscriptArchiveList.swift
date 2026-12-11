@@ -51,8 +51,6 @@ struct MeetingTranscriptArchiveList: View {
   let onDelete: (UUID) -> Void
 
   @Environment(\.colorScheme) private var colorScheme
-  @Environment(\.colorSchemeContrast) private var contrast
-  @Environment(\.displayScale) private var displayScale
   @Environment(\.calendar) private var calendar
   @Environment(\.locale) private var locale
   @Environment(\.timeZone) private var timeZone
@@ -95,39 +93,34 @@ struct MeetingTranscriptArchiveList: View {
           Spacer(minLength: 0)
           Button("Retry") { archiveRevision = UUID() }
         }
+        .padding(.horizontal, WorkspaceDocumentStyle.cardContentInset)
       }
       if let actionError {
         archiveErrorMessage(actionError)
+          .padding(.horizontal, WorkspaceDocumentStyle.cardContentInset)
       }
       if let error = result?.error {
         archiveErrorMessage(error)
+          .padding(.horizontal, WorkspaceDocumentStyle.cardContentInset)
       }
       if let snapshot, !snapshot.catalog.days.isEmpty {
         let days = result?.days ?? snapshot.catalog.days
         ForEach(days) { day in transcriptGroup(day) }
         if days.isEmpty, let result, result.error == nil {
-          VStack(alignment: .leading, spacing: 4) {
-            Text("No matching transcripts").fontWeight(.medium)
-            Text(result.request.query.count < MeetingTranscriptArchive.minimumTextQueryLength
+          WorkspaceStatusMessage(title: "No matching transcripts",
+            detail: Text(result.request.query.count < MeetingTranscriptArchive.minimumTextQueryLength
               ? "Enter at least 4 characters to search transcript text."
-              : "Try a different app, date, start time, or phrase.")
-              .font(.caption)
-              .foregroundStyle(palette.secondaryText)
-          }
-          .accessibilityElement(children: .combine)
+              : "Try a different app, date, start time, or phrase."))
+            .padding(.horizontal, WorkspaceDocumentStyle.cardContentInset)
         }
       } else if loadError == nil {
         if snapshot == nil {
           ProgressView("Loading transcripts…")
+            .controlSize(.small)
+            .padding(.horizontal, WorkspaceDocumentStyle.cardContentInset)
         } else {
-          VStack(alignment: .leading, spacing: 4) {
-            Text("No saved transcripts")
-              .fontWeight(.medium)
-            Text("Transcripts appear here after you click Stop.")
-              .font(.caption)
-              .foregroundStyle(palette.secondaryText)
-          }
-          .accessibilityElement(children: .combine)
+          WorkspaceStatusMessage(title: "No saved transcripts", detail: Text("Transcripts appear here after you click Stop."))
+            .padding(.horizontal, WorkspaceDocumentStyle.cardContentInset)
         }
       }
     }
@@ -161,9 +154,7 @@ struct MeetingTranscriptArchiveList: View {
   }
 
   private func searchHeader(isSearching: Bool) -> some View {
-    let fieldShape = RoundedRectangle(cornerRadius: 8, style: .continuous)
-    let border = contrast == .increased ? palette.secondaryText : palette.separator
-    return HStack(spacing: 12) {
+    HStack(spacing: 12) {
       WorkspaceDocumentStyle.sectionHeading(Text("Find a transcript"))
       Spacer(minLength: 0)
       HStack(spacing: 6) {
@@ -183,16 +174,8 @@ struct MeetingTranscriptArchiveList: View {
         .frame(width: 14, height: 14)
       }
       .padding(.horizontal, 10)
-      .frame(minWidth: 170, idealWidth: 230, maxWidth: 230, minHeight: 28)
-      .background {
-        fieldShape.fill(palette.insetFill)
-          .onTapGesture { searchFocused = true }
-      }
-      .overlay {
-        fieldShape.strokeBorder(searchFocused ? Color.accentColor : border,
-          lineWidth: searchFocused ? 2 : 1)
-          .allowsHitTesting(false)
-      }
+      .frame(minWidth: 170, idealWidth: 230, maxWidth: 230, minHeight: WorkspaceDocumentStyle.sectionHeaderHeight)
+      .modifier(WorkspaceFieldStyle(focused: $searchFocused))
       .help("Search by app, date, or start time. Enter at least 4 characters to search transcript text.")
     }
   }
@@ -203,10 +186,7 @@ struct MeetingTranscriptArchiveList: View {
       LazyVStack(alignment: .leading, spacing: 0) {
         ForEach(day.rows) { row in
           if row.id != day.rows.first?.id {
-            Rectangle()
-              .fill(palette.separator)
-              .frame(height: 1 / displayScale)
-              .padding(.horizontal, WorkspaceDocumentStyle.cardContentInset)
+            WorkspaceDocumentStyle.rowDivider
           }
           transcriptRow(row)
         }
