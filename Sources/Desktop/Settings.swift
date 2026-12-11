@@ -345,6 +345,7 @@ struct SettingsView: View {
         refreshSettingsStatus()
         updateVisibleSection()
       } else {
+        hotwordsFocused = false
         shortcutRecorder.stop()
       }
     }

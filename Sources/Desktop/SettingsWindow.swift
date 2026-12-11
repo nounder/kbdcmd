@@ -79,7 +79,8 @@ final class WorkspaceWindow: NSObject, ObservableObject, NSWindowDelegate {
 
   private func showWindow() {
     let window = window ?? makeWindow()
-    if window.contentView == nil {
+    let needsContent = window.contentView == nil
+    if needsContent {
       let host = NSHostingView(rootView: WorkspaceContent(workspace: self, meeting: meeting))
       host.sizingOptions = []
       window.contentView = host
@@ -94,6 +95,10 @@ final class WorkspaceWindow: NSObject, ObservableObject, NSWindowDelegate {
     if window.isMiniaturized { window.deminiaturize(nil) }
     window.makeKeyAndOrderFront(nil)
     window.orderFrontRegardless()
+    // AppKit automatically picks Hotwords as the first editable control.
+    if needsContent && destination == .settings && window.firstResponder is NSTextView {
+      window.makeFirstResponder(nil)
+    }
   }
 
   private func makeWindow() -> NSWindow {
