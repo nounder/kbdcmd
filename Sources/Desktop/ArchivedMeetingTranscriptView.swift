@@ -201,8 +201,8 @@ struct ArchivedMeetingTranscriptView: View {
     .buttonStyle(.borderless)
     .onHover { isBackHovered = $0 }
     .keyboardShortcut(.cancelAction)
-    .accessibilityLabel("Back to Archive")
-    .help("Back to Archive")
+    .accessibilityLabel("Back to \(WorkspaceDestination.archive.title)")
+    .help("Back to \(WorkspaceDestination.archive.title)")
   }
 
   private func headerActions(unavailableReason: String?, compact: Bool) -> some View {
@@ -274,7 +274,7 @@ struct ArchivedMeetingTranscriptView: View {
       for segment in 0..<picker.segmentCount {
         picker.setWidth(segmentWidth, forSegment: segment)
       }
-      picker.setAccessibilityLabel(String(localized: "Archive view"))
+      picker.setAccessibilityLabel(String(localized: "Transcript view"))
       return picker
     }
 

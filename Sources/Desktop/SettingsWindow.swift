@@ -8,11 +8,13 @@ enum WorkspaceDestination: CaseIterable, Hashable {
 
   var title: String {
     switch self {
-    case .liveTranscript: "Live Transcript"
+    case .liveTranscript: "Live Transcribe"
     case .settings: "Settings"
-    case .archive: "Archive"
+    case .archive: "Transcripts"
     }
   }
+
+  var menuTitle: String { title + "…" }
 }
 
 enum SettingsSection: String, CaseIterable, Identifiable {
@@ -133,7 +135,7 @@ final class WorkspaceWindow: NSObject, ObservableObject, NSWindowDelegate {
       guard meeting.phase == .idle else { return nil }
       return { self.meeting.showsTimestamps.toggle() }
     case "p": return meeting.pause
-    case "r": return meeting.resume  // Reserve Command-R here so it can't restart Kbdcmd.
+    case "r": return meeting.resume
     default: return nil
     }
   }

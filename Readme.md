@@ -91,15 +91,15 @@ When dictation is enabled, Kbdcmd preloads the downloaded model at app launch un
 
 ### Live meeting transcription
 
-Open **Meeting Transcript…** from the Kbdcmd menu bar, select the browser or app playing the call, and click **Start**. **Include microphone** is on by default so the transcript includes your voice as well as the call audio. On first use, grant Screen & System Audio Recording and Microphone access when macOS asks.
+Open **Live Transcribe…** from the Kbdcmd menu bar, select the browser or app playing the call, and click **Start**. **Include microphone** is on by default so the transcript includes your voice as well as the call audio. On first use, grant Screen & System Audio Recording and Microphone access when macOS asks.
 
-Press <kbd>Fn</kbd> + <kbd>M</kbd> to open Meeting Transcript. With its window focused, use <kbd>⌘S</kbd> to start or stop, <kbd>⌘C</kbd> to copy the whole transcript, <kbd>⌘T</kbd> to toggle timestamps, <kbd>⌘P</kbd> to pause, or <kbd>⌘R</kbd> to resume. Use left Command when Right Command is reserved for app switching.
+Press <kbd>Fn</kbd> + <kbd>M</kbd> to open **Live Transcribe**. With its window focused, use <kbd>⌘S</kbd> to start or stop, <kbd>⌘C</kbd> to copy the whole transcript, <kbd>⌘T</kbd> to toggle timestamps, <kbd>⌘P</kbd> to pause, or <kbd>⌘R</kbd> to resume. Use left Command when Right Command is reserved for app switching.
 
 Kbdcmd captures playback from the selected app, including audible tabs in the same browser. A meeting uses the microphone selected at the start of the session, including after a pause. Muting yourself in the call leaves Kbdcmd’s microphone on. Kbdcmd uses the captured playback to reduce room echo on the microphone track and filters matching transcript lines that overlap in time. Headphones keep speaker playback out of the microphone and are the most reliable way to keep the two sources separate.
 
 The transcript updates locally as people speak. Capture buffers audio while the models load and pauses if that buffer fills. **You** labels microphone speech and **Speaker** labels speech from the selected app. Each source has its own live waveform in the transcript panel. By default, everyone heard through the app shares the **Speaker** label. Click **Stop**, then **Copy Transcript** to copy the labeled transcript as plain text. Closing the window keeps the session running, and the menu bar shows a recording icon while capture is active.
 
-**Stop** automatically saves nonempty transcripts under `~/Library/Application Support/kbdcmd/meeting-transcripts`. Under **Settings → Meeting Transcript → Transcript archive**, each entry shows the captured app, start time, recorded duration, and file size. Choose **View** to read the saved transcript, then **Copy Transcript** or **Download…** to keep a copy. Use **Delete…** in the archive list to remove a saved transcript after confirmation. New archives store the transcript text, word timings, and speaker labels locally.
+**Stop** automatically saves nonempty transcripts under `~/Library/Application Support/kbdcmd/meeting-transcripts`. Open the **Transcripts** tab or choose **Transcripts…** from the menu bar to see the captured app, start time, recorded duration, and file size for each meeting. Select an entry to read it, then choose **Copy Transcript** or **Download** to keep a copy. Use **Delete…** in the list to remove a saved transcript after confirmation. Saved transcripts include the text, word timings, and speaker labels.
 
 In the archive viewer, choose **Summarize → Apple Intelligence** to generate an English draft on this Mac. This requires macOS 26 or later and Apple Intelligence. Click a time or turn link to check a claim in the transcript, or choose **Copy Summary** to keep the draft. The archive stores the transcript independently of the summary.
 
@@ -111,7 +111,7 @@ Before pressing **Start**, enable **Neural echo on untested setups** to use Loca
 
 Enable **Refine after Stop** before starting a meeting to check difficult joins in the transcript. Kbdcmd temporarily keeps the first hour of cleaned audio on this Mac and uses the existing Parakeet model after **Stop**. The live transcript stays available to copy during this step. **Cancel refinement** saves the live transcript. Kbdcmd discards temporary audio when refinement finishes or is canceled.
 
-Under **Settings → Meeting Transcript**, manage **LocalVQE** for echo cleanup and **LS-EEND AMI** for speaker labels. A paused transcript keeps its models in use until you stop it.
+Under **Settings → Live Transcription**, manage **LocalVQE** for echo cleanup and **LS-EEND AMI** for speaker labels. A paused transcript keeps its models in use until you stop it.
 
 **Test performance** compares compute settings for Parakeet and the enabled meeting models using locally generated speech. Run it while Kbdcmd is idle after downloading those models. The settings show the measured load and replay times and save the selected profile for meetings with that model combination. **Use defaults** clears an optimized profile.
 

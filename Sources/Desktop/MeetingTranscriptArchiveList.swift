@@ -40,8 +40,9 @@ struct MeetingTranscriptArchiveList: View {
 
   private struct SearchResult {
     let request: SearchRequest
-    var days: [Catalog.Day]
-    var isSearchingText: Bool
+    let days: [Catalog.Day]
+    var isComplete = true
+    var includesTextMatches = false
     var error: String?
   }
 
@@ -50,6 +51,7 @@ struct MeetingTranscriptArchiveList: View {
   let onDelete: (UUID) -> Void
 
   @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.colorSchemeContrast) private var contrast
   @Environment(\.displayScale) private var displayScale
   @Environment(\.calendar) private var calendar
   @Environment(\.locale) private var locale
@@ -57,7 +59,9 @@ struct MeetingTranscriptArchiveList: View {
   @State private var archiveRevision = UUID()
   @State private var loaded: (request: CatalogRequest, catalog: Catalog)?
   @State private var searchText = ""
+  @FocusState private var searchFocused: Bool
   @State private var searchResult: SearchResult?
+  @State private var slowSearch: SearchRequest?
   @State private var referenceDate = Date.now
   @State private var entryToDelete: UUID?
   @State private var loadError: String?
@@ -80,11 +84,11 @@ struct MeetingTranscriptArchiveList: View {
     let search = snapshot.flatMap { snapshot in
       query.isEmpty || snapshot.catalog.days.isEmpty ? nil : SearchRequest(catalog: snapshot.request, query: query)
     }
-    let result = searchResult?.request == search ? searchResult : nil
-    let isSearching = search != nil && (result?.isSearchingText ?? true)
+    let result = search.flatMap { searchResult?.request.catalog == $0.catalog ? searchResult : nil }
+    let pending = search.flatMap { result?.request == $0 && result?.isComplete == true ? nil : $0 }
 
     LazyVStack(alignment: .leading, spacing: 16) {
-      searchHeader(isSearching: isSearching)
+      searchHeader(isSearching: pending != nil && slowSearch == pending)
       if let loadError {
         HStack(spacing: 10) {
           archiveErrorMessage(loadError)
@@ -99,12 +103,12 @@ struct MeetingTranscriptArchiveList: View {
         archiveErrorMessage(error)
       }
       if let snapshot, !snapshot.catalog.days.isEmpty {
-        let days = query.isEmpty ? snapshot.catalog.days : result?.days ?? []
+        let days = result?.days ?? snapshot.catalog.days
         ForEach(days) { day in transcriptGroup(day) }
-        if days.isEmpty && !isSearching && result?.error == nil {
+        if days.isEmpty, let result, result.error == nil {
           VStack(alignment: .leading, spacing: 4) {
             Text("No matching transcripts").fontWeight(.medium)
-            Text(query.count < MeetingTranscriptArchive.minimumTextQueryLength
+            Text(result.request.query.count < MeetingTranscriptArchive.minimumTextQueryLength
               ? "Enter at least 4 characters to search transcript text."
               : "Try a different app, date, start time, or phrase.")
               .font(.caption)
@@ -130,6 +134,12 @@ struct MeetingTranscriptArchiveList: View {
     .frame(maxWidth: .infinity, alignment: .leading)
     .task(id: load) { await loadCatalog(load) }
     .task(id: search) { await updateSearch(search, in: snapshot?.catalog) }
+    .task(id: pending) {
+      slowSearch = nil
+      guard let pending else { return }
+      try? await Task.sleep(for: .milliseconds(400))
+      if !Task.isCancelled { slowSearch = pending }
+    }
     .onReceive(meeting.$lastArchivedTranscriptID.removeDuplicates().dropFirst()) { _ in
       archiveRevision = UUID()
     }
@@ -151,19 +161,39 @@ struct MeetingTranscriptArchiveList: View {
   }
 
   private func searchHeader(isSearching: Bool) -> some View {
-    HStack(spacing: 12) {
+    let fieldShape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+    let border = contrast == .increased ? palette.secondaryText : palette.separator
+    return HStack(spacing: 12) {
       WorkspaceDocumentStyle.sectionHeading(Text("Find a transcript"))
       Spacer(minLength: 0)
-      if isSearching {
-        ProgressView()
-          .controlSize(.small)
-          .accessibilityLabel("Searching transcripts")
+      HStack(spacing: 6) {
+        TextField("Search transcripts", text: $searchText,
+          prompt: Text("Search app, date, time, or text").foregroundStyle(palette.secondaryText))
+          .textFieldStyle(.plain)
+          .font(.body)
+          .focused($searchFocused)
+          .accessibilityHint("Enter at least 4 characters to search transcript text.")
+        ZStack {
+          if isSearching {
+            ProgressView()
+              .controlSize(.small)
+              .accessibilityLabel("Searching transcripts")
+          }
+        }
+        .frame(width: 14, height: 14)
       }
-      TextField("Search app, date, time, or text", text: $searchText)
-        .textFieldStyle(.roundedBorder)
-        .frame(width: 230)
-        .accessibilityHint("Enter at least 4 characters to search transcript text.")
-        .help("Search by app, date, or start time. Enter at least 4 characters to search transcript text.")
+      .padding(.horizontal, 10)
+      .frame(minWidth: 170, idealWidth: 230, maxWidth: 230, minHeight: 28)
+      .background {
+        fieldShape.fill(palette.insetFill)
+          .onTapGesture { searchFocused = true }
+      }
+      .overlay {
+        fieldShape.strokeBorder(searchFocused ? Color.accentColor : border,
+          lineWidth: searchFocused ? 2 : 1)
+          .allowsHitTesting(false)
+      }
+      .help("Search by app, date, or start time. Enter at least 4 characters to search transcript text.")
     }
   }
 
@@ -219,7 +249,7 @@ struct MeetingTranscriptArchiveList: View {
       Button("Delete…", role: .destructive) { entryToDelete = entry.id }
         .fixedSize(horizontal: true, vertical: false)
         .accessibilityLabel("Delete \(entry.applicationName) transcript from \(date)")
-        .help("Remove this transcript from the archive")
+        .help("Delete this saved transcript")
     }
     .padding(.horizontal, WorkspaceDocumentStyle.cardContentInset)
     .disabled(isPerformingAction)
@@ -230,7 +260,7 @@ struct MeetingTranscriptArchiveList: View {
       Button("Delete Transcript", role: .destructive) { run(.delete, for: entry) }
       Button("Cancel", role: .cancel) {}
     } message: {
-      Text("The transcript from \(date) will be permanently removed from the archive.")
+      Text("The transcript from \(date) will be permanently deleted.")
     }
   }
 
@@ -251,7 +281,7 @@ struct MeetingTranscriptArchiveList: View {
     } catch {
       guard !Task.isCancelled else { return }
       loaded = nil
-      loadError = "Couldn’t open the transcript archive. \(error.localizedDescription)"
+      loadError = "Couldn’t load your saved transcripts. \(error.localizedDescription)"
     }
   }
 
@@ -261,20 +291,28 @@ struct MeetingTranscriptArchiveList: View {
       searchResult = nil
       return
     }
+    var metadataDays: [Catalog.Day] = []
     do {
       let metadata = try await catalog.metadataMatches(for: request.query)
       try Task.checkCancellation()
-      searchResult = SearchResult(request: request, days: metadata.days, isSearchingText: !metadata.textCandidates.isEmpty)
-      guard !metadata.textCandidates.isEmpty else { return }
+      metadataDays = metadata.days
+      guard !metadata.textCandidates.isEmpty else {
+        searchResult = SearchResult(request: request, days: metadataDays)
+        return
+      }
+      // Show quick app/date matches immediately unless doing so would drop transcript
+      // text matches that the next scan may confirm again.
+      if !metadataDays.isEmpty, searchResult?.includesTextMatches != true {
+        searchResult = SearchResult(request: request, days: metadataDays, isComplete: false)
+      }
       try await Task.sleep(for: .milliseconds(180))
       let ids = try await meeting.archive.matchingTranscriptIDs(containing: request.query, among: metadata.textCandidates)
       let days = try await catalog.days(including: ids, alongside: metadata)
       try Task.checkCancellation()
-      searchResult = SearchResult(request: request, days: days, isSearchingText: false)
+      searchResult = SearchResult(request: request, days: days, includesTextMatches: !ids.isEmpty)
     } catch {
       guard !Task.isCancelled else { return }
-      let days = searchResult?.request == request ? searchResult?.days ?? [] : []
-      searchResult = SearchResult(request: request, days: days, isSearchingText: false,
+      searchResult = SearchResult(request: request, days: metadataDays,
         error: "Couldn’t search transcript text. \(error.localizedDescription)")
     }
   }

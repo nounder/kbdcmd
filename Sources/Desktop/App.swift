@@ -177,29 +177,24 @@ private struct MenuBarContent: View {
   @ObservedObject private var modelStatus = DictationModelStatus.shared
   @ObservedObject var meeting: MeetingTranscription
   let workspace: WorkspaceWindow
-  let onRestart: () -> Void
 
   var body: some View {
     Text("Kbdcmd v0.7.0")
     Text("Model: \(modelStatus.state.displayLabel)")
     Divider()
-    Button("Meeting Transcript…", action: workspace.showLiveTranscript)
-    if meeting.phase.canPause {
-      Button("Pause Meeting Transcription", action: meeting.pause)
-    } else if meeting.phase == .paused {
-      Button("Resume Meeting Transcription", action: meeting.resume)
-    }
+    Button(WorkspaceDestination.liveTranscript.menuTitle, action: workspace.showLiveTranscript)
+    Button(WorkspaceDestination.settings.menuTitle, action: workspace.showSettings)
+      .keyboardShortcut(",")
+    Button(WorkspaceDestination.archive.menuTitle, action: workspace.showArchive)
     if meeting.phase.canStop {
+      Divider()
+      if meeting.phase.canPause {
+        Button("Pause Meeting Transcription", action: meeting.pause)
+      } else if meeting.phase == .paused {
+        Button("Resume Meeting Transcription", action: meeting.resume)
+      }
       Button("Stop Meeting Transcription", action: meeting.stop)
     }
-    Button("Transcript Archive…", action: workspace.showArchive)
-    Divider()
-    Button("Settings…") {
-      workspace.showSettings()
-    }
-    .keyboardShortcut(",")
-    Button("Restart", action: onRestart)
-      .keyboardShortcut("r")
     Divider()
     Button("Quit") { NSApplication.shared.terminate(nil) }
       .keyboardShortcut("q")
@@ -212,22 +207,9 @@ struct KbdcmdApp: App {
 
   var body: some Scene {
     MenuBarExtra {
-      MenuBarContent(
-        meeting: appDelegate.meeting, workspace: appDelegate.workspace, onRestart: restartApplication)
+      MenuBarContent(meeting: appDelegate.meeting, workspace: appDelegate.workspace)
     } label: {
       MeetingMenuBarLabel(meeting: appDelegate.meeting)
-    }
-  }
-
-  private func restartApplication() {
-    guard let executablePath = Bundle.main.executablePath else { return }
-    let task = Process()
-    task.executableURL = URL(fileURLWithPath: executablePath)
-    do {
-      try task.run()
-      NSApplication.shared.terminate(nil)
-    } catch {
-      NSLog("Unable to restart Kbdcmd: \(error.localizedDescription)")
     }
   }
 }

@@ -369,13 +369,13 @@ struct SettingsView: View {
   }
 
   private var windowNavigation: some View {
-    HStack(spacing: 6) {
+    HStack(spacing: 8) {
       ForEach(WorkspaceDestination.allCases, id: \.self) { destination in
         navigationButton(destination)
       }
     }
     .frame(maxWidth: .infinity)
-    .frame(height: 32)
+    .frame(height: 30)
     .background(palette.insetFill)
     .overlay(alignment: .bottom) {
       Rectangle()
@@ -391,19 +391,28 @@ struct SettingsView: View {
 
   private func navigationButton(_ target: WorkspaceDestination) -> some View {
     let isSelected = destination == target
-    let fillOpacity = isSelected ? 0.16 : 0.06
     return Button {
       select(target)
     } label: {
       Text(target.title)
-        .font(.system(size: 15, weight: .semibold))
-        .foregroundStyle(.primary)
+        .font(.body.weight(.medium))
+        .foregroundStyle(isSelected ? Color.primary : palette.secondaryText)
         .fixedSize(horizontal: true, vertical: false)
-        .padding(.horizontal, 12)
-        .frame(height: 28)
+        .padding(.horizontal, 9)
+        .frame(height: 26)
         .background(
-          isSelected || hoveredDestination == target ? Color.primary.opacity(fillOpacity) : Color.clear,
-          in: RoundedRectangle(cornerRadius: 6))
+          hoveredDestination == target ? Color.primary.opacity(0.06) : Color.clear,
+          in: RoundedRectangle(cornerRadius: 5))
+        .overlay(alignment: .bottom) {
+          if isSelected {
+            Capsule()
+              .fill(Color.accentColor)
+              .frame(height: 2)
+              .padding(.horizontal, 4)
+              .allowsHitTesting(false)
+              .accessibilityHidden(true)
+          }
+        }
         .contentShape(Rectangle())
     }
     .buttonStyle(.plain)

@@ -1013,8 +1013,8 @@ struct MeetingCaptureControls: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("OpenLiveTranscript")
-        .accessibilityHint("Opens Live Transcript")
-        .help("Open the live transcript")
+        .accessibilityHint("Opens \(WorkspaceDestination.liveTranscript.title)")
+        .help("Open \(WorkspaceDestination.liveTranscript.title)")
       } else {
         activity
       }
