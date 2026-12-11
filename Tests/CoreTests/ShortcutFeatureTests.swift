@@ -104,6 +104,66 @@ struct ShortcutFeatureTests {
     #expect(KeyListener.keyCodeToString(keyCode: Int.max, event: event) == nil)
   }
 
+  @MainActor
+  private func expandDateSnippet(_ trigger: String, into destination: Snippets.Destination) throws {
+    let defaults = UserDefaults.standard
+    let key = ShortcutFeature.dateSnippets.rawValue
+    let saved = defaults.object(forKey: key)
+    defer { defaults.set(saved, forKey: key) }
+    defaults.set(true, forKey: key)
+
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let bindings = Keybindings(configDirectory: directory)
+    let date = try #require(Calendar(identifier: .gregorian).date(
+      from: DateComponents(year: 2026, month: 12, day: 11, hour: 12)))
+    Snippets.registerDates(in: bindings, now: { date }, destination: { _ in destination })
+    let input = trigger.map { KeyPress(key: .character($0)) }
+    guard case .complete(let expand, let sequence, _) = bindings.matchSequence(input) else {
+      Issue.record("Expected \(trigger) to trigger the enabled date snippet")
+      return
+    }
+    expand(sequence)
+  }
+
+  @MainActor @Test(arguments: [("tdf", "2026-12-11"), ("tds", "261211")])
+  func telegramReceivesTheFullDateInOneEdit(trigger: String, expected: String) throws {
+    var field = "Due " + trigger
+    var edits: [String] = []
+    let destination = Snippets.Destination(bundleIdentifier: "ru.keepcoder.Telegram", isFocused: { true }) { event in
+      guard event.type == .keyDown else { return }
+      let code = event.getIntegerValueField(.keyboardEventKeycode)
+      if code == Key.Named.delete.rawValue {
+        field = String(field.dropLast())
+        return
+      }
+      var buffer = [UniChar](repeating: 0, count: 32)
+      var count = 0
+      event.keyboardGetUnicodeString(maxStringLength: buffer.count, actualStringLength: &count, unicodeString: &buffer)
+      let text = count > 0 ? String(utf16CodeUnits: buffer, count: count)
+        : KeyListener.keyCodeToString(keyCode: Int(code), event: event) ?? ""
+      edits.append(text)
+      field += text
+    }
+    try expandDateSnippet(trigger, into: destination)
+    #expect(edits == [expected])
+    #expect(field == "Due " + expected)
+  }
+
+  @MainActor @Test func dateSnippetStopsIfFocusChangesBeforeInsertion() throws {
+    var field = "Due tdf"
+    let destination = Snippets.Destination(bundleIdentifier: "ru.keepcoder.Telegram", isFocused: { field != "Due " }) { event in
+      guard event.type == .keyDown else { return }
+      if event.getIntegerValueField(.keyboardEventKeycode) == Key.Named.delete.rawValue {
+        field = String(field.dropLast())
+      } else {
+        Issue.record("Sent a date after the original field lost focus")
+      }
+    }
+    try expandDateSnippet("tdf", into: destination)
+    #expect(field == "Due ")
+  }
+
   @MainActor @Test func appShortcutMatchesAfterPartialDateSnippet() throws {
     let features: [ShortcutFeature] = [.appSwitching, .dateSnippets]
     let defaults = UserDefaults.standard

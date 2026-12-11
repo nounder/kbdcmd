@@ -53,27 +53,7 @@ public enum DaemonRuntime {
       Scrolling.shared.smoothScroll(120)
     }
 
-    let seqTdf = [
-      KeyPress(key: .character("t")),
-      KeyPress(key: .character("d")),
-      KeyPress(key: .character("f")),
-    ]
-    kb.register(seqTdf, feature: .dateSnippets) { seq in
-      let df = DateFormatter()
-      df.dateFormat = "yyyy-MM-dd"
-      Snippets.expandSnippet(for: seq, insert: df.string(from: Date()), into: seq.first?.snippetTarget)
-    }
-
-    let seqTds = [
-      KeyPress(key: .character("t")),
-      KeyPress(key: .character("d")),
-      KeyPress(key: .character("s")),
-    ]
-    kb.register(seqTds, feature: .dateSnippets) { seq in
-      let df = DateFormatter()
-      df.dateFormat = "yyMMdd"
-      Snippets.expandSnippet(for: seq, insert: df.string(from: Date()), into: seq.first?.snippetTarget)
-    }
+    Snippets.registerDates(in: kb)
 
     kb.register([KeyPress(key: .named(.upArrow), flags: .maskAlphaShift)]) { _ in
       WindowManager.main.moveFrontmostWindow(direction: .up)
