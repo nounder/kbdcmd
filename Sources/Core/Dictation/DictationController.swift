@@ -450,9 +450,7 @@ public final class DictationController {
         try await MainActor.run {
           guard !Task.isCancelled, self.isCurrentSession(generation) else { return }
           do {
-            let inserted = insertMode == .paste
-              ? try TextInserter.paste(text, into: target)
-              : try TextInserter.insertDirectly(text, into: target)
+            let inserted = try TextInserter.insert(text, into: target, mode: insertMode)
             if inserted {
               self.overlay.hide()
             } else {

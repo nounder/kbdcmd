@@ -77,6 +77,8 @@ Under **Insert text using**, **Clipboard paste** is the default. Choose **Direct
 
 With **Clipboard paste**, the transcript replaces the general clipboard contents and stays there until the clipboard changes. Clipboard managers may keep a copy. If the clipboard contains an item marked concealed or transient by another app, Kbdcmd offers **Copy transcript** so you can choose whether to replace it.
 
+**Date snippets** use the same insertion setting, even when dictation is off. Type `tdf` for `YYYY-MM-DD` or `tds` for `YYMMDD`. **Clipboard paste** leaves the date on the clipboard. If another app has marked the clipboard contents as protected, Kbdcmd leaves the shortcut in place. **Direct insertion** replaces the shortcut only when the field lets Kbdcmd verify and select it.
+
 ### Model files and memory
 
 Settings shows the full download size and status for **NVIDIA Parakeet TDT v3**, **LocalVQE**, and **LS-EEND AMI**. The Kbdcmd menu bar also shows Parakeet’s status.

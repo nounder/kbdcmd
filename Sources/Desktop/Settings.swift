@@ -599,7 +599,7 @@ struct SettingsView: View {
       rowDivider
       toggleRow(
         "Enable date snippets",
-        detail: "Type tdf for YYYY-MM-DD or tds for YYMMDD.",
+        detail: "Type tdf for YYYY-MM-DD or tds for YYMMDD. Choose the insertion method under Dictation.",
         isOn: $settings.dateSnippetsEnabled
       )
     }
@@ -686,7 +686,7 @@ struct SettingsView: View {
         }
         .settingsMenu()
       }
-      .disabled(!settings.dictationEnabled)
+      .disabled(!settings.dictationEnabled && !settings.dateSnippetsEnabled)
       rowDivider
       toggleRow("Format numbers, dates, and times", detail: "For example, “ten thirty a m” becomes “10:30 AM”.", isOn: $settings.inverseTextNormalization)
         .disabled(!settings.dictationEnabled)
@@ -882,8 +882,8 @@ struct SettingsView: View {
 
   private var insertionModeDescription: String {
     switch settings.dictationInsertMode {
-    case .paste: return "Paste into the original focused field and leave the transcript on the clipboard."
-    case .type: return "Keep the clipboard untouched. Copy the transcript if the field doesn’t support direct insertion."
+    case .paste: return "Paste into the original field and leave the transcript or date on the clipboard."
+    case .type: return "Insert transcripts and dates without changing the clipboard. Some fields don’t support direct insertion."
     }
   }
 
