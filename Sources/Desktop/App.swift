@@ -49,7 +49,7 @@ struct InstallDialogView: View {
     }
     .padding(28)
     .frame(width: 280)
-    .background(.ultraThinMaterial)
+    .background { DesktopWindowSurface(tintsLightMode: false).ignoresSafeArea() }
   }
 }
 
@@ -140,7 +140,7 @@ struct AccessibilityPermissionView: View {
     }
     .padding(32)
     .frame(width: 340)
-    .background(.ultraThinMaterial)
+    .background { DesktopWindowSurface(tintsLightMode: false).ignoresSafeArea() }
     .animation(.spring(response: 0.4, dampingFraction: 0.8), value: permissionGranted)
   }
 }

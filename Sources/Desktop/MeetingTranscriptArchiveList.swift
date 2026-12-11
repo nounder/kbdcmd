@@ -1,7 +1,6 @@
 import AppKit
 import Core
 import SwiftUI
-import UniformTypeIdentifiers
 
 private extension MeetingTranscriptArchive.Entry {
   var displayDate: String { startedAt.formatted(date: .abbreviated, time: .shortened) }
@@ -9,15 +8,8 @@ private extension MeetingTranscriptArchive.Entry {
 
 struct MeetingTranscriptArchiveList: View {
   private enum TranscriptAction {
-    case view, download, delete
+    case view, delete
   }
-
-  private static let filenameDate: DateFormatter = {
-    let formatter = DateFormatter()
-    formatter.locale = Locale(identifier: "en_US_POSIX")
-    formatter.dateFormat = "yyyy-MM-dd HHmmss"
-    return formatter
-  }()
 
   let meeting: MeetingTranscription
   let archivedTranscriptWindow: ArchivedMeetingTranscriptWindow
@@ -115,9 +107,6 @@ struct MeetingTranscriptArchiveList: View {
         Button("View") { run(.view, for: entry) }
           .accessibilityLabel("View \(entry.applicationName) transcript from \(date)")
           .help("Open the saved transcript")
-        Button("Download…") { run(.download, for: entry) }
-          .accessibilityLabel("Download \(entry.applicationName) transcript from \(date)")
-          .help("Save a plain-text copy of this transcript")
         Button("Delete…", role: .destructive) { entryToDelete = entry.id }
           .accessibilityLabel("Delete \(entry.applicationName) transcript from \(date)")
           .help("Remove this transcript from the archive")
@@ -167,11 +156,8 @@ struct MeetingTranscriptArchiveList: View {
         case .view:
           let data = try await meeting.archive.textData(for: entry)
           archivedTranscriptWindow.show(
-            text: String(decoding: data, as: UTF8.self), entryID: entry.id,
+            data: data, entry: entry,
             title: "\(entry.applicationName) \(entry.displayDate)", relativeTo: window)
-        case .download:
-          let data = try await meeting.archive.textData(for: entry)
-          try await exportTranscript(data, startedAt: entry.startedAt, from: window)
         case .delete:
           try await meeting.archive.delete(entry)
           archivedTranscriptWindow.close(ifShowing: entry.id)
@@ -182,28 +168,10 @@ struct MeetingTranscriptArchiveList: View {
         if action == .delete { archiveRevision = UUID() }
         let operation = switch action {
         case .view: "open"
-        case .download: "download"
         case .delete: "delete"
         }
         actionError = "Couldn’t \(operation) the transcript. \(error.localizedDescription)"
       }
     }
-  }
-
-  private func exportTranscript(_ data: Data, startedAt: Date, from window: NSWindow?) async throws {
-    let panel = NSSavePanel()
-    panel.allowedContentTypes = [.plainText]
-    panel.canCreateDirectories = true
-    panel.directoryURL = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
-    panel.nameFieldStringValue = "Meeting Transcript \(Self.filenameDate.string(from: startedAt)).txt"
-    let response = if let window, window.isVisible {
-      await panel.beginSheetModal(for: window)
-    } else {
-      await panel.begin()
-    }
-    guard response == .OK, let destination = panel.url else { return }
-    try await Task.detached(priority: .userInitiated) {
-      try data.write(to: destination, options: .atomic)
-    }.value
   }
 }

@@ -1,27 +1,40 @@
 import AppKit
 import Core
 import SwiftUI
+import UniformTypeIdentifiers
 
 @MainActor
 final class ArchivedMeetingTranscriptWindow: NSObject, NSWindowDelegate {
+  private static let filenameDate: DateFormatter = {
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.dateFormat = "yyyy-MM-dd HHmmss"
+    return formatter
+  }()
+
   private var window: NSWindow?
   private var displayedEntryID: UUID?
 
-  func show(text: String, entryID: UUID, title: String, relativeTo parent: NSWindow?) {
+  func show(data: Data, entry: MeetingTranscriptArchive.Entry, title: String, relativeTo parent: NSWindow?) {
     let window: NSWindow
     if let existingWindow = self.window {
       window = existingWindow
+      dismissSheet(on: window)
     } else {
       window = makeWindow()
       self.window = window
       position(window, relativeTo: parent)
     }
 
-    let host = NSHostingView(rootView: ArchivedMeetingTranscriptView(text: text) { [weak window] in
-      window?.performClose(nil)
-    })
+    let host = NSHostingView(rootView: ArchivedMeetingTranscriptView(
+      text: String(decoding: data, as: UTF8.self),
+      onDownload: { [weak self, weak window] in
+        guard let window, window.isVisible, self?.displayedEntryID == entry.id else { return }
+        try await Self.exportTranscript(data, startedAt: entry.startedAt, from: window)
+      },
+      onClose: { [weak window] in window?.performClose(nil) }))
     host.sizingOptions = []
-    displayedEntryID = entryID
+    displayedEntryID = entry.id
     window.title = title
     window.contentView = host
     NSApp.activate()
@@ -30,8 +43,26 @@ final class ArchivedMeetingTranscriptWindow: NSObject, NSWindowDelegate {
   }
 
   func close(ifShowing entryID: UUID) {
-    guard displayedEntryID == entryID else { return }
-    window?.close()
+    guard let window, displayedEntryID == entryID else { return }
+    dismissSheet(on: window)
+    window.close()
+  }
+
+  private func dismissSheet(on window: NSWindow) {
+    if let sheet = window.attachedSheet { window.endSheet(sheet, returnCode: .cancel) }
+  }
+
+  private static func exportTranscript(_ data: Data, startedAt: Date, from window: NSWindow) async throws {
+    let panel = NSSavePanel()
+    panel.allowedContentTypes = [.plainText]
+    panel.canCreateDirectories = true
+    panel.directoryURL = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+    panel.nameFieldStringValue = "Meeting Transcript \(filenameDate.string(from: startedAt)).txt"
+    let response = await panel.beginSheetModal(for: window)
+    guard response == .OK, let destination = panel.url else { return }
+    try await Task.detached(priority: .userInitiated) {
+      try data.write(to: destination, options: .atomic)
+    }.value
   }
 
   private func makeWindow() -> NSWindow {
@@ -66,22 +97,84 @@ final class ArchivedMeetingTranscriptWindow: NSObject, NSWindowDelegate {
   }
 }
 
+@MainActor
 private struct ArchivedMeetingTranscriptView: View {
+  private enum Page: Hashable {
+    case transcript, summary
+  }
+
+  private enum SummaryState {
+    case idle
+    case generating(UUID, String)
+    case ready(MeetingSummary)
+    case unavailable(String)
+  }
+
   let text: String
+  let onDownload: () async throws -> Void
   let onClose: () -> Void
 
+  @State private var isDownloading = false
+  @State private var downloadError: String?
+  @State private var page: Page = .transcript
+  @State private var summaryState: SummaryState = .idle
+  @State private var sources: [MeetingSummarySource] = []
+  @State private var transcriptJump: ArchivedTranscriptJump?
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.displayScale) private var displayScale
   @ScaledMetric(relativeTo: .caption) private var timestampGlyphWidth = MeetingTranscriptStyle.timestampGlyphWidth
 
+  private var generationID: UUID? {
+    if case .generating(let id, _) = summaryState { return id }
+    return nil
+  }
+
+  private var showsSummaryTabs: Bool {
+    if case .idle = summaryState { return false }
+    return true
+  }
+
   var body: some View {
     let palette = DesktopWindowPalette(colorScheme: colorScheme)
+    let requestID = generationID
     VStack(spacing: 0) {
-      ArchivedTranscriptTextView(text: text, colorScheme: colorScheme, timestampGlyphWidth: timestampGlyphWidth)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+      if showsSummaryTabs {
+        Picker("Archive view", selection: $page) {
+          Text("Transcript").tag(Page.transcript)
+          Text("Summary").tag(Page.summary)
+        }
+        .labelsHidden()
+        .pickerStyle(.segmented)
+        .padding(.horizontal, MeetingTranscriptStyle.horizontalPadding)
+        .padding(.top, 8)
+      }
+
+      ZStack {
+        ArchivedTranscriptTextView(text: text, colorScheme: colorScheme, timestampGlyphWidth: timestampGlyphWidth,
+          jump: transcriptJump)
+          .opacity(page == .transcript ? 1 : 0)
+          .allowsHitTesting(page == .transcript)
+          .accessibilityHidden(page != .transcript)
+        if page == .summary {
+          summaryContent
+        }
+      }
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+
       HStack(spacing: 8) {
-        Button("Copy Transcript", action: copy)
+        if page == .transcript {
+          Button("Copy Transcript") { copy(text) }
+        } else if case .ready(let summary) = summaryState {
+          Button("Copy Summary") { copy(ArchivedMeetingSummaryView.plainText(summary, sources: sources)) }
+        }
         Spacer()
+        summaryAction
+        if page == .transcript {
+          Button("Download…", action: download)
+            .disabled(isDownloading)
+            .accessibilityLabel("Download Transcript")
+            .help("Save a plain-text copy of this transcript")
+        }
         Button("Close", action: onClose)
           .keyboardShortcut(.cancelAction)
       }
@@ -98,22 +191,129 @@ private struct ArchivedMeetingTranscriptView: View {
     .controlSize(.small)
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .background { DesktopWindowSurface().ignoresSafeArea() }
+    .alert("Couldn’t download the transcript", isPresented: Binding(
+      get: { downloadError != nil }, set: { if !$0 { downloadError = nil } }
+    )) {
+      Button("OK") { downloadError = nil }
+    } message: {
+      Text(downloadError ?? "")
+    }
+    .task(id: requestID) {
+      if let requestID {
+        await generateSummary(id: requestID)
+      }
+    }
   }
 
-  private func copy() {
-    NSPasteboard.general.clearContents()
-    NSPasteboard.general.setString(text, forType: .string)
+  @ViewBuilder
+  private var summaryAction: some View {
+    switch summaryState {
+    case .idle:
+      Menu("Summarize") {
+        Button("Apple Intelligence", action: startSummary)
+      }
+      .fixedSize()
+    case .generating:
+      if page == .summary {
+        Button("Cancel") {
+          page = .transcript
+          summaryState = .idle
+        }
+      }
+    case .ready:
+      if page == .summary { Button("Summarize Again", action: startSummary) }
+    case .unavailable:
+      if page == .summary { Button("Try Again", action: startSummary) }
+    }
   }
+
+  @ViewBuilder
+  private var summaryContent: some View {
+    switch summaryState {
+    case .idle:
+      EmptyView()
+    case .generating(_, let message):
+      ProgressView(message)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    case .ready(let summary):
+      ArchivedMeetingSummaryView(summary: summary, sources: sources) { source in
+        transcriptJump = ArchivedTranscriptJump(range: source.range)
+        page = .transcript
+      }
+    case .unavailable(let reason):
+      ContentUnavailableView {
+        Label("Summary unavailable", systemImage: "doc.text")
+      } description: {
+        Text(reason)
+      }
+    }
+  }
+
+  private func startSummary() {
+    page = .summary
+    if let reason = AppleMeetingSummarizer.unavailableReason {
+      summaryState = .unavailable(reason)
+      return
+    }
+    if sources.isEmpty { sources = MeetingSummarySource.parse(text) }
+    summaryState = .generating(UUID(), "Preparing transcript…")
+  }
+
+  private func generateSummary(id: UUID) async {
+    do {
+      try Task.checkCancellation()
+      let summary = try await AppleMeetingSummarizer.summarize(sources: sources) { message in
+        await updateProgress(message, id: id)
+      }
+      if !Task.isCancelled, generationID == id { summaryState = .ready(summary) }
+    } catch is CancellationError {
+      if generationID == id {
+        page = .transcript
+        summaryState = .idle
+      }
+    } catch {
+      if !Task.isCancelled, generationID == id { summaryState = .unavailable(error.localizedDescription) }
+    }
+  }
+
+  private func updateProgress(_ message: String, id: UUID) {
+    if generationID == id { summaryState = .generating(id, message) }
+  }
+
+  private func download() {
+    guard !isDownloading else { return }
+    isDownloading = true
+    Task {
+      defer { isDownloading = false }
+      do {
+        try await onDownload()
+      } catch {
+        downloadError = error.localizedDescription
+      }
+    }
+  }
+
+  private func copy(_ value: String) {
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(value, forType: .string)
+  }
+}
+
+private struct ArchivedTranscriptJump {
+  let id = UUID()
+  let range: NSRange
 }
 
 private struct ArchivedTranscriptTextView: NSViewRepresentable {
   let text: String
   let colorScheme: ColorScheme
   let timestampGlyphWidth: CGFloat
+  let jump: ArchivedTranscriptJump?
 
   final class Coordinator {
     var colorScheme: ColorScheme?
     var timestampGlyphWidth: CGFloat?
+    var lastJump: UUID?
   }
 
   func makeCoordinator() -> Coordinator { Coordinator() }
@@ -140,20 +340,27 @@ private struct ArchivedTranscriptTextView: NSViewRepresentable {
     guard let view = scroll.documentView as? NSTextView else { return }
     let hasSameText = view.string == text
     let coordinator = context.coordinator
-    guard !hasSameText || coordinator.colorScheme != colorScheme
+    if !hasSameText || coordinator.colorScheme != colorScheme
       || coordinator.timestampGlyphWidth != timestampGlyphWidth
-    else { return }
+    {
+      coordinator.colorScheme = colorScheme
+      coordinator.timestampGlyphWidth = timestampGlyphWidth
+      let selectedRanges = view.selectedRanges
+      let scrollOrigin = scroll.contentView.bounds.origin
+      view.textStorage?.setAttributedString(ArchivedTranscriptFormatting.styledText(
+        text, colorScheme: colorScheme, timestampGlyphWidth: timestampGlyphWidth))
+      if hasSameText {
+        view.selectedRanges = selectedRanges
+        scroll.contentView.scroll(to: scrollOrigin)
+        scroll.reflectScrolledClipView(scroll.contentView)
+      }
+    }
 
-    coordinator.colorScheme = colorScheme
-    coordinator.timestampGlyphWidth = timestampGlyphWidth
-    let selectedRanges = view.selectedRanges
-    let scrollOrigin = scroll.contentView.bounds.origin
-    view.textStorage?.setAttributedString(ArchivedTranscriptFormatting.styledText(
-      text, colorScheme: colorScheme, timestampGlyphWidth: timestampGlyphWidth))
-    if hasSameText {
-      view.selectedRanges = selectedRanges
-      scroll.contentView.scroll(to: scrollOrigin)
-      scroll.reflectScrolledClipView(scroll.contentView)
+    if let jump, coordinator.lastJump != jump.id, NSMaxRange(jump.range) <= view.string.utf16.count {
+      coordinator.lastJump = jump.id
+      view.setSelectedRange(jump.range)
+      view.scrollRangeToVisible(NSRange(location: jump.range.location, length: 0))
+      view.window?.makeFirstResponder(view)
     }
   }
 }

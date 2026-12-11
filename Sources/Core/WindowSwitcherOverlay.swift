@@ -7,6 +7,7 @@ import SwiftUI
 struct WindowSwitcherView: View {
   @ObservedObject var publisher: WindowChangePublisher
   let onDismiss: () -> Void
+  @Environment(\.colorScheme) private var colorScheme
   @ViewState private var hoveredAppName: String?
   @ViewState private var hoveredWindowId: CGWindowID?
 
@@ -38,7 +39,7 @@ struct WindowSwitcherView: View {
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     .background(
       RoundedRectangle(cornerRadius: 12)
-        .fill(Color.black.opacity(0.85))
+        .fill(Color.black.opacity(colorScheme == .dark ? 0.96 : 0.85))
         .shadow(color: .black.opacity(0.5), radius: 20, x: -5, y: 0)
     )
     .padding(8)

@@ -27,23 +27,26 @@ struct DesktopWindowPalette {
 }
 
 struct DesktopWindowSurface: View {
+  var tintsLightMode = true
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.colorSchemeContrast) private var contrast
   @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
+  private var tintOpacity: Double {
+    if colorScheme == .light && !tintsLightMode { return 0 }
+    if reduceTransparency || contrast == .increased { return 1 }
+    return colorScheme == .dark ? 0.92 : 0.89
+  }
+
   var body: some View {
     let palette = DesktopWindowPalette(colorScheme: colorScheme)
-    if reduceTransparency || contrast == .increased {
+    let opacity = tintOpacity
+    if opacity == 1 {
       Rectangle().fill(palette.opaqueFill)
     } else {
       Rectangle()
         .fill(.ultraThinMaterial)
-        .overlay {
-          if colorScheme == .light {
-            // Maintain a light reading surface even when the wallpaper is dark.
-            palette.opaqueFill.opacity(0.89)
-          }
-        }
+        .overlay { palette.opaqueFill.opacity(opacity) }
     }
   }
 }

@@ -347,6 +347,7 @@ private struct WindowHighlightView: View {
     @ObservedObject var state: WindowHighlightState
     let onWindowClick: (PickerWindowInfo) -> Void
     let onCancel: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         GeometryReader { geometry in
@@ -403,7 +404,7 @@ private struct WindowHighlightView: View {
                         .padding()
                         .background(
                             RoundedRectangle(cornerRadius: 8)
-                                .fill(Color.black.opacity(0.7))
+                                .fill(Color.black.opacity(colorScheme == .dark ? 0.94 : 0.7))
                         )
                         .padding(.bottom, 50)
                 }
@@ -417,6 +418,7 @@ private struct WindowHighlightBorder: View {
     let window: PickerWindowInfo
     let overlayFrame: CGRect  // In NSScreen space (bottom-left origin)
     let geometrySize: CGSize
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         // COORDINATE SYSTEM CONVERSION (following HintOverlay pattern):
@@ -463,10 +465,15 @@ private struct WindowHighlightBorder: View {
                     }
                 }
                 .padding(8)
-                .background(
-                    RoundedRectangle(cornerRadius: 6)
-                        .fill(Color.blue.opacity(0.9))
-                )
+                .background {
+                    let shape = RoundedRectangle(cornerRadius: 6)
+                    shape.fill(Color.blue.opacity(colorScheme == .dark ? 1 : 0.9))
+                        .overlay {
+                            if colorScheme == .dark {
+                                shape.fill(Color.black.opacity(0.4))
+                            }
+                        }
+                }
                 .position(x: viewX + 8, y: viewY + 8),
                 alignment: .topLeading
             )

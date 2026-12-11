@@ -5,6 +5,7 @@ import SwiftUI
 struct MeetingEchoTestView: View {
   @ObservedObject var test: MeetingEchoTest
   let application: NSRunningApplication
+  @Environment(\.colorScheme) private var colorScheme
   @Environment(\.dismiss) private var dismiss
   @State private var microphoneError: String?
 
@@ -36,6 +37,11 @@ struct MeetingEchoTestView: View {
     .controlSize(.regular)
     .padding(18)
     .frame(width: 420)
+    .background {
+      if colorScheme == .dark {
+        DesktopWindowSurface().ignoresSafeArea()
+      }
+    }
     .interactiveDismissDisabled(test.isRunning)
   }
 
