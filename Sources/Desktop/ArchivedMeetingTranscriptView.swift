@@ -49,7 +49,7 @@ struct ArchivedMeetingTranscriptView: View {
   @State private var transcriptJump: ArchivedTranscriptJump?
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.displayScale) private var displayScale
-  @ScaledMetric(relativeTo: .callout) private var toolbarHeight = WaveformBars.height
+  @ScaledMetric(relativeTo: .body) private var toolbarHeight = MeetingTranscriptStyle.toolbarContentHeight
   @ScaledMetric(relativeTo: .caption) private var timestampGlyphWidth = MeetingTranscriptStyle.timestampGlyphWidth
 
   private var generationID: UUID? {
@@ -129,9 +129,9 @@ struct ArchivedMeetingTranscriptView: View {
   private func archiveToolbar(palette: DesktopWindowPalette, unavailableReason: String?) -> some View {
     GeometryReader { geometry in
       // The trailing side must fit both transcript actions and progress when the transcript is visible.
-      let compact = showsSummaryTabs && geometry.size.width < 880
+      let compact = showsSummaryTabs && geometry.size.width < 980
       let spacing: CGFloat = compact ? 6 : 12
-      let segmentWidth: CGFloat = compact ? 68 : 88
+      let segmentWidth: CGFloat = compact ? 72 : 88
       let sideWidth = max(0, geometry.size.width / 2 - segmentWidth - spacing)
       HStack(spacing: spacing) {
         HStack(spacing: 8) {
@@ -226,24 +226,27 @@ struct ArchivedMeetingTranscriptView: View {
 
   private func summaryProgress(_ message: String, compact: Bool) -> some View {
     HStack(spacing: compact ? 6 : 8) {
-      HStack(spacing: compact ? 4 : 6) {
+      ViewThatFits(in: .horizontal) {
+        summaryProgressLabel(Text(message), compact: compact)
+        summaryProgressLabel(Text("Summarizing…"), compact: compact)
         ProgressView().controlSize(.small)
-        ViewThatFits(in: .horizontal) {
-          Text(message)
-            .fixedSize(horizontal: true, vertical: false)
-          Text("Summarizing…")
-            .minimumScaleFactor(0.85)
-        }
-        .font(.caption)
-        .lineLimit(1)
-        .foregroundStyle(.secondary)
-        .accessibilityLabel(message)
       }
       .accessibilityElement(children: .combine)
+      .accessibilityLabel(message)
       .help(message)
       Button("Cancel", action: cancelSummary)
         .fixedSize(horizontal: true, vertical: false)
     }
+  }
+
+  private func summaryProgressLabel(_ label: Text, compact: Bool) -> some View {
+    HStack(spacing: compact ? 4 : 6) {
+      ProgressView().controlSize(.small)
+      label
+        .font(.caption)
+        .foregroundStyle(.secondary)
+    }
+    .fixedSize(horizontal: true, vertical: false)
   }
 
   private struct PagePicker: NSViewRepresentable {
@@ -256,8 +259,8 @@ struct ArchivedMeetingTranscriptView: View {
       let picker = NSSegmentedControl(
         labels: [String(localized: "Transcript"), String(localized: "Summary")],
         trackingMode: .selectOne, target: context.coordinator, action: #selector(Coordinator.selectPage(_:)))
-      picker.controlSize = .small
-      picker.font = .preferredFont(forTextStyle: .callout, options: [:])
+      picker.controlSize = .regular
+      picker.font = .preferredFont(forTextStyle: .body, options: [:])
       for segment in 0..<picker.segmentCount {
         picker.setWidth(segmentWidth, forSegment: segment)
       }
@@ -516,7 +519,7 @@ private enum ArchivedTranscriptFormatting {
     pattern: #"(?:(?<=\n\n)|\A)((?:[0-9]{1,12}:)?[0-5][0-9]:[0-5][0-9]) (You:|Speaker(?: [0-9]+)?:) [^\v]+(?=\n\n|\n?\z)"#)
 
   static func styledText(_ text: String, colorScheme: ColorScheme, timestampGlyphWidth: CGFloat) -> NSAttributedString {
-    let bodyFont = NSFont.preferredFont(forTextStyle: .callout, options: [:])
+    let bodyFont = NSFont.preferredFont(forTextStyle: .body, options: [:])
     let styled = NSMutableAttributedString(string: text, attributes: [.font: bodyFont, .foregroundColor: NSColor.labelColor])
     let turns = turnPattern?.matches(in: text, range: NSRange(location: 0, length: styled.length)) ?? []
     guard let longestTimestamp = turns.map({ $0.range(at: 1).length }).max() else { return styled }

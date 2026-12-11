@@ -10,6 +10,7 @@ enum MeetingTranscriptPreferences {
 enum MeetingTranscriptStyle {
   static let horizontalPadding: CGFloat = 15
   static let verticalPadding: CGFloat = 12
+  static let toolbarContentHeight: CGFloat = 28
   static let recordingStripVerticalPadding: CGFloat = 7
   static let rowSpacing: CGFloat = 10
   static let timestampSpacing: CGFloat = 9
@@ -638,7 +639,7 @@ struct MeetingTranscriptView: View {
           .disabled(meeting.selectedApplication == nil)
       }
     }
-    .frame(minHeight: WaveformBars.height)
+    .frame(minHeight: MeetingTranscriptStyle.toolbarContentHeight)
     .padding(.horizontal, MeetingTranscriptStyle.horizontalPadding)
     .padding(.vertical, verticalPadding)
     .overlay(alignment: .bottom) {
@@ -764,8 +765,9 @@ struct MeetingTranscriptView: View {
       .help("Measure the selected app’s playback and your microphone for echo.")
     }
     .disabled(meeting.phase != .idle)
+    .font(.body)
     .toggleStyle(.switch)
-    .controlSize(.small)
+    .controlSize(.regular)
     .padding(12)
     .frame(width: 320)
   }
@@ -991,7 +993,7 @@ struct MeetingCaptureControls: View {
     let activity = meterArea
       .padding(.leading, MeetingTranscriptStyle.horizontalPadding)
       .padding(.trailing, 12)
-      .frame(minHeight: WaveformBars.height)
+      .frame(minHeight: MeetingTranscriptStyle.toolbarContentHeight)
       .padding(.vertical, MeetingTranscriptStyle.recordingStripVerticalPadding)
 
     HStack(spacing: 0) {
@@ -1030,7 +1032,7 @@ struct MeetingCaptureControls: View {
 private struct MeetingSessionStatus: View {
   @ObservedObject var meeting: MeetingTranscription
   @Environment(\.colorScheme) private var colorScheme
-  @ScaledMetric(relativeTo: .callout) private var labelWidth: CGFloat = 74
+  @ScaledMetric(relativeTo: .body) private var labelWidth: CGFloat = 82
 
   private var label: String {
     if meeting.isRefining { return "Refining…" }

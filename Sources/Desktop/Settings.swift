@@ -321,8 +321,8 @@ struct SettingsView: View {
       }
       detail
     }
-    .font(.callout)
-    .controlSize(.small)
+    .font(.body)
+    .controlSize(.regular)
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .ignoresSafeArea(.container, edges: .top)
     .background { DesktopWindowSurface().ignoresSafeArea() }
