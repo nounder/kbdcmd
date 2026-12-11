@@ -6,6 +6,25 @@ import Testing
 struct MeetingTranscriptArchiveTests {
   private let start = Date(timeIntervalSince1970: 1_700_000_000.25)
 
+  @Test func searchesLegacyTranscriptTextOnlyAfterThreeCharacters() async throws {
+    let directory = archiveDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let archive = MeetingTranscriptArchive(directory: directory)
+    let matchingID = UUID()
+    let otherID = UUID()
+    _ = try await archive.save(id: matchingID, applicationName: "Brave Browser", startedAt: start,
+      duration: 10, text: "00:02 Speaker: Review the café budget.")
+    _ = try await archive.save(id: otherID, applicationName: "Cafe Budget", startedAt: start,
+      duration: 10, text: "00:02 You: See you next week.")
+
+    let entries = try await archive.entries()
+    #expect(try await archive.matchingTranscriptIDs(containing: " caf ", among: entries).isEmpty)
+    #expect(try await archive.matchingTranscriptIDs(containing: " CAFE budget ", among: entries) == [matchingID])
+    let removed = try #require(entries.first { $0.id == matchingID })
+    try await archive.delete(removed)
+    #expect(try await archive.matchingTranscriptIDs(containing: "café", among: entries).isEmpty)
+  }
+
   @Test func persistsMetadataAndExactExportBytesAcrossReopening() async throws {
     let directory = archiveDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }

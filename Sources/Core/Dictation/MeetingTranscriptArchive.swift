@@ -165,11 +165,34 @@ public actor MeetingTranscriptArchive {
   public func textData(for entry: Entry) throws -> Data {
     guard let archive = try openArchive(create: false) else { throw ArchiveError.unavailableEntry }
     defer { try? archive.close() }
-    let (stored, _) = try Self.openEntryDirectory(entry.id.uuidString, in: archive.fileDescriptor)
+    return try Self.textData(for: entry, in: archive.fileDescriptor)
+  }
+
+  /// Search the saved plain text off the main actor and independently of archive writes.
+  public nonisolated func matchingTranscriptIDs(containing query: String, among entries: [Entry]) async throws -> Set<UUID> {
+    let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard query.count > 3, !entries.isEmpty else { return [] }
+    try Task.checkCancellation()
+    guard let archive = try openArchive(create: false) else { return [] }
+    defer { try? archive.close() }
+    var matches: Set<UUID> = []
+    for entry in entries {
+      try Task.checkCancellation()
+      // An entry can disappear while a search is reading the archive.
+      guard let data = try? Self.textData(for: entry, in: archive.fileDescriptor) else { continue }
+      if String(decoding: data, as: UTF8.self).localizedStandardContains(query) {
+        matches.insert(entry.id)
+      }
+    }
+    return matches
+  }
+
+  private static func textData(for entry: Entry, in archive: Int32) throws -> Data {
+    let (stored, _) = try openEntryDirectory(entry.id.uuidString, in: archive)
     defer { try? stored.close() }
     let fd = stored.fileDescriptor
-    guard try Self.readMetadata(for: entry.id, in: fd) == entry else { throw ArchiveError.unavailableEntry }
-    return try Self.readTranscript(for: entry, in: fd)
+    guard try readMetadata(for: entry.id, in: fd) == entry else { throw ArchiveError.unavailableEntry }
+    return try readTranscript(for: entry, in: fd)
   }
 
   /// Older text-only entries have no timed turns. Samples use the meeting's 16 kHz timeline.
@@ -242,7 +265,7 @@ public actor MeetingTranscriptArchive {
     return saved
   }
 
-  private func openArchive(create: Bool) throws -> FileHandle? {
+  private nonisolated func openArchive(create: Bool) throws -> FileHandle? {
     guard directory.isFileURL, directory.resolvingSymlinksInPath().path == directory.path else {
       throw ArchiveError.unsafeDirectory
     }

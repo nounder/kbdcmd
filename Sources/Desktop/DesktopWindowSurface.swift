@@ -1,5 +1,23 @@
 import SwiftUI
 
+enum WorkspaceDocumentStyle {
+  static let cardContentInset: CGFloat = 14
+
+  static func sectionHeading(_ title: Text) -> some View {
+    title
+      .font(.title2.weight(.semibold))
+      .accessibilityAddTraits(.isHeader)
+      .padding(.leading, cardContentInset)
+  }
+
+  static func groupHeading(_ title: Text) -> some View {
+    title
+      .fontWeight(.semibold)
+      .accessibilityAddTraits(.isHeader)
+      .padding(.leading, cardContentInset)
+  }
+}
+
 struct DesktopWindowPalette {
   let colorScheme: ColorScheme
 

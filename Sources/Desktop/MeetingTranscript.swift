@@ -671,15 +671,75 @@ struct MeetingTranscriptView: View {
   }
 
   private var sourcePicker: some View {
-    Picker("Speaker audio", selection: $meeting.selectedApplication) {
-      Text("Choose an app").tag(nil as NSRunningApplication?)
-      ForEach(applications, id: \.self) { app in
-        Text(app.localizedName ?? "Unnamed app").tag(Optional(app))
+    HStack(spacing: 8) {
+      Text("Speaker audio")
+        .fixedSize()
+        .accessibilityHidden(true)
+      SpeakerAudioPicker(applications: applications, selection: $meeting.selectedApplication)
+        .frame(width: 230)
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+  }
+
+  private struct SpeakerAudioPicker: NSViewRepresentable {
+    let applications: [NSRunningApplication]
+    @Binding var selection: NSRunningApplication?
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeNSView(context: Context) -> NSPopUpButton {
+      let button = NSPopUpButton()
+      button.target = context.coordinator
+      button.action = #selector(Coordinator.selectApplication(_:))
+      button.setAccessibilityLabel(String(localized: "Speaker audio"))
+      button.toolTip = String(localized: "Captures audio from the whole selected app.")
+      button.setAccessibilityHelp(button.toolTip)
+      button.cell?.lineBreakMode = .byTruncatingTail
+      return button
+    }
+
+    func updateNSView(_ button: NSPopUpButton, context: Context) {
+      context.coordinator.selection = $selection
+      button.isEnabled = isEnabled
+      let currentApplications = button.itemArray.compactMap { $0.representedObject as? NSRunningApplication }
+      if button.numberOfItems == 0 || currentApplications != applications {
+        button.removeAllItems()
+        button.addItem(withTitle: String(localized: "Choose an app"))
+        for application in applications {
+          let item = NSMenuItem(title: application.localizedName ?? String(localized: "Unnamed app"),
+            action: nil, keyEquivalent: "")
+          item.representedObject = application
+          if let icon = application.icon?.copy() as? NSImage {
+            icon.size = NSSize(width: 16, height: 16)
+            item.image = icon
+            #if compiler(>=6.4)
+            if #available(macOS 27.0, *) {
+              item.preferredImageVisibility = .visible
+            }
+            #endif
+          }
+          button.menu?.addItem(item)
+        }
+      }
+
+      let selectedIndex = applications.firstIndex { $0 == selection }.map { $0 + 1 } ?? 0
+      if button.indexOfSelectedItem != selectedIndex {
+        button.selectItem(at: selectedIndex)
       }
     }
-    .help("Captures audio from the whole selected app.")
-    .accessibilityHint("Captures audio from the whole selected app.")
-    .frame(maxWidth: .infinity, alignment: .leading)
+
+    func makeCoordinator() -> Coordinator { Coordinator(selection: $selection) }
+
+    final class Coordinator {
+      var selection: Binding<NSRunningApplication?>
+
+      init(selection: Binding<NSRunningApplication?>) {
+        self.selection = selection
+      }
+
+      @objc func selectApplication(_ button: NSPopUpButton) {
+        selection.wrappedValue = button.selectedItem?.representedObject as? NSRunningApplication
+      }
+    }
   }
 
   private var captureSource: some View {
@@ -733,7 +793,10 @@ struct MeetingTranscriptView: View {
   }
 
   private var optionsContent: some View {
-    let echoDetail: LocalizedStringKey = "Calibrate echo cleanup for this microphone and speakers."
+    let hasSource = meeting.selectedApplication != nil
+    let echoDetail: LocalizedStringKey = hasSource
+      ? "Calibrate echo cleanup for this microphone and speakers."
+      : "Choose an app under Speaker audio to run the test."
     return VStack(alignment: .leading, spacing: 10) {
       VStack(spacing: 10) {
         optionToggle("Include microphone",
@@ -753,16 +816,16 @@ struct MeetingTranscriptView: View {
       optionToggle("Timestamps",
         detail: "Show elapsed time beside each turn and include it when copying.", isOn: $meeting.showsTimestamps)
       Divider()
-      Button(action: prepareEchoTest) {
-        optionLabel("Test echo setup…", detail: echoDetail)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .contentShape(Rectangle())
+      VStack(alignment: .leading, spacing: 4) {
+        Button("Test echo setup…", action: prepareEchoTest)
+          .buttonStyle(.bordered)
+          .disabled(!hasSource)
+          .help("Measure the selected app’s playback and your microphone for echo.")
+        Text(echoDetail)
+          .font(.caption)
+          .foregroundStyle(palette.secondaryText)
+          .fixedSize(horizontal: false, vertical: true)
       }
-      .buttonStyle(.borderless)
-      .disabled(meeting.selectedApplication == nil)
-      .accessibilityLabel("Test echo setup…")
-      .accessibilityHint(Text(echoDetail))
-      .help("Measure the selected app’s playback and your microphone for echo.")
     }
     .disabled(meeting.phase != .idle)
     .font(.body)

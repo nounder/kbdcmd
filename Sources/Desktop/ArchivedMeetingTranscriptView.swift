@@ -47,6 +47,7 @@ struct ArchivedMeetingTranscriptView: View {
   @State private var summaryState: SummaryState = .idle
   @State private var sources: [MeetingSummarySource] = []
   @State private var transcriptJump: ArchivedTranscriptJump?
+  @State private var isBackHovered = false
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.displayScale) private var displayScale
   @ScaledMetric(relativeTo: .body) private var toolbarHeight = MeetingTranscriptStyle.toolbarContentHeight
@@ -188,8 +189,17 @@ struct ArchivedMeetingTranscriptView: View {
       onBack()
     } label: {
       Label("Back", systemImage: "chevron.left")
+        .foregroundStyle(isBackHovered ? Color.primary : Color.secondary)
+        .frame(height: toolbarHeight)
+        .background {
+          RoundedRectangle(cornerRadius: 6)
+            .fill(isBackHovered ? Color.primary.opacity(0.06) : Color.clear)
+            .padding(.horizontal, -4)
+        }
+        .contentShape(Rectangle())
     }
     .buttonStyle(.borderless)
+    .onHover { isBackHovered = $0 }
     .keyboardShortcut(.cancelAction)
     .accessibilityLabel("Back to Archive")
     .help("Back to Archive")

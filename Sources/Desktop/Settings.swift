@@ -226,7 +226,6 @@ class SettingsStore: ObservableObject {
 
 struct SettingsView: View {
   private static let documentWidth: CGFloat = 640
-  private static let cardContentInset: CGFloat = 14
 
   private enum ManagedModel: Equatable {
     case dictation
@@ -561,10 +560,7 @@ struct SettingsView: View {
 
   private func settingsSection(for destination: SettingsSection) -> some View {
     VStack(alignment: .leading, spacing: 16) {
-      Text(destination.title)
-        .font(.title2.weight(.semibold))
-        .accessibilityAddTraits(.isHeader)
-        .padding(.leading, Self.cardContentInset)
+      WorkspaceDocumentStyle.sectionHeading(Text(destination.title))
       VStack(alignment: .leading, spacing: 20) {
         switch destination {
         case .general: generalSettings
@@ -584,7 +580,7 @@ struct SettingsView: View {
         Text(error)
           .font(.caption)
           .foregroundStyle(.red)
-          .padding(.horizontal, Self.cardContentInset)
+          .padding(.horizontal, WorkspaceDocumentStyle.cardContentInset)
           .padding(.bottom, 8)
       }
     }
@@ -737,7 +733,7 @@ struct SettingsView: View {
             .foregroundStyle(palette.secondaryText)
         }
       }
-      .padding(.horizontal, Self.cardContentInset)
+      .padding(.horizontal, WorkspaceDocumentStyle.cardContentInset)
       .padding(.vertical, 10)
       rowDivider
       VStack(alignment: .leading, spacing: 8) {
@@ -763,7 +759,7 @@ struct SettingsView: View {
           .font(.caption)
           .foregroundStyle(palette.secondaryText)
       }
-      .padding(.horizontal, Self.cardContentInset)
+      .padding(.horizontal, WorkspaceDocumentStyle.cardContentInset)
       .padding(.vertical, 10)
     }
   }
@@ -823,10 +819,7 @@ struct SettingsView: View {
     _ title: String, @ViewBuilder content: () -> Content
   ) -> some View {
     VStack(alignment: .leading, spacing: 8) {
-      Text(title)
-        .fontWeight(.semibold)
-        .accessibilityAddTraits(.isHeader)
-        .padding(.leading, Self.cardContentInset)
+      WorkspaceDocumentStyle.groupHeading(Text(title))
       VStack(spacing: 0, content: content)
         .background(palette.insetFill, in: RoundedRectangle(cornerRadius: 12))
     }
@@ -837,7 +830,7 @@ struct SettingsView: View {
     Rectangle()
       .fill(palette.separator)
       .frame(height: 1 / displayScale)
-      .padding(.leading, Self.cardContentInset)
+      .padding(.leading, WorkspaceDocumentStyle.cardContentInset)
   }
 
   private func settingRow<Control: View>(
@@ -848,7 +841,7 @@ struct SettingsView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
       HStack(spacing: 8, content: control)
     }
-    .padding(.horizontal, Self.cardContentInset)
+    .padding(.horizontal, WorkspaceDocumentStyle.cardContentInset)
     .padding(.vertical, 8)
     .frame(maxWidth: .infinity)
   }
@@ -981,7 +974,7 @@ struct SettingsView: View {
       modelStatusLabel("\(model.detail) \(size) download.")
         .fixedSize(horizontal: false, vertical: true)
     }
-    .padding(.horizontal, Self.cardContentInset)
+    .padding(.horizontal, WorkspaceDocumentStyle.cardContentInset)
     .padding(.vertical, 8)
     .confirmationDialog("Delete \(model.title)?", isPresented: Binding(
       get: { modelToDelete == model },
