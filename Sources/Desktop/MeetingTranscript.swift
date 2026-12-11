@@ -19,6 +19,21 @@ enum MeetingTranscriptStyle {
   static func timestampWidth(for length: Int, glyphWidth: CGFloat = timestampGlyphWidth) -> CGFloat {
     glyphWidth * CGFloat(length) + 4
   }
+
+  static func attributedLine(_ line: MeetingTranscriptLine) -> AttributedString {
+    var label = AttributedString("\(line.speakerLabel):")
+    label.inlinePresentationIntent = .stronglyEmphasized
+    label.foregroundColor = Color(SpeakerTint(source: line.source))
+    return label + AttributedString(" \(line.text)")
+  }
+
+  private struct SpeakerTint: ShapeStyle, Hashable {
+    let source: MeetingAudioSource
+
+    func resolve(in environment: EnvironmentValues) -> Color.Resolved {
+      source.tint(in: environment.colorScheme).resolve(in: environment)
+    }
+  }
 }
 
 @MainActor
@@ -66,8 +81,7 @@ final class MeetingTranscription: ObservableObject {
   }
 
   @Published private(set) var phase: Phase = .idle
-  @Published private(set) var committed: [MeetingTranscriptLine] = []
-  @Published private(set) var preview: [MeetingTranscriptLine] = []
+  @Published private(set) var transcript = LiveMeetingTranscript(formatLine: MeetingTranscriptStyle.attributedLine)
   @Published private(set) var error: String?
   @Published private(set) var processingNotice: String?
   @Published private(set) var preparingProcessing = false
@@ -96,7 +110,7 @@ final class MeetingTranscription: ObservableObject {
     self.archive = archive
   }
 
-  var hasTranscript: Bool { !committed.isEmpty || !preview.isEmpty }
+  var hasTranscript: Bool { !transcript.committed.isEmpty || !transcript.preview.isEmpty }
   var isRefining: Bool { refinementTask != nil }
   var activeApplicationName: String? { session?.applicationName }
   var activeElapsedSeconds: Int? {
@@ -208,11 +222,11 @@ final class MeetingTranscription: ObservableObject {
     }
     error = nil
     // Keep the previous transcript available if the new capture never starts.
-    var previousTranscript: [MeetingTranscriptLine]?
+    var previousTranscript: LiveMeetingTranscript?
     if !resuming {
-      previousTranscript = committed
-      committed = []
-      preview = []
+      previousTranscript = transcript
+      transcript.setCommitted([])
+      transcript.setPreview([])
       processingNotice = nil
     }
     phase = resuming ? .resuming : .preparing
@@ -283,7 +297,7 @@ final class MeetingTranscription: ObservableObject {
           UserDefaults.standard.set(Self.applicationIdentity(session.application), forKey: Self.lastApplicationKey)
         }
         previousTranscript = nil
-        preview = []
+        transcript.setPreview([])
         if phase == .buffering && !session.processing.isEmpty && self.session?.optionalPreparationCompleted == false {
           preparingProcessing = true
           let preparation = Task {
@@ -317,10 +331,10 @@ final class MeetingTranscription: ObservableObject {
             let update = try await transcribe(audio, finishing: false)
             if update.consumedFrames > 0 {
               capture.consume(update.consumedFrames)
-              append(update.lines)
-              preview = []
+              transcript.append(update.lines)
+              transcript.setPreview([])
             } else {
-              preview = update.lines
+              transcript.setPreview(update.lines)
             }
           }
           if phase == .transcribing { try await Task.sleep(for: .milliseconds(750)) }
@@ -335,7 +349,7 @@ final class MeetingTranscription: ObservableObject {
       } catch {
         captureError = error.localizedDescription
         if resuming && !speechPrepared && phase == .buffering { phase = .pausing }
-        append(preview)
+        transcript.append(transcript.preview)
       }
 
       stopCapture()
@@ -346,21 +360,21 @@ final class MeetingTranscription: ObservableObject {
           while audio.frameCount > 0 {
             let update = try await transcribe(audio, finishing: true)
             capture.consume(update.consumedFrames)
-            append(update.lines)
-            preview = []
+            transcript.append(update.lines)
+            transcript.setPreview([])
             audio = capture.snapshot(finishing: true)
           }
         } catch is CancellationError {
         } catch {
           captureError = error.localizedDescription
-          append(preview)
+          transcript.append(transcript.preview)
         }
       }
       error = captureError
       let canResume = resuming || speechPrepared
       if canResume && (phase == .pausing || phase == .resuming) { await transcriber.setMeetingActive(false) }
       preparingProcessing = false
-      preview = []
+      transcript.setPreview([])
       self.capture = nil
       captureStopTask = nil
       task = nil
@@ -369,7 +383,7 @@ final class MeetingTranscription: ObservableObject {
         resumeAtSample = endingAtSample
         phase = .paused
       } else {
-        if let previousTranscript { committed = previousTranscript }
+        if let previousTranscript { transcript = previousTranscript }
         await finishSession(id: session.id, endingAtSample: endingAtSample)
       }
     }
@@ -412,20 +426,20 @@ final class MeetingTranscription: ObservableObject {
     // Stop can happen while paused or after the last decodable chunk.
     applySpeakerRevisions(await transcriber.finishMeetingSpeakerLabels(sessionID: id))
     await transcriber.endMeetingProcessing(sessionID: id)
-    if session.stopRequested && session.startedAt != nil && !committed.isEmpty
+    if session.stopRequested && session.startedAt != nil && !transcript.committed.isEmpty
       && session.refinementRequested && replyAfterRefinementArchive == nil
     {
       await refineTranscript(session)
     }
     session.refinementAudio?.close()
     await transcriber.setMeetingActive(false)
-    if session.stopRequested, let startedAt = session.startedAt, !committed.isEmpty {
+    if session.stopRequested, let startedAt = session.startedAt, !transcript.committed.isEmpty {
       do {
         let duration = Self.duration(through: endingAtSample)
-        let text = Self.plainText(committed, includingTimestamps: true)
+        let text = Self.plainText(transcript.committed, includingTimestamps: true)
         if let entry = try await archive.save(
           id: id, applicationName: session.applicationName, startedAt: startedAt, duration: duration, text: text,
-          turns: committed)
+          turns: transcript.committed)
         {
           lastArchivedTranscriptID = entry.id
         }
@@ -458,7 +472,7 @@ final class MeetingTranscription: ObservableObject {
       reportUnavailableRefinement("Temporary audio was unavailable. The live transcript was kept.")
       return
     }
-    let work = Task(priority: .utility) { [lines = committed] in
+    let work = Task(priority: .utility) { [lines = transcript.committed] in
       try await ParakeetTranscriber.shared.refineMeetingTranscript(
         lines, using: audio, precision: session.precision, processing: session.processing)
     }
@@ -466,7 +480,7 @@ final class MeetingTranscription: ObservableObject {
     defer { refinementTask = nil }
     do {
       let refined = try await work.value
-      if !work.isCancelled { committed = refined }
+      if !work.isCancelled { transcript.setCommitted(refined) }
     } catch is CancellationError {
     } catch {
       reportUnavailableRefinement("Refinement could not finish. The live transcript was kept.")
@@ -479,7 +493,7 @@ final class MeetingTranscription: ObservableObject {
 
   private func applySpeakerRevisions(_ revisions: [MeetingTranscriptRevision]) {
     guard !revisions.isEmpty else { return }
-    MeetingTranscriptRevision.apply(revisions, to: &committed)
+    transcript.apply(revisions)
   }
 
   private func stopCapture() {
@@ -512,7 +526,7 @@ final class MeetingTranscription: ObservableObject {
 
   func copy() {
     guard hasTranscript else { return }
-    let text = Self.plainText(committed + preview, includingTimestamps: showsTimestamps)
+    let text = Self.plainText(transcript.committed + transcript.preview, includingTimestamps: showsTimestamps)
     NSPasteboard.general.clearContents()
     NSPasteboard.general.setString(text, forType: .string)
   }
@@ -523,11 +537,6 @@ final class MeetingTranscription: ObservableObject {
 
   private static func duration(through sample: Int) -> TimeInterval {
     Double(sample) / Double(MeetingAudioCapture.sampleRate)
-  }
-
-  private func append(_ lines: [MeetingTranscriptLine]) {
-    guard !lines.isEmpty else { return }
-    committed.append(contentsOf: lines)
   }
 }
 
@@ -901,19 +910,12 @@ struct MeetingTranscriptView: View {
       .onScrollPhaseChange { old, new, context in
         scrollPhase = new
         if isEnabled && old.isUserScrolling && new == .idle {
-          followsLive = TranscriptViewport(context.geometry).isNearEnd
+          followsLive = LiveTranscriptViewport(context.geometry).isNearEnd
         }
       }
-      .onScrollGeometryChange(for: TranscriptViewport.self, of: TranscriptViewport.init) { old, new in
+      .onScrollGeometryChange(for: LiveTranscriptViewport.self, of: LiveTranscriptViewport.init) { old, new in
         guard isEnabled else { return }
-        let layoutChanged = old.contentSize != new.contentSize || old.viewportSize != new.viewportSize
-        let offsetChanged = old.offset != new.offset
-        // Lazy rows can revise the content height while the user scrolls. A layout
-        // change can clamp the offset to the new end but can't move it above that.
-        let movedAboveAnchor = new.offset + 1 < min(old.offset, new.bottomOffset)
-        if scrollPhase.isUserScrolling || movedAboveAnchor || (offsetChanged && (!layoutChanged || new.isNearEnd)) {
-          followsLive = new.isNearEnd
-        } else if layoutChanged && followsLive && new.distanceToEnd > 1 {
+        if new.shouldScrollToEnd(from: old, userIsScrolling: scrollPhase.isUserScrolling, followsLive: &followsLive) {
           proxy.scrollTo(ScrollTarget.latest, anchor: .bottom)
         }
       }
@@ -937,11 +939,11 @@ struct MeetingTranscriptView: View {
       transcriptRows
     } else {
       VStack(alignment: .leading, spacing: MeetingTranscriptStyle.rowSpacing) {
-        if !meeting.committed.isEmpty {
-          transcriptText(meeting.committed)
+        if !meeting.transcript.committed.isEmpty {
+          Text(meeting.transcript.committedText)
         }
-        if !meeting.preview.isEmpty {
-          transcriptText(meeting.preview)
+        if !meeting.transcript.preview.isEmpty {
+          Text(meeting.transcript.previewText)
             .foregroundStyle(Color.primary.opacity(0.8))
         }
       }
@@ -950,51 +952,22 @@ struct MeetingTranscriptView: View {
 
   private var transcriptRows: some View {
     let timestampLength = max(
-      meeting.committed.last?.timestamp.count ?? 5, meeting.preview.last?.timestamp.count ?? 5)
+      meeting.transcript.committed.last?.timestamp.count ?? 5, meeting.transcript.preview.last?.timestamp.count ?? 5)
     let timeWidth = MeetingTranscriptStyle.timestampWidth(for: timestampLength, glyphWidth: timestampGlyphWidth)
     return LazyVStack(alignment: .leading, spacing: MeetingTranscriptStyle.rowSpacing) {
-      ForEach(displayedLines) { row in
-        let line = row.line
+      ForEach(meeting.transcript.rows) { row in
         HStack(alignment: .firstTextBaseline, spacing: MeetingTranscriptStyle.timestampSpacing) {
-          Text(line.timestamp)
+          Text(row.timestamp)
             .font(.caption.monospacedDigit())
             .foregroundStyle(palette.secondaryText)
             .lineLimit(1)
             .frame(width: timeWidth, alignment: .leading)
-          Text(attributedLine(line))
+          Text(row.text)
             .foregroundStyle(Color.primary.opacity(row.isPreview ? 0.8 : 1))
             .frame(maxWidth: .infinity, alignment: .leading)
         }
       }
     }
-  }
-
-  private func transcriptText(_ lines: [MeetingTranscriptLine]) -> Text {
-    var transcript = AttributedString()
-    for (index, line) in lines.enumerated() {
-      if index > 0 { transcript += AttributedString("\n\n") }
-      transcript += attributedLine(line)
-    }
-    return Text(transcript)
-  }
-
-  private var displayedLines: [TranscriptRow] {
-    // Keep an on-screen turn's identity when its text, speaker label, or preview state changes.
-    var occurrences: [TranscriptRow.Start: Int] = [:]
-    return (meeting.committed + meeting.preview).enumerated().map { index, line in
-      let start = TranscriptRow.Start(source: line.source, sample: line.startSample)
-      let occurrence = occurrences[start, default: 0]
-      occurrences[start] = occurrence + 1
-      return TranscriptRow(id: .init(start: start, occurrence: occurrence), line: line,
-        isPreview: index >= meeting.committed.count)
-    }
-  }
-
-  private func attributedLine(_ line: MeetingTranscriptLine) -> AttributedString {
-    var label = AttributedString("\(line.speakerLabel):")
-    label.inlinePresentationIntent = .stronglyEmphasized
-    label.foregroundColor = line.source.tint(in: colorScheme)
-    return label + AttributedString(" \(line.text)")
   }
 
   private func refreshApplications() {
@@ -1007,38 +980,12 @@ struct MeetingTranscriptView: View {
   }
 
   private enum ScrollTarget { case latest }
+}
 
-  private struct TranscriptViewport: Equatable {
-    let contentSize: CGSize
-    let viewportSize: CGSize
-    let offset: CGFloat
-    let distanceToEnd: CGFloat
-
-    init(_ geometry: ScrollGeometry) {
-      contentSize = geometry.contentSize
-      viewportSize = geometry.containerSize
-      offset = geometry.contentOffset.y
-      distanceToEnd = geometry.contentSize.height - geometry.visibleRect.maxY
-    }
-
-    var bottomOffset: CGFloat { max(0, contentSize.height - viewportSize.height) }
-    var isNearEnd: Bool { distanceToEnd <= 32 }
-  }
-
-  private struct TranscriptRow: Identifiable {
-    struct Start: Hashable {
-      let source: MeetingAudioSource
-      let sample: Int
-    }
-
-    struct ID: Hashable {
-      let start: Start
-      let occurrence: Int
-    }
-
-    let id: ID
-    let line: MeetingTranscriptLine
-    let isPreview: Bool
+private extension LiveTranscriptViewport {
+  init(_ geometry: ScrollGeometry) {
+    self.init(contentSize: geometry.contentSize, viewportSize: geometry.containerSize,
+      offset: geometry.contentOffset.y, visibleBottom: geometry.visibleRect.maxY)
   }
 }
 

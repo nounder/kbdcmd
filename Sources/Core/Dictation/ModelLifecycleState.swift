@@ -1,3 +1,8 @@
+/// Installed files and loaded model memory have independent lifetimes.
+public enum ModelFileAvailability: Equatable, Sendable {
+  case missing, incomplete, ready
+}
+
 public enum ModelLifecycleState: Equatable, Sendable {
   case notDownloaded
   case preparingDownload

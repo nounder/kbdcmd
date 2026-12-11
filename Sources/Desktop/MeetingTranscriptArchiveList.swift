@@ -5,14 +5,14 @@ extension MeetingTranscriptArchive.Entry {
   var displayDate: String { startedAt.formatted(date: .abbreviated, time: .shortened) }
 
   var archiveDetails: String {
-    archiveDetails(start: displayDate)
+    "\(displayDate) · \(durationAndSize)"
   }
 
-  func archiveDetails(start: String) -> String {
+  fileprivate var durationAndSize: String {
     let elapsed = Duration.seconds(duration).formatted(.time(
       pattern: duration >= 3600 ? .hourMinuteSecond : .minuteSecond))
     let size = ByteCountFormatter.string(fromByteCount: Int64(byteCount), countStyle: .file)
-    return "\(start) · \(elapsed) · \(size)"
+    return "\(elapsed) · \(size)"
   }
 }
 
@@ -24,14 +24,24 @@ struct MeetingTranscriptArchiveList: View {
     case view, delete
   }
 
-  private struct ContentSearch: Equatable {
-    let query: String
-    let entries: [Entry]
+  private typealias Catalog = MeetingTranscriptArchive.Catalog
+
+  private struct CatalogRequest: Equatable {
+    let revision: UUID
+    let calendar: Calendar
+    let locale: Locale
+    let day: Date
   }
 
-  private struct ContentResult {
-    let search: ContentSearch
-    var matches: Set<UUID> = []
+  private struct SearchRequest: Equatable {
+    let catalog: CatalogRequest
+    let query: String
+  }
+
+  private struct SearchResult {
+    let request: SearchRequest
+    var days: [Catalog.Day]
+    var isSearchingText: Bool
     var error: String?
   }
 
@@ -43,10 +53,11 @@ struct MeetingTranscriptArchiveList: View {
   @Environment(\.displayScale) private var displayScale
   @Environment(\.calendar) private var calendar
   @Environment(\.locale) private var locale
+  @Environment(\.timeZone) private var timeZone
   @State private var archiveRevision = UUID()
-  @State private var entries: [Entry]?
+  @State private var loaded: (request: CatalogRequest, catalog: Catalog)?
   @State private var searchText = ""
-  @State private var contentResult: ContentResult?
+  @State private var searchResult: SearchResult?
   @State private var referenceDate = Date.now
   @State private var entryToDelete: UUID?
   @State private var loadError: String?
@@ -55,11 +66,22 @@ struct MeetingTranscriptArchiveList: View {
 
   private var palette: DesktopWindowPalette { DesktopWindowPalette(colorScheme: colorScheme) }
 
+  private var catalogRequest: CatalogRequest {
+    var localCalendar = calendar
+    localCalendar.timeZone = timeZone
+    return CatalogRequest(revision: archiveRevision, calendar: localCalendar, locale: locale,
+      day: localCalendar.startOfDay(for: referenceDate))
+  }
+
   var body: some View {
+    let load = catalogRequest
+    let snapshot = loaded
     let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-    let search = contentSearch(for: query)
-    let result = contentResult?.search == search ? contentResult : nil
-    let isSearching = search != nil && result == nil
+    let search = snapshot.flatMap { snapshot in
+      query.isEmpty || snapshot.catalog.days.isEmpty ? nil : SearchRequest(catalog: snapshot.request, query: query)
+    }
+    let result = searchResult?.request == search ? searchResult : nil
+    let isSearching = search != nil && (result?.isSearchingText ?? true)
 
     LazyVStack(alignment: .leading, spacing: 16) {
       searchHeader(isSearching: isSearching)
@@ -76,15 +98,13 @@ struct MeetingTranscriptArchiveList: View {
       if let error = result?.error {
         archiveErrorMessage(error)
       }
-      if let entries, !entries.isEmpty {
-        let groups = visibleGroups(in: entries, query: query, textMatches: result?.matches ?? [])
-        ForEach(groups, id: \.day) { group in
-          transcriptGroup(day: group.day, entries: group.entries)
-        }
-        if groups.isEmpty && !isSearching {
+      if let snapshot, !snapshot.catalog.days.isEmpty {
+        let days = query.isEmpty ? snapshot.catalog.days : result?.days ?? []
+        ForEach(days) { day in transcriptGroup(day) }
+        if days.isEmpty && !isSearching && result?.error == nil {
           VStack(alignment: .leading, spacing: 4) {
             Text("No matching transcripts").fontWeight(.medium)
-            Text(query.count <= 3
+            Text(query.count < MeetingTranscriptArchive.minimumTextQueryLength
               ? "Enter at least 4 characters to search transcript text."
               : "Try a different app, date, start time, or phrase.")
               .font(.caption)
@@ -93,7 +113,7 @@ struct MeetingTranscriptArchiveList: View {
           .accessibilityElement(children: .combine)
         }
       } else if loadError == nil {
-        if entries == nil {
+        if snapshot == nil {
           ProgressView("Loading transcripts…")
         } else {
           VStack(alignment: .leading, spacing: 4) {
@@ -108,13 +128,25 @@ struct MeetingTranscriptArchiveList: View {
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
-    .task(id: archiveRevision) { await loadEntries() }
-    .task(id: search) { await searchContents(search) }
+    .task(id: load) { await loadCatalog(load) }
+    .task(id: search) { await updateSearch(search, in: snapshot?.catalog) }
     .onReceive(meeting.$lastArchivedTranscriptID.removeDuplicates().dropFirst()) { _ in
       archiveRevision = UUID()
     }
-    .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+    .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)
+      .merge(with: NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification))) { _ in
       referenceDate = .now
+    }
+    // A change to the user's time format can leave the locale identifier unchanged.
+    .onReceive(NotificationCenter.default.publisher(for: NSLocale.currentLocaleDidChangeNotification)
+      .merge(with: NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange))) { _ in
+      referenceDate = .now
+      archiveRevision = UUID()
+    }
+    .onReceive(NotificationCenter.default.publisher(for: NSLocale.currentLocaleDidChangeNotification)
+      .merge(with: NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange))) { _ in
+      referenceDate = .now
+      archiveRevision = UUID()
     }
   }
 
@@ -125,7 +157,7 @@ struct MeetingTranscriptArchiveList: View {
       if isSearching {
         ProgressView()
           .controlSize(.small)
-          .accessibilityLabel("Searching transcript text")
+          .accessibilityLabel("Searching transcripts")
       }
       TextField("Search app, date, time, or text", text: $searchText)
         .textFieldStyle(.roundedBorder)
@@ -135,66 +167,29 @@ struct MeetingTranscriptArchiveList: View {
     }
   }
 
-  private func transcriptGroup(day: Date, entries: [Entry]) -> some View {
+  private func transcriptGroup(_ day: Catalog.Day) -> some View {
     VStack(alignment: .leading, spacing: 8) {
-      WorkspaceDocumentStyle.groupHeading(Text(dayTitle(for: day)))
+      WorkspaceDocumentStyle.groupHeading(Text(day.title))
       LazyVStack(alignment: .leading, spacing: 0) {
-        ForEach(entries) { entry in
-          if entry.id != entries.first?.id {
+        ForEach(day.rows) { row in
+          if row.id != day.rows.first?.id {
             Rectangle()
               .fill(palette.separator)
               .frame(height: 1 / displayScale)
               .padding(.horizontal, WorkspaceDocumentStyle.cardContentInset)
           }
-          transcriptRow(entry)
+          transcriptRow(row)
         }
       }
       .background(palette.insetFill, in: RoundedRectangle(cornerRadius: 12))
     }
   }
 
-  private func dayTitle(for day: Date) -> String {
-    let today = calendar.startOfDay(for: referenceDate)
-    if day == today { return String(localized: "Today") }
-    if day == calendar.date(byAdding: .day, value: -1, to: today) { return String(localized: "Yesterday") }
-    return formattedDate(day, style: .long)
-  }
-
-  private func formattedDate(_ date: Date, style: Date.FormatStyle.DateStyle) -> String {
-    date.formatted(Date.FormatStyle(date: style, time: .omitted, locale: locale,
-      calendar: calendar, timeZone: calendar.timeZone))
-  }
-
-  private func startTime(for entry: Entry) -> String {
-    entry.startedAt.formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: locale,
-      calendar: calendar, timeZone: calendar.timeZone))
-  }
-
-  private func visibleGroups(
-    in entries: [Entry], query: String, textMatches: Set<UUID>
-  ) -> [(day: Date, entries: [Entry])] {
-    let groups = Dictionary(grouping: entries) { calendar.startOfDay(for: $0.startedAt) }
-    return groups.sorted { $0.key > $1.key }.compactMap { day, entries in
-      if query.isEmpty || dateMatches(day, query: query) { return (day, entries) }
-      let matches = entries.filter { entry in
-        entry.applicationName.localizedStandardContains(query)
-          || textMatches.contains(entry.id)
-          || startTime(for: entry).localizedStandardContains(query)
-      }
-      return matches.isEmpty ? nil : (day, matches)
-    }
-  }
-
-  private func dateMatches(_ day: Date, query: String) -> Bool {
-    let isoDate = day.formatted(Date.ISO8601FormatStyle(timeZone: calendar.timeZone)
-      .year().month().day().dateSeparator(.dash))
-    return [dayTitle(for: day), formattedDate(day, style: .long), formattedDate(day, style: .abbreviated),
-      formattedDate(day, style: .numeric), isoDate].contains { $0.localizedStandardContains(query) }
-  }
-
-  private func transcriptRow(_ entry: Entry) -> some View {
+  private func transcriptRow(_ row: Catalog.Row) -> some View {
+    let entry = row.entry
     let date = entry.displayDate
-    let details = entry.archiveDetails(start: startTime(for: entry))
+    let durationAndSize = entry.durationAndSize
+    let fullDetails = "\(date) · \(durationAndSize)"
     return HStack(spacing: 12) {
       Button {
         run(.view, for: entry)
@@ -203,7 +198,7 @@ struct MeetingTranscriptArchiveList: View {
           HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(entry.applicationName)
               .fontWeight(.medium)
-            Text(details)
+            Text("\(row.startTime) · \(durationAndSize)")
               .font(.caption)
               .foregroundStyle(palette.secondaryText)
               .layoutPriority(1)
@@ -219,8 +214,8 @@ struct MeetingTranscriptArchiveList: View {
         .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
-      .accessibilityLabel("View \(entry.applicationName) transcript, \(entry.archiveDetails)")
-      .help("Open \(entry.applicationName) · \(entry.archiveDetails)")
+      .accessibilityLabel("View \(entry.applicationName) transcript, \(fullDetails)")
+      .help("Open \(entry.applicationName) · \(fullDetails)")
       Button("Delete…", role: .destructive) { entryToDelete = entry.id }
         .fixedSize(horizontal: true, vertical: false)
         .accessibilityLabel("Delete \(entry.applicationName) transcript from \(date)")
@@ -246,35 +241,41 @@ struct MeetingTranscriptArchiveList: View {
       .fixedSize(horizontal: false, vertical: true)
   }
 
-  private func loadEntries() async {
+  private func loadCatalog(_ request: CatalogRequest) async {
+    guard !Task.isCancelled else { return }
     loadError = nil
     do {
-      let savedEntries = try await meeting.archive.entries()
-      if !Task.isCancelled { entries = savedEntries }
+      let catalog = try await meeting.archive.catalog(calendar: request.calendar, locale: request.locale,
+        referenceDate: request.day)
+      if !Task.isCancelled { loaded = (request, catalog) }
     } catch {
-      if !Task.isCancelled { loadError = "Couldn’t open the transcript archive. \(error.localizedDescription)" }
+      guard !Task.isCancelled else { return }
+      loaded = nil
+      loadError = "Couldn’t open the transcript archive. \(error.localizedDescription)"
     }
   }
 
-  private func contentSearch(for query: String) -> ContentSearch? {
-    guard query.count > 3, let entries, !entries.isEmpty else { return nil }
-    return ContentSearch(query: query, entries: entries)
-  }
-
-  private func searchContents(_ search: ContentSearch?) async {
-    guard let search else {
-      contentResult = nil
+  private func updateSearch(_ request: SearchRequest?, in catalog: Catalog?) async {
+    guard !Task.isCancelled else { return }
+    guard let request, let catalog else {
+      searchResult = nil
       return
     }
     do {
+      let metadata = try await catalog.metadataMatches(for: request.query)
+      try Task.checkCancellation()
+      searchResult = SearchResult(request: request, days: metadata.days, isSearchingText: !metadata.textCandidates.isEmpty)
+      guard !metadata.textCandidates.isEmpty else { return }
       try await Task.sleep(for: .milliseconds(180))
-      let matches = try await meeting.archive.matchingTranscriptIDs(containing: search.query, among: search.entries)
-      if !Task.isCancelled { contentResult = ContentResult(search: search, matches: matches) }
+      let ids = try await meeting.archive.matchingTranscriptIDs(containing: request.query, among: metadata.textCandidates)
+      let days = try await catalog.days(including: ids, alongside: metadata)
+      try Task.checkCancellation()
+      searchResult = SearchResult(request: request, days: days, isSearchingText: false)
     } catch {
-      if !Task.isCancelled {
-        contentResult = ContentResult(search: search,
-          error: "Couldn’t search transcript text. \(error.localizedDescription)")
-      }
+      guard !Task.isCancelled else { return }
+      let days = searchResult?.request == request ? searchResult?.days ?? [] : []
+      searchResult = SearchResult(request: request, days: days, isSearchingText: false,
+        error: "Couldn’t search transcript text. \(error.localizedDescription)")
     }
   }
 
@@ -291,7 +292,6 @@ struct MeetingTranscriptArchiveList: View {
           onOpen(ArchivedMeetingTranscript(entry: entry, data: data))
         case .delete:
           try await meeting.archive.delete(entry)
-          entries?.removeAll { $0.id == entry.id }
           onDelete(entry.id)
           archiveRevision = UUID()
         }

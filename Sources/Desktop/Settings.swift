@@ -246,17 +246,10 @@ struct SettingsView: View {
       }
     }
 
-    var downloadSizeBytes: Int {
+    func downloadSizeBytes(precision: ParakeetEncoderPrecision) -> Int {
       switch self {
-      case .dictation: return ModelDownloader.downloadSizeBytes(precision: DictationSettings.encoderPrecision)
+      case .dictation: return ModelDownloader.downloadSizeBytes(precision: precision)
       case .meeting(let model): return model.downloadSizeBytes
-      }
-    }
-
-    var hasDownloadedFiles: Bool {
-      switch self {
-      case .dictation: return ModelDownloader.hasDownloadedFiles
-      case .meeting(let model): return model.hasDownloadedFiles
       }
     }
   }
@@ -282,6 +275,7 @@ struct SettingsView: View {
   @ObservedObject private var settings = SettingsStore.shared
   @ObservedObject private var modelStatus = DictationModelStatus.shared
   @ObservedObject private var meetingModelStatus = MeetingModelStatus.shared
+  @AppStorage(DictationSettings.encoderPrecisionKey) private var encoderPrecision = ParakeetEncoderPrecision.int8
   @AppStorage(MeetingTranscriptPreferences.neuralEchoKey) private var neuralEcho = false
   @AppStorage(MeetingTranscriptPreferences.speakerLabelsKey) private var speakerLabels = false
   @StateObject private var loginItem = LoginItemSettings()
@@ -326,7 +320,7 @@ struct SettingsView: View {
     .ignoresSafeArea(.container, edges: .top)
     .background { DesktopWindowSurface().ignoresSafeArea() }
     .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-      if destination == .settings { loginItem.refresh() }
+      if destination == .settings { refreshSettingsStatus() }
     }
     .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
       shortcutRecorder.stop()
@@ -337,6 +331,7 @@ struct SettingsView: View {
     .onChange(of: settings.dictationEnabled) { _, enabled in
       if !enabled { shortcutRecorder.stop() }
     }
+    .onChange(of: encoderPrecision) { modelStatus.refresh() }
     .onChange(of: section) { _, selected in
       if selected != .dictation { shortcutRecorder.stop() }
     }
@@ -347,7 +342,7 @@ struct SettingsView: View {
       visitedDestinations.insert(current)
       if previous == .archive && current != .archive { archiveNavigation = UUID() }
       if current == .settings {
-        loginItem.refresh()
+        refreshSettingsStatus()
         updateVisibleSection()
       } else {
         shortcutRecorder.stop()
@@ -365,6 +360,12 @@ struct SettingsView: View {
     } message: {
       Text(modelOperationError ?? "")
     }
+  }
+
+  private func refreshSettingsStatus() {
+    loginItem.refresh()
+    modelStatus.refresh()
+    meetingModelStatus.refresh()
   }
 
   private var windowNavigation: some View {
@@ -505,8 +506,6 @@ struct SettingsView: View {
       updateVisibleSection()
     }
     .onAppear {
-      modelStatus.refresh()
-      meetingModelStatus.refresh()
       settings.refreshMicrophones()
     }
   }
@@ -930,7 +929,7 @@ struct SettingsView: View {
 
     settingsGroup("Processing") {
       MeetingModelPerformanceSettings(meeting: meeting, workload: .init(
-        precision: DictationSettings.encoderPrecision, options: meetingBenchmarkOptions))
+        precision: encoderPrecision, options: meetingBenchmarkOptions))
     }
   }
 
@@ -944,16 +943,20 @@ struct SettingsView: View {
   private func modelRow(_ model: ManagedModel) -> some View {
     let state: ModelLifecycleState
     let inUse: Bool
+    let files: ModelFileAvailability
     switch model {
     case .dictation:
       state = modelStatus.state
       inUse = modelStatus.isInUse
+      files = modelStatus.fileAvailability(for: encoderPrecision)
     case .meeting(let optionalModel):
       state = meetingModelStatus.state(for: optionalModel)
       inUse = meetingModelStatus.isInUse(optionalModel)
+      files = meetingModelStatus.fileAvailability(for: optionalModel)
     }
-    let hasModelFiles = model.hasDownloadedFiles
-    let size = ByteCountFormatter.string(fromByteCount: Int64(model.downloadSizeBytes), countStyle: .file)
+    let hasModelFiles = files != .missing
+    let downloadBytes = model.downloadSizeBytes(precision: encoderPrecision)
+    let size = ByteCountFormatter.string(fromByteCount: Int64(downloadBytes), countStyle: .file)
     return VStack(alignment: .leading, spacing: 5) {
       HStack(spacing: 10) {
         Text(model.title)

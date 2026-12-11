@@ -85,9 +85,13 @@ struct MeetingModelPerformanceSettings: View {
 
   private var missingModels: [String] {
     var models: [String] = []
-    if !ModelDownloader.modelsPresent(precision: workload.precision) { models.append("Parakeet") }
-    if workload.options.contains(.neuralEcho), !MeetingOptionalModel.neuralEcho.isDownloaded { models.append("LocalVQE") }
-    if workload.options.contains(.speakerLabels), !MeetingOptionalModel.speakerDiarization.isDownloaded { models.append("LS-EEND") }
+    if dictationStatus.fileAvailability(for: workload.precision) != .ready { models.append("Parakeet") }
+    if workload.options.contains(.neuralEcho), meetingModelStatus.fileAvailability(for: .neuralEcho) != .ready {
+      models.append("LocalVQE")
+    }
+    if workload.options.contains(.speakerLabels), meetingModelStatus.fileAvailability(for: .speakerDiarization) != .ready {
+      models.append("LS-EEND")
+    }
     return models
   }
 

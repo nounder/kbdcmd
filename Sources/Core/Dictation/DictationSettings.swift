@@ -127,12 +127,14 @@ public enum DictationSettings {
     set { defaults.set(newValue.rawValue, forKey: "dictation.insertMode") }
   }
 
+  public static let encoderPrecisionKey = "dictation.encoderPrecision"
+
   public static var encoderPrecision: ParakeetEncoderPrecision {
     get {
-      ParakeetEncoderPrecision(rawValue: defaults.string(forKey: "dictation.encoderPrecision") ?? "")
+      ParakeetEncoderPrecision(rawValue: defaults.string(forKey: encoderPrecisionKey) ?? "")
         ?? .int8
     }
-    set { defaults.set(newValue.rawValue, forKey: "dictation.encoderPrecision") }
+    set { defaults.set(newValue.rawValue, forKey: encoderPrecisionKey) }
   }
 
   public static var inverseTextNormalization: Bool {

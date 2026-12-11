@@ -28,9 +28,18 @@ public enum MeetingOptionalModel: String, CaseIterable, Identifiable, Sendable {
   }
 
   func isDownloaded(in root: URL) -> Bool {
-    guard hasDownloadedFiles(in: root) else { return false }
+    fileAvailability(in: root) == .ready
+  }
+
+  func fileAvailability(in root: URL) -> ModelFileAvailability {
+    guard hasDownloadedFiles(in: root) else { return .missing }
     let manifest = self.manifest
-    return manifest.download.filesPresent(in: manifest.cacheURL(in: root))
+    return manifest.download.filesPresent(in: manifest.cacheURL(in: root)) ? .ready : .incomplete
+  }
+
+  static func installedFiles() async -> [Self: ModelFileAvailability] {
+    let root = cacheDirectory
+    return Dictionary(uniqueKeysWithValues: allCases.map { ($0, $0.fileAvailability(in: root)) })
   }
 
   func preparedURL(

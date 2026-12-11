@@ -25,6 +25,66 @@ struct MeetingTranscriptArchiveTests {
     #expect(try await archive.matchingTranscriptIDs(containing: "café", among: entries).isEmpty)
   }
 
+  @Test func searchesTheDisplayedStartTimeAndSkipsTextReadsForMetadataMatches() async throws {
+    let directory = archiveDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let archive = MeetingTranscriptArchive(directory: directory)
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = try #require(TimeZone(identifier: "Europe/Warsaw"))
+    let start = try Date("2026-12-11T17:00:00Z", strategy: .iso8601)
+    let timedEntry = try #require(try await archive.save(id: UUID(), applicationName: "Brave Browser",
+      startedAt: start, duration: 2, text: "No time in this transcript."))
+    let laterEntry = try #require(try await archive.save(id: UUID(), applicationName: "Zoom",
+      startedAt: start.addingTimeInterval(60), duration: 3, text: "Meet again at 18:00."))
+    let earlierEntry = try #require(try await archive.save(id: UUID(), applicationName: "Calendar",
+      startedAt: start.addingTimeInterval(-86_400), duration: 5, text: "Another meeting."))
+
+    let catalog = try await archive.catalog(calendar: calendar, locale: Locale(identifier: "en_GB"), referenceDate: start)
+    let displayedTime = try #require(catalog.days.first?.rows.first(where: { $0.id == timedEntry.id })?.startTime)
+    #expect(displayedTime == "18:00")
+    let matches = try await catalog.metadataMatches(for: displayedTime)
+    #expect(matches.days.flatMap(\.rows).map(\.id) == [timedEntry.id, earlierEntry.id])
+    #expect(matches.textCandidates == [laterEntry])
+    let textMatches = try await archive.matchingTranscriptIDs(containing: displayedTime, among: matches.textCandidates)
+    let combined = try await catalog.days(including: textMatches, alongside: matches)
+    #expect(combined.map { $0.rows.map(\.id) } == [[laterEntry.id, timedEntry.id], [earlierEntry.id]])
+
+    let short = try await catalog.metadataMatches(for: "bra")
+    #expect(short.days.flatMap(\.rows).map(\.id) == [timedEntry.id])
+    #expect(short.textCandidates.isEmpty)
+    let allToday = try await catalog.metadataMatches(for: "Today")
+    #expect(allToday.textCandidates == [earlierEntry])
+  }
+
+  @Test func archiveDateGroupsFollowTheLocalDayAndFormattedLocale() async throws {
+    let directory = archiveDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let archive = MeetingTranscriptArchive(directory: directory)
+    let start = try Date("2026-12-11T23:05:00Z", strategy: .iso8601)
+    let entry = try #require(try await archive.save(id: UUID(), applicationName: "Brave",
+      startedAt: start, duration: 2, text: "Hello."))
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = try #require(TimeZone(identifier: "Europe/Warsaw"))
+    let localDay = try await archive.catalog(calendar: calendar, locale: Locale(identifier: "en_GB"), referenceDate: start)
+    #expect(localDay.days.first?.title == "Today")
+    #expect(try await localDay.metadataMatches(for: "2026-12-12").days.first?.rows.first?.id == entry.id)
+    let nextDay = try await archive.catalog(calendar: calendar, locale: Locale(identifier: "en_GB"),
+      referenceDate: start.addingTimeInterval(86_400))
+    #expect(nextDay.days.first?.title == "Yesterday")
+    #expect(try await nextDay.metadataMatches(for: "Today").days.isEmpty)
+    #expect(try await nextDay.metadataMatches(for: "Yesterday").textCandidates.isEmpty)
+
+    calendar.timeZone = .gmt
+    let locale = Locale(identifier: "fr_FR")
+    let utc = try await archive.catalog(calendar: calendar, locale: locale, referenceDate: start.addingTimeInterval(172_800))
+    let date = start.formatted(Date.FormatStyle(date: .long, time: .omitted, locale: locale,
+      calendar: calendar, timeZone: calendar.timeZone))
+    #expect(utc.days.first?.title == date)
+    #expect(try await utc.metadataMatches(for: date).days.first?.rows.first?.id == entry.id)
+    #expect(try await utc.metadataMatches(for: "2026-12-11").days.first?.rows.first?.id == entry.id)
+    #expect(try await utc.metadataMatches(for: "2026-12-12").days.isEmpty)
+  }
+
   @Test func persistsMetadataAndExactExportBytesAcrossReopening() async throws {
     let directory = archiveDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }

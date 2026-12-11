@@ -9,6 +9,8 @@ public final class DictationModelStatus: ObservableObject, @unchecked Sendable {
 
   @Published public private(set) var state: State = .notDownloaded
   @Published public private(set) var isInUse = false
+  @Published private var installed: (precision: ParakeetEncoderPrecision, files: ModelFileAvailability)?
+  private var fileRefresh: Task<Void, Never>?
   private var lifecycleState: State = .notDownloaded
   private var downloadState: State?
 
@@ -16,13 +18,26 @@ public final class DictationModelStatus: ObservableObject, @unchecked Sendable {
     refresh()
   }
 
-  // Sync disk state without downgrading an active download/load/loaded state.
+  public func fileAvailability(for precision: ParakeetEncoderPrecision) -> ModelFileAvailability {
+    guard let installed, installed.precision == precision else { return .missing }
+    return installed.files
+  }
+
   public func refresh() {
     onMain {
-      guard !self.state.isBusy, self.state != .loaded else { return }
-      self.lifecycleState = ModelDownloader.modelsPresent(precision: DictationSettings.encoderPrecision)
-        ? .notLoaded : .notDownloaded
-      self.publish()
+      self.fileRefresh?.cancel()
+      self.fileRefresh = Task { @MainActor in
+        let precision = DictationSettings.encoderPrecision
+        let files = await ModelDownloader.fileAvailability(precision: precision)
+        guard !Task.isCancelled, precision == DictationSettings.encoderPrecision else { return }
+        if self.installed?.precision != precision || self.installed?.files != files {
+          self.installed = (precision, files)
+        }
+        if !self.state.isBusy, self.state != .loaded {
+          self.lifecycleState = files == .ready ? .notLoaded : .notDownloaded
+          self.publish()
+        }
+      }
     }
   }
 
@@ -30,6 +45,7 @@ public final class DictationModelStatus: ObservableObject, @unchecked Sendable {
     onMain {
       self.lifecycleState = newState
       self.publish()
+      if !newState.isBusy { self.refresh() }
     }
   }
 
@@ -47,6 +63,7 @@ public final class DictationModelStatus: ObservableObject, @unchecked Sendable {
       }
       self.downloadState = nil
       self.publish()
+      self.refresh()
     }
   }
 

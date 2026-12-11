@@ -7,6 +7,8 @@ public final class MeetingModelStatus: ObservableObject, @unchecked Sendable {
 
   @Published private var states: [MeetingOptionalModel: State] = [:]
   @Published private var modelsInUse: Set<MeetingOptionalModel> = []
+  @Published private var installed: [MeetingOptionalModel: ModelFileAvailability] = [:]
+  private var fileRefresh: Task<Void, Never>?
 
   private init() { refresh() }
 
@@ -14,18 +16,32 @@ public final class MeetingModelStatus: ObservableObject, @unchecked Sendable {
 
   public func isInUse(_ model: MeetingOptionalModel) -> Bool { modelsInUse.contains(model) }
 
+  public func fileAvailability(for model: MeetingOptionalModel) -> ModelFileAvailability {
+    installed[model, default: .missing]
+  }
+
   public func refresh() {
     onMain {
-      for model in MeetingOptionalModel.allCases {
-        let state = self.state(for: model)
-        guard !state.isBusy, state != .loaded else { continue }
-        self.states[model] = model.isDownloaded ? .notLoaded : .notDownloaded
+      self.fileRefresh?.cancel()
+      self.fileRefresh = Task { @MainActor in
+        let files = await MeetingOptionalModel.installedFiles()
+        guard !Task.isCancelled else { return }
+        if self.installed != files { self.installed = files }
+        for (model, availability) in files {
+          let state = self.state(for: model)
+          guard !state.isBusy, state != .loaded else { continue }
+          let diskState: State = availability == .ready ? .notLoaded : .notDownloaded
+          if state != diskState { self.states[model] = diskState }
+        }
       }
     }
   }
 
   func set(_ state: State, for model: MeetingOptionalModel) {
-    onMain { self.states[model] = state }
+    onMain {
+      self.states[model] = state
+      if !state.isBusy { self.refresh() }
+    }
   }
 
   func setModelsInUse(_ models: Set<MeetingOptionalModel>) {

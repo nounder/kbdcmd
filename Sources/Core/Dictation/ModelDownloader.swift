@@ -15,7 +15,18 @@ public actor ModelDownloader {
   public static func modelsDirectory() -> URL { modelDirectory }
 
   public static var hasDownloadedFiles: Bool {
-    (try? ParakeetModelCache.requireDirectory(modelsDirectory())) != nil
+    hasDownloadedFiles(in: modelsDirectory())
+  }
+
+  private static func hasDownloadedFiles(in directory: URL) -> Bool {
+    (try? ParakeetModelCache.requireDirectory(directory)) != nil
+  }
+
+  static func fileAvailability(
+    precision: ParakeetEncoderPrecision, in directory: URL = modelsDirectory()
+  ) async -> ModelFileAvailability {
+    guard hasDownloadedFiles(in: directory) else { return .missing }
+    return modelsPresent(precision: precision, in: directory) ? .ready : .incomplete
   }
 
   public static func downloadSizeBytes(precision: ParakeetEncoderPrecision) -> Int {
@@ -23,7 +34,10 @@ public actor ModelDownloader {
   }
 
   public static func modelsPresent(precision: ParakeetEncoderPrecision) -> Bool {
-    let directory = modelsDirectory()
+    modelsPresent(precision: precision, in: modelsDirectory())
+  }
+
+  private static func modelsPresent(precision: ParakeetEncoderPrecision, in directory: URL) -> Bool {
     // This also runs on the Fn path. Loading verifies all pinned files before use.
     guard hasCompletionMarker(for: precision, in: directory) else { return false }
     return ParakeetModelFiles.required(precision: precision).allSatisfy {

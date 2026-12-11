@@ -54,6 +54,7 @@ public actor MeetingTranscriptArchive {
   }
 
   public static let shared = MeetingTranscriptArchive(directory: defaultDirectory)
+  public static let minimumTextQueryLength = 4
   public nonisolated let directory: URL
 
   public init(directory: URL) {
@@ -171,7 +172,7 @@ public actor MeetingTranscriptArchive {
   /// Search the saved plain text off the main actor and independently of archive writes.
   public nonisolated func matchingTranscriptIDs(containing query: String, among entries: [Entry]) async throws -> Set<UUID> {
     let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard query.count > 3, !entries.isEmpty else { return [] }
+    guard query.count >= Self.minimumTextQueryLength, !entries.isEmpty else { return [] }
     try Task.checkCancellation()
     guard let archive = try openArchive(create: false) else { return [] }
     defer { try? archive.close() }

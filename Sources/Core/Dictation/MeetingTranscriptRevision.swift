@@ -12,13 +12,17 @@ public struct MeetingTranscriptRevision: Sendable {
 
   public static func apply(_ revisions: [Self], to lines: inout [MeetingTranscriptLine]) {
     for revision in revisions {
-      guard let last = lines.lastIndex(where: { $0.chunkID == revision.chunkID }) else { continue }
-      var first = last
-      while first > lines.startIndex && lines[first - 1].chunkID == revision.chunkID {
-        first -= 1
+      if let range = revision.replacementRange(in: lines) {
+        lines.replaceSubrange(range, with: revision.lines)
       }
-      lines.replaceSubrange(first...last, with: revision.lines)
     }
+  }
+
+  func replacementRange(in lines: [MeetingTranscriptLine]) -> Range<Int>? {
+    guard let last = lines.lastIndex(where: { $0.chunkID == chunkID }) else { return nil }
+    var first = last
+    while first > lines.startIndex && lines[first - 1].chunkID == chunkID { first -= 1 }
+    return first..<(last + 1)
   }
 }
 
