@@ -66,10 +66,14 @@ bool kbdcmd_reduce_meeting_echo(
     int rate = sample_rate;
     int echo_suppression = -55;
     int during_local_speech = -18;
+    // Keep broadband noise attenuation mild so the residual echo filter
+    // does not erase the local speaker during double-talk.
+    int noise_suppression = -4;
     speex_echo_ctl(echo, SPEEX_ECHO_SET_SAMPLING_RATE, &rate);
     speex_preprocess_ctl(preprocess, SPEEX_PREPROCESS_SET_ECHO_STATE, echo);
     speex_preprocess_ctl(preprocess, SPEEX_PREPROCESS_SET_ECHO_SUPPRESS, &echo_suppression);
     speex_preprocess_ctl(preprocess, SPEEX_PREPROCESS_SET_ECHO_SUPPRESS_ACTIVE, &during_local_speech);
+    speex_preprocess_ctl(preprocess, SPEEX_PREPROCESS_SET_NOISE_SUPPRESS, &noise_suppression);
 
     int16_t cleaned[frame_size];
     int32_t calibration_frames = count < calibration_length ? count : calibration_length;

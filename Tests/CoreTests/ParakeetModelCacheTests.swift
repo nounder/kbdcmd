@@ -8,6 +8,30 @@ struct ParakeetModelCacheTests {
     path: "Encoder.mlmodelc/weights/weight.bin", byteSize: 3,
     sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
 
+  @Test func settingsInventoryDistinguishesPartialFilesAndEncoderPrecisions() async throws {
+    let directory = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+      .appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    #expect(await ModelDownloader.fileAvailability(precision: .int8, in: directory) == .missing)
+
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    for name in ParakeetModelFiles.required(precision: .int8) {
+      let url = directory.appendingPathComponent(name)
+      if name == ParakeetModelFiles.vocabulary {
+        try Data().write(to: url)
+      } else {
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+      }
+    }
+    #expect(await ModelDownloader.fileAvailability(precision: .int8, in: directory) == .incomplete)
+    try Data(ParakeetModelManifest.revision.utf8).write(to: directory.appendingPathComponent(".complete-int8"))
+    #expect(await ModelDownloader.fileAvailability(precision: .int8, in: directory) == .ready)
+    #expect(await ModelDownloader.fileAvailability(precision: .int4, in: directory) == .incomplete)
+
+    try FileManager.default.removeItem(at: directory.appendingPathComponent(ParakeetModelFiles.vocabulary))
+    #expect(await ModelDownloader.fileAvailability(precision: .int8, in: directory) == .incomplete)
+  }
+
   @Test func rejectsSameSizeCorruption() throws {
     try withTemporaryDirectory { cache in
       let file = try writeArtifact(in: cache)

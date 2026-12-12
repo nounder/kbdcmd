@@ -2,23 +2,78 @@ import AppKit
 import Core
 import SwiftUI
 
+enum MeetingTranscriptPreferences {
+  static let neuralEchoKey = "meetingTranscript.neuralEcho"
+  static let speakerLabelsKey = "meetingTranscript.speakerLabels"
+}
+
+enum MeetingTranscriptStyle {
+  static let horizontalPadding: CGFloat = 15
+  static let verticalPadding: CGFloat = 12
+  static let toolbarContentHeight: CGFloat = 28
+  static let toolbarVerticalPadding: CGFloat = 7
+  static let rowSpacing: CGFloat = 10
+  static let timestampSpacing: CGFloat = 9
+  static let timestampGlyphWidth: CGFloat = 7
+
+  static func timestampWidth(for length: Int, glyphWidth: CGFloat = timestampGlyphWidth) -> CGFloat {
+    glyphWidth * CGFloat(length) + 4
+  }
+
+  static func attributedLine(_ line: MeetingTranscriptLine) -> AttributedString {
+    var label = AttributedString("\(line.speakerLabel):")
+    label.inlinePresentationIntent = .stronglyEmphasized
+    label.foregroundColor = Color(SpeakerTint(source: line.source))
+    return label + AttributedString(" \(line.text)")
+  }
+
+  private struct SpeakerTint: ShapeStyle, Hashable {
+    let source: MeetingAudioSource
+
+    func resolve(in environment: EnvironmentValues) -> Color.Resolved {
+      source.tint(in: environment.colorScheme).resolve(in: environment)
+    }
+  }
+}
+
+struct TranscriptSourceLabel: View {
+  let application: String
+  let details: String
+  @Environment(\.colorScheme) private var colorScheme
+
+  var body: some View {
+    HStack(alignment: .firstTextBaseline, spacing: 6) {
+      Text(application).fontWeight(.semibold)
+      Text(details)
+        .font(.caption)
+        .foregroundStyle(DesktopWindowPalette(colorScheme: colorScheme).secondaryText)
+        .layoutPriority(1)
+    }
+    .lineLimit(1)
+  }
+}
+
 @MainActor
 final class MeetingTranscription: ObservableObject {
   private static let timestampsKey = "meetingTranscript.showTimestamps"
+  private static let lastApplicationKey = "meetingTranscript.lastApplication"
 
   enum Phase {
-    case idle, preparing, transcribing, pausing, paused, resuming, finishing
+    case idle, preparing, buffering, transcribing, pausing, paused, resuming, finishing
+
+    var canPause: Bool { self == .buffering || self == .transcribing }
 
     var canStop: Bool {
       switch self {
-      case .transcribing, .pausing, .paused, .resuming: return true
+      case .buffering, .transcribing, .pausing, .paused, .resuming: return true
       case .idle, .preparing, .finishing: return false
       }
     }
 
     var progressLabel: String? {
       switch self {
-      case .preparing: return "Preparing…"
+      case .preparing: return "Opening audio capture…"
+      case .buffering: return "Recording while the model loads…"
       case .pausing: return "Pausing…"
       case .resuming: return "Resuming…"
       case .finishing: return "Finishing…"
@@ -28,38 +83,91 @@ final class MeetingTranscription: ObservableObject {
   }
 
   private struct Session {
+    let id = UUID()
     let application: NSRunningApplication
+    let applicationName: String
     let microphoneUID: String?
     let precision: ParakeetEncoderPrecision
+    let processing: MeetingProcessingOptions
+    let neuralEchoFallback: Bool
+    let refinementRequested: Bool
+    let refinementAudio: MeetingRefinementAudio?
+    var startedAt: Date?
+    var stopRequested = false
+    var optionalPreparationCompleted = false
   }
 
   @Published private(set) var phase: Phase = .idle
-  @Published private(set) var committed: [MeetingTranscriptLine] = []
-  @Published private(set) var preview: [MeetingTranscriptLine] = []
+  @Published private(set) var transcript = LiveMeetingTranscript(formatLine: MeetingTranscriptStyle.attributedLine)
   @Published private(set) var error: String?
+  @Published private(set) var processingNotice: String?
+  @Published private(set) var preparingProcessing = false
+  @Published private(set) var lastArchivedTranscriptID: UUID?
   @Published var microphone = true
+  @Published var refineAfterStop = false
   @Published var selectedApplication: NSRunningApplication?
   @Published var showsTimestamps = UserDefaults.standard.bool(forKey: MeetingTranscription.timestampsKey) {
     didSet { UserDefaults.standard.set(showsTimestamps, forKey: Self.timestampsKey) }
   }
   let meters = MeetingAudioMeters()
+  let echoTest = MeetingEchoTest()
+  let archive: MeetingTranscriptArchive
 
   private var task: Task<Void, Never>?
   private var meterTask: Task<Void, Never>?
   private var session: Session?
   private var capture: MeetingAudioCapture?
   private var captureStopTask: Task<Void, Never>?
+  private var optionalPreparationTask: Task<MeetingProcessingOptions, Error>?
+  @Published private var refinementTask: Task<[MeetingTranscriptLine], Error>?
   private var resumeAtSample = 0
+  private var replyAfterRefinementArchive: (() -> Void)?
 
-  var hasTranscript: Bool { !committed.isEmpty || !preview.isEmpty }
-  var activeApplicationName: String? { session?.application.localizedName }
+  init(archive: MeetingTranscriptArchive = .shared) {
+    self.archive = archive
+  }
+
+  var hasTranscript: Bool { !transcript.committed.isEmpty || !transcript.preview.isEmpty }
+  var isRefining: Bool { refinementTask != nil }
+  var activeApplicationName: String? { session?.applicationName }
+  var activeElapsedSeconds: Int? {
+    guard session?.startedAt != nil else { return nil }
+    return (capture?.endSample ?? resumeAtSample) / MeetingAudioCapture.sampleRate
+  }
+
   var includesMicrophone: Bool {
     if let session { return session.microphoneUID != nil }
     return microphone
   }
 
+  func refreshApplicationSelection(from applications: [NSRunningApplication]) {
+    guard phase == .idle else { return }
+    if let selected = selectedApplication, !selected.isTerminated,
+      applications.contains(where: { $0 == selected && $0.launchDate == selected.launchDate })
+    {
+      return
+    }
+
+    let defaults = UserDefaults.standard
+    guard let lastApplication = defaults.dictionary(forKey: Self.lastApplicationKey) as? [String: String] else {
+      selectedApplication = nil
+      return
+    }
+    let matches = applications.filter {
+      !$0.isTerminated && Self.applicationIdentity($0) == lastApplication
+    }
+    selectedApplication = matches.count == 1 ? matches.first : nil
+  }
+
+  private static func applicationIdentity(_ application: NSRunningApplication) -> [String: String]? {
+    guard let url = application.bundleURL ?? application.executableURL else { return nil }
+    var identity = ["path": url.standardizedFileURL.resolvingSymlinksInPath().path]
+    identity["bundleIdentifier"] = application.bundleIdentifier
+    return identity
+  }
+
   func startSelectedApplication() {
-    guard phase == .idle, let application = selectedApplication else { return }
+    guard phase == .idle, !echoTest.isRunning, let application = selectedApplication else { return }
     guard !application.isTerminated else {
       selectedApplication = nil
       error = "The selected app has closed. Select it again to start capture."
@@ -67,8 +175,30 @@ final class MeetingTranscription: ObservableObject {
     }
     do {
       let microphoneUID = microphone ? try MicrophoneDevices.selectedUID() : nil
+      let defaults = UserDefaults.standard
+      let neuralEchoFallback = defaults.bool(forKey: MeetingTranscriptPreferences.neuralEchoKey)
+      var processing: MeetingProcessingOptions = []
+      if let microphoneUID {
+        let route = MeetingEchoRoute.current(application: application, microphoneUID: microphoneUID)
+        let strategies = MeetingEchoCalibrationStore().strategies
+        let strategy = route.flatMap { strategies[$0] }
+        // A quiet app may only reveal its route after playback starts.
+        let mayUseCalibratedNeural = strategy == .neural || (route == nil && strategies.contains {
+          $0.key.microphoneUID == microphoneUID && $0.value == .neural
+        })
+        let calibratedNeuralAvailable = mayUseCalibratedNeural && MeetingOptionalModel.neuralEcho.isDownloaded
+        if strategy != .classic && (neuralEchoFallback || calibratedNeuralAvailable) {
+          processing.insert(.neuralEcho)
+        }
+      }
+      if defaults.bool(forKey: MeetingTranscriptPreferences.speakerLabelsKey) {
+        processing.insert(.speakerLabels)
+      }
       beginCapture(Session(
-        application: application, microphoneUID: microphoneUID, precision: DictationSettings.encoderPrecision),
+        application: application, applicationName: application.localizedName ?? "Unnamed app",
+        microphoneUID: microphoneUID, precision: DictationSettings.encoderPrecision,
+        processing: processing, neuralEchoFallback: neuralEchoFallback, refinementRequested: refineAfterStop,
+        refinementAudio: refineAfterStop ? (try? MeetingRefinementAudio()) : nil),
         resuming: false)
     } catch {
       self.error = error.localizedDescription
@@ -81,7 +211,7 @@ final class MeetingTranscription: ObservableObject {
   }
 
   func pause() {
-    guard phase == .transcribing else { return }
+    guard phase.canPause else { return }
     phase = .pausing
     stopCapture()
   }
@@ -109,31 +239,97 @@ final class MeetingTranscription: ObservableObject {
     }
     error = nil
     // Keep the previous transcript available if the new capture never starts.
-    var previousTranscript: [MeetingTranscriptLine]?
+    var previousTranscript: LiveMeetingTranscript?
     if !resuming {
-      previousTranscript = committed
-      committed = []
-      preview = []
+      previousTranscript = transcript
+      transcript.setCommitted([])
+      transcript.setPreview([])
+      processingNotice = nil
     }
     phase = resuming ? .resuming : .preparing
     self.session = session
-    let capture = MeetingAudioCapture(startingAtSample: resuming ? resumeAtSample : 0)
+    let capture = MeetingAudioCapture(
+      startingAtSample: resuming ? resumeAtSample : 0, measuresCoverage: session.refinementAudio != nil)
     self.capture = capture
     task = Task {
       let transcriber = ParakeetTranscriber.shared
-      await transcriber.setMeetingActive(true)
+      let calibrations = MeetingEchoCalibrationStore()
+      let savedDelays = session.microphoneUID == nil ? [:] : calibrations.delays
+      let savedStrategies = session.microphoneUID == nil ? [:] : calibrations.strategies
+      var verifiedRoute: MeetingEchoRoute?
+      var routeChanged = false
+      func echoPolicy() -> (delay: Int?, neural: Bool) {
+        guard let uid = session.microphoneUID, !routeChanged,
+          !savedDelays.isEmpty || !savedStrategies.isEmpty || session.neuralEchoFallback
+        else { return (nil, false) }
+        let route = MeetingEchoRoute.current(application: session.application, microphoneUID: uid)
+        if let route {
+          if let verifiedRoute, verifiedRoute != route {
+            routeChanged = true
+            return (nil, false)
+          }
+          verifiedRoute = route
+        }
+        let selected = verifiedRoute.flatMap { savedStrategies[$0] }
+        let neural = selected.map { $0 == .neural } ?? session.neuralEchoFallback
+        return (route.flatMap { savedDelays[$0] }, neural)
+      }
+      @MainActor func transcribe(_ audio: MeetingAudioWindow, finishing: Bool) async throws -> MeetingTranscriptUpdate {
+        let (delay, neural) = echoPolicy()
+        let finalWindow = finishing && phase == .finishing && audio.endSample == capture.endSample
+        let update = try await transcriber.transcribeMeetingAudio(
+          audio, finishing: finishing, preferredEchoDelaySamples: delay, processingSessionID: session.id,
+          allowNeuralEcho: neural, finishSpeakerTimeline: finalWindow,
+          refinementAudio: session.refinementAudio)
+        applySpeakerRevisions(update.speakerRevisions)
+        var requested = session.processing.intersection(.speakerLabels)
+        if neural || (routeChanged && session.processing.contains(.neuralEcho)) { requested.insert(.neuralEcho) }
+        if !requested.isEmpty || processingNotice != nil {
+          var available = await transcriber.meetingProcessingOptions(for: session.id)
+          if routeChanged { available.remove(.neuralEcho) }
+          reportUnavailableProcessing(requested.subtracting(available))
+        }
+        return update
+      }
+      var speechPrepared = false
+      var shouldDrain = false
+      var captureError: String?
       do {
         try Task.checkCancellation()
-        try await transcriber.prepare(precision: session.precision)
+        guard phase != .finishing else { throw CancellationError() }
+        try await capture.start(application: session.application, microphoneUID: session.microphoneUID)
         try Task.checkCancellation()
-        try await capture.start(
-          application: session.application, microphoneUID: session.microphoneUID)
-        try Task.checkCancellation()
+        let capturedAt = Date().addingTimeInterval(-Self.duration(through: capture.endSample))
+        if phase != .finishing {
+          phase = .buffering
+          startMeters(capture)
+        }
 
+        await transcriber.setMeetingActive(true)
+        try await transcriber.prepare(precision: session.precision, meetingOptions: session.processing)
+        try Task.checkCancellation()
+        speechPrepared = true
+        if !resuming {
+          self.session?.startedAt = capturedAt
+          UserDefaults.standard.set(Self.applicationIdentity(session.application), forKey: Self.lastApplicationKey)
+        }
         previousTranscript = nil
-        preview = []
-        phase = .transcribing
-        startMeters(capture)
+        transcript.setPreview([])
+        if phase == .buffering && !session.processing.isEmpty && self.session?.optionalPreparationCompleted == false {
+          preparingProcessing = true
+          let preparation = Task {
+            try await transcriber.prepareMeetingProcessing(session.processing, sessionID: session.id)
+          }
+          optionalPreparationTask = preparation
+          let available = try? await preparation.value
+          optionalPreparationTask = nil
+          preparingProcessing = false
+          if let available {
+            self.session?.optionalPreparationCompleted = true
+            reportUnavailableProcessing(session.processing.subtracting(available))
+          }
+        }
+        if phase == .buffering { phase = .transcribing }
         var previousRevision: UInt?
         var microphoneFailure: String?
         while phase == .transcribing && !session.application.isTerminated {
@@ -149,73 +345,172 @@ final class MeetingTranscription: ObservableObject {
           let audio = capture.snapshot(finishing: false)
           if audio.frameCount > 0 && audio.revision != previousRevision {
             previousRevision = audio.revision
-            let update = try await transcriber.transcribeMeetingAudio(audio, finishing: false)
+            let update = try await transcribe(audio, finishing: false)
             if update.consumedFrames > 0 {
               capture.consume(update.consumedFrames)
-              append(update.lines)
-              preview = []
+              transcript.append(update.lines)
+              transcript.setPreview([])
             } else {
-              preview = update.lines
+              transcript.setPreview(update.lines)
             }
           }
           if phase == .transcribing { try await Task.sleep(for: .milliseconds(750)) }
         }
 
-        let captureFailure = phase == .transcribing ? capture.failure : nil
+        let captureFailure = capture.failure
         if phase == .transcribing { phase = .finishing }
-        stopCapture()
-        await captureStopTask?.value
-        var audio = capture.snapshot(finishing: true)
-        while audio.frameCount > 0 {
-          let update = try await transcriber.transcribeMeetingAudio(audio, finishing: true)
-          capture.consume(update.consumedFrames)
-          append(update.lines)
-          preview = []
-          audio = capture.snapshot(finishing: true)
-        }
-        error = microphoneFailure ?? captureFailure
+        shouldDrain = true
+        captureError = microphoneFailure ?? captureFailure
       } catch is CancellationError {
-        stopCapture()
-        await captureStopTask?.value
+        shouldDrain = speechPrepared && !Task.isCancelled
       } catch {
-        stopCapture()
-        await captureStopTask?.value
-        self.error = error.localizedDescription
-        append(preview)
+        captureError = error.localizedDescription
+        if resuming && !speechPrepared && phase == .buffering { phase = .pausing }
+        transcript.append(transcript.preview)
       }
-      await transcriber.setMeetingActive(false)
-      preview = []
+
+      stopCapture()
+      await captureStopTask?.value
+      if shouldDrain {
+        do {
+          var audio = capture.snapshot(finishing: true)
+          while audio.frameCount > 0 {
+            let update = try await transcribe(audio, finishing: true)
+            capture.consume(update.consumedFrames)
+            transcript.append(update.lines)
+            transcript.setPreview([])
+            audio = capture.snapshot(finishing: true)
+          }
+        } catch is CancellationError {
+        } catch {
+          captureError = error.localizedDescription
+          transcript.append(transcript.preview)
+        }
+      }
+      error = captureError
+      let canResume = resuming || speechPrepared
+      if canResume && (phase == .pausing || phase == .resuming) { await transcriber.setMeetingActive(false) }
+      preparingProcessing = false
+      transcript.setPreview([])
       self.capture = nil
       captureStopTask = nil
       task = nil
-      if phase == .pausing || phase == .resuming {
-        resumeAtSample = capture.endSample
+      let endingAtSample = resuming && !speechPrepared ? resumeAtSample : capture.endSample
+      if canResume && (phase == .pausing || phase == .resuming) {
+        resumeAtSample = endingAtSample
         phase = .paused
       } else {
-        self.session = nil
-        phase = .idle
-        if let previousTranscript { committed = previousTranscript }
+        if let previousTranscript { transcript = previousTranscript }
+        await finishSession(id: session.id, endingAtSample: endingAtSample)
       }
     }
   }
 
+  private func reportUnavailableProcessing(_ options: MeetingProcessingOptions) {
+    var messages: [String] = []
+    if options.contains(.neuralEcho) { messages.append("Using standard echo cleanup.") }
+    if options.contains(.speakerLabels) { messages.append("Speaker labels are unavailable.") }
+    let notice = messages.isEmpty ? nil : messages.joined(separator: " ")
+    if notice != processingNotice { processingNotice = notice }
+  }
+
   func stop() {
+    if phase.canStop { session?.stopRequested = true }
     switch phase {
     case .preparing, .resuming:
-      capture?.stopAcceptingAudio()
       phase = .finishing
+      stopCapture()
       task?.cancel()
-    case .transcribing:
+    case .buffering, .transcribing:
       phase = .finishing
       stopCapture()
     case .pausing:
       phase = .finishing
     case .paused:
-      session = nil
-      phase = .idle
+      guard let session else { return }
+      phase = .finishing
+      Task {
+        await finishSession(id: session.id, endingAtSample: resumeAtSample)
+      }
     case .idle, .finishing:
       break
     }
+  }
+
+  private func finishSession(id: UUID, endingAtSample: Int) async {
+    guard let session, session.id == id else { return }
+    let transcriber = ParakeetTranscriber.shared
+    // Stop can happen while paused or after the last decodable chunk.
+    applySpeakerRevisions(await transcriber.finishMeetingSpeakerLabels(sessionID: id))
+    await transcriber.endMeetingProcessing(sessionID: id)
+    if session.stopRequested && session.startedAt != nil && !transcript.committed.isEmpty
+      && session.refinementRequested && replyAfterRefinementArchive == nil
+    {
+      await refineTranscript(session)
+    }
+    session.refinementAudio?.close()
+    await transcriber.setMeetingActive(false)
+    if session.stopRequested, let startedAt = session.startedAt, !transcript.committed.isEmpty {
+      do {
+        let duration = Self.duration(through: endingAtSample)
+        let text = Self.plainText(transcript.committed, includingTimestamps: true)
+        if let entry = try await archive.save(
+          id: id, applicationName: session.applicationName, startedAt: startedAt, duration: duration, text: text,
+          turns: transcript.committed)
+        {
+          lastArchivedTranscriptID = entry.id
+        }
+      } catch {
+        let failure = "Couldn’t save the transcript. \(error.localizedDescription) Use Copy Transcript to keep a copy."
+        self.error = [self.error, failure].compactMap { $0 }.joined(separator: "\n")
+      }
+    }
+    self.session = nil
+    phase = .idle
+    let reply = replyAfterRefinementArchive
+    replyAfterRefinementArchive = nil
+    reply?()
+  }
+
+  func finishStoppedRefinementBeforeQuit(_ reply: @escaping () -> Void) -> Bool {
+    guard phase == .finishing, let session, session.stopRequested, session.refinementRequested else { return false }
+    replyAfterRefinementArchive = reply
+    cancelRefinement()
+    return true
+  }
+
+  func cancelRefinement() {
+    refinementTask?.cancel()
+  }
+
+  private func refineTranscript(_ session: Session) async {
+    guard replyAfterRefinementArchive == nil else { return }
+    guard let audio = session.refinementAudio, audio.isAvailable else {
+      reportUnavailableRefinement("Temporary audio was unavailable. The live transcript was kept.")
+      return
+    }
+    let work = Task(priority: .utility) { [lines = transcript.committed] in
+      try await ParakeetTranscriber.shared.refineMeetingTranscript(
+        lines, using: audio, precision: session.precision, processing: session.processing)
+    }
+    refinementTask = work
+    defer { refinementTask = nil }
+    do {
+      let refined = try await work.value
+      if !work.isCancelled { transcript.setCommitted(refined) }
+    } catch is CancellationError {
+    } catch {
+      reportUnavailableRefinement("Refinement could not finish. The live transcript was kept.")
+    }
+  }
+
+  private func reportUnavailableRefinement(_ message: String) {
+    processingNotice = [processingNotice, message].compactMap { $0 }.joined(separator: " ")
+  }
+
+  private func applySpeakerRevisions(_ revisions: [MeetingTranscriptRevision]) {
+    guard !revisions.isEmpty else { return }
+    transcript.apply(revisions)
   }
 
   private func stopCapture() {
@@ -223,6 +518,8 @@ final class MeetingTranscription: ObservableObject {
     // Close the input immediately, even while the preview decoder is busy.
     // The session task waits for the same stop before it drains the buffer.
     capture.stopAcceptingAudio()
+    // The queued audio can be transcribed without waiting on optional models.
+    optionalPreparationTask?.cancel()
     meterTask?.cancel()
     meterTask = nil
     meters.reset()
@@ -232,8 +529,13 @@ final class MeetingTranscription: ObservableObject {
   private func startMeters(_ capture: MeetingAudioCapture) {
     meterTask = Task { [weak self] in
       while !Task.isCancelled {
-        guard self?.phase == .transcribing else { return }
-        self?.meters.push(capture.takeLevels())
+        guard let self, self.phase.canPause else { return }
+        if self.phase == .buffering, let failure = capture.failure {
+          self.error = failure
+          self.pause()
+          return
+        }
+        self.meters.push(capture.takeLevels())
         try? await Task.sleep(for: .milliseconds(50))
       }
     }
@@ -241,15 +543,17 @@ final class MeetingTranscription: ObservableObject {
 
   func copy() {
     guard hasTranscript else { return }
-    let text = (committed + preview).map { $0.plainText(includingTimestamp: showsTimestamps) }
-      .joined(separator: "\n\n")
+    let text = Self.plainText(transcript.committed + transcript.preview, includingTimestamps: showsTimestamps)
     NSPasteboard.general.clearContents()
     NSPasteboard.general.setString(text, forType: .string)
   }
 
-  private func append(_ lines: [MeetingTranscriptLine]) {
-    guard !lines.isEmpty else { return }
-    committed.append(contentsOf: lines)
+  private static func plainText(_ lines: [MeetingTranscriptLine], includingTimestamps: Bool) -> String {
+    lines.map { $0.plainText(includingTimestamp: includingTimestamps) }.joined(separator: "\n\n")
+  }
+
+  private static func duration(through sample: Int) -> TimeInterval {
+    Double(sample) / Double(MeetingAudioCapture.sampleRate)
   }
 }
 
@@ -275,201 +579,397 @@ final class MeetingAudioMeters: ObservableObject {
 }
 
 struct MeetingTranscriptView: View {
+  private struct EchoTestTarget: Identifiable {
+    let application: NSRunningApplication
+    var id: pid_t { application.processIdentifier }
+  }
+
   @ObservedObject var meeting: MeetingTranscription
-  @State private var applications: [NSRunningApplication] = []
+  @AppStorage(MeetingTranscriptPreferences.neuralEchoKey) private var neuralEcho = false
+  @AppStorage(MeetingTranscriptPreferences.speakerLabelsKey) private var speakerLabels = false
+  @ViewState private var applications: [NSRunningApplication] = []
+  @ViewState private var showsOptions = false
+  @ViewState private var pendingEchoTestTarget: EchoTestTarget?
+  @ViewState private var echoTestTarget: EchoTestTarget?
+  @ViewState private var followsLive = true
+  @ViewState private var scrollPhase = ScrollPhase.idle
+  @ViewState private var scrollToLatestRequest = 0
   @Environment(\.colorScheme) private var colorScheme
-  @ScaledMetric(relativeTo: .caption) private var timestampGlyphWidth = 7.0
+  @ScaledMetric(relativeTo: .body) private var toolbarHeight = MeetingTranscriptStyle.toolbarContentHeight
+  @Environment(\.isEnabled) private var isEnabled
+  @ScaledMetric(relativeTo: .caption) private var timestampGlyphWidth = MeetingTranscriptStyle.timestampGlyphWidth
+
+  private var palette: DesktopWindowPalette { DesktopWindowPalette(colorScheme: colorScheme) }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
-      if meeting.phase == .idle {
-        sourceControls
-          .padding(.horizontal, 15)
-          .padding(.top, 12)
-      } else {
-        sessionHeader
-      }
+      header
+      feedback
       transcript
-      if let error = meeting.error {
-        Label(error, systemImage: "exclamationmark.triangle")
-          .font(.caption)
-          .fixedSize(horizontal: false, vertical: true)
-          .padding(.horizontal, 15)
-          .padding(.bottom, 8)
-      }
-      footer
     }
-    .font(.callout)
-    .controlSize(.small)
     .frame(maxWidth: .infinity, maxHeight: .infinity)
-    .background {
-      Rectangle().fill(.ultraThinMaterial).ignoresSafeArea()
-    }
     .onAppear(perform: refreshApplications)
     .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
       if meeting.phase == .idle { refreshApplications() }
     }
+    .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didLaunchApplicationNotification)
+      .receive(on: RunLoop.main)) { _ in
+      if meeting.phase == .idle { refreshApplications() }
+    }
+    .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didTerminateApplicationNotification)
+      .receive(on: RunLoop.main)) { _ in
+      if meeting.phase == .idle { refreshApplications() }
+    }
     .onChange(of: meeting.phase) { _, phase in
-      if phase == .idle { refreshApplications() }
+      if phase == .idle {
+        refreshApplications()
+      } else {
+        pendingEchoTestTarget = nil
+        showsOptions = false
+      }
+    }
+    .onChange(of: meeting.hasTranscript) { _, hasTranscript in
+      if !hasTranscript { followsLive = true }
+    }
+    .onChange(of: showsOptions) { _, visible in
+      if !visible { showPendingEchoTest() }
+    }
+    .onChange(of: isEnabled) { _, enabled in
+      if !enabled {
+        pendingEchoTestTarget = nil
+        showsOptions = false
+      }
+    }
+    .sheet(item: $echoTestTarget, onDismiss: {
+      meeting.echoTest.cancel()
+      meeting.echoTest.clear()
+    }) { target in
+      MeetingEchoTestView(test: meeting.echoTest, application: target.application)
     }
   }
 
-  private var sourceControls: some View {
-    VStack(alignment: .leading, spacing: 5) {
-      HStack(spacing: 10) {
-        Picker("Speaker audio", selection: $meeting.selectedApplication) {
-          Text("Choose an app").tag(nil as NSRunningApplication?)
-          ForEach(applications, id: \.self) { app in
-            Text(app.localizedName ?? "Unnamed app").tag(Optional(app))
-          }
-        }
-        Toggle("Include microphone", isOn: $meeting.microphone)
-          .toggleStyle(.checkbox)
-          .fixedSize(horizontal: true, vertical: false)
+  private var header: some View {
+    let isIdle = meeting.phase == .idle
+    return HStack(spacing: 8) {
+      if isIdle {
+        sourcePicker
+        optionsButton
+      } else {
+        captureSource
       }
-      Text("Captures the whole app. Muting in Meet leaves Kbdcmd’s microphone on.")
+      readingControls
+      if isIdle {
+        Button("Start", action: meeting.startSelectedApplication)
+          .buttonStyle(.borderedProminent)
+          .disabled(meeting.selectedApplication == nil)
+      }
+    }
+    .frame(minHeight: toolbarHeight)
+    .padding(.horizontal, MeetingTranscriptStyle.horizontalPadding)
+    .padding(.vertical, MeetingTranscriptStyle.toolbarVerticalPadding)
+    .overlay(alignment: .bottom) { WorkspaceDivider() }
+  }
+
+  @ViewBuilder
+  private var feedback: some View {
+    if meeting.error != nil || meeting.processingNotice != nil {
+      VStack(alignment: .leading, spacing: 8) {
+        if let error = meeting.error {
+          Label(error, systemImage: "exclamationmark.triangle")
+        }
+        if let notice = meeting.processingNotice {
+          Text(notice)
+            .foregroundStyle(palette.secondaryText)
+        }
+      }
+      .font(.caption)
+      .fixedSize(horizontal: false, vertical: true)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .padding(.horizontal, MeetingTranscriptStyle.horizontalPadding)
+      .padding(.vertical, 8)
+    }
+  }
+
+  private var sourcePicker: some View {
+    HStack(spacing: 8) {
+      Text("Speaker audio")
+        .fixedSize()
+        .accessibilityHidden(true)
+      SpeakerAudioPicker(applications: applications, selection: $meeting.selectedApplication)
+        .frame(width: 230)
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+  }
+
+  private struct SpeakerAudioPicker: NSViewRepresentable {
+    let applications: [NSRunningApplication]
+    @Binding var selection: NSRunningApplication?
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeNSView(context: Context) -> NSPopUpButton {
+      let button = NSPopUpButton()
+      button.target = context.coordinator
+      button.action = #selector(Coordinator.selectApplication(_:))
+      button.setAccessibilityLabel(String(localized: "Speaker audio"))
+      button.toolTip = String(localized: "Captures audio from the whole selected app.")
+      button.setAccessibilityHelp(button.toolTip)
+      button.cell?.lineBreakMode = .byTruncatingTail
+      return button
+    }
+
+    func updateNSView(_ button: NSPopUpButton, context: Context) {
+      context.coordinator.selection = $selection
+      button.isEnabled = isEnabled
+      let currentApplications = button.itemArray.compactMap { $0.representedObject as? NSRunningApplication }
+      if button.numberOfItems == 0 || currentApplications != applications {
+        button.removeAllItems()
+        button.addItem(withTitle: String(localized: "Choose an app"))
+        for application in applications {
+          let item = NSMenuItem(title: application.localizedName ?? String(localized: "Unnamed app"),
+            action: nil, keyEquivalent: "")
+          item.representedObject = application
+          if let icon = application.icon?.copy() as? NSImage {
+            icon.size = NSSize(width: 16, height: 16)
+            item.image = icon
+            #if compiler(>=6.4)
+            if #available(macOS 27.0, *) {
+              item.preferredImageVisibility = .visible
+            }
+            #endif
+          }
+          button.menu?.addItem(item)
+        }
+      }
+
+      let selectedIndex = applications.firstIndex { $0 == selection }.map { $0 + 1 } ?? 0
+      if button.indexOfSelectedItem != selectedIndex {
+        button.selectItem(at: selectedIndex)
+      }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(selection: $selection) }
+
+    final class Coordinator {
+      var selection: Binding<NSRunningApplication?>
+
+      init(selection: Binding<NSRunningApplication?>) {
+        self.selection = selection
+      }
+
+      @objc func selectApplication(_ button: NSPopUpButton) {
+        selection.wrappedValue = button.selectedItem?.representedObject as? NSRunningApplication
+      }
+    }
+  }
+
+  private var captureSource: some View {
+    let application = meeting.activeApplicationName ?? "Selected app"
+    let source = meeting.includesMicrophone ? "Speaker audio and microphone" : "Speaker audio"
+    return TranscriptSourceLabel(application: application, details: "· \(source)")
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .accessibilityElement(children: .combine)
+      .help("\(application) · \(source)")
+  }
+
+  private var readingControls: some View {
+    HStack(spacing: 8) {
+      if meeting.hasTranscript && !followsLive {
+        Button {
+          followsLive = true
+          scrollToLatestRequest += 1
+        } label: {
+          Label("Jump to latest", systemImage: "arrow.down.to.line")
+            .labelStyle(.iconOnly)
+        }
+        .help("Jump to latest")
+      }
+      Button("Copy Transcript", action: meeting.copy)
+        .disabled(!meeting.hasTranscript)
+    }
+    .fixedSize(horizontal: true, vertical: false)
+  }
+
+  private var optionsButton: some View {
+    Button {
+      showsOptions.toggle()
+    } label: {
+      HStack(spacing: 5) {
+        Text("Options")
+        Image(systemName: "chevron.down")
+          .font(.caption2.weight(.semibold))
+          .accessibilityHidden(true)
+      }
+    }
+    .fixedSize(horizontal: true, vertical: false)
+    .popover(isPresented: $showsOptions, arrowEdge: .top) {
+      optionsContent
+    }
+  }
+
+  private var optionsContent: some View {
+    let hasSource = meeting.selectedApplication != nil
+    let echoDetail: LocalizedStringKey = hasSource
+      ? "Calibrate echo cleanup for this microphone and speakers."
+      : "Choose an app under Speaker audio to run the test."
+    return VStack(alignment: .leading, spacing: 10) {
+      VStack(spacing: 10) {
+        optionToggle("Include microphone",
+          detail: "Record your voice along with the selected app.", isOn: $meeting.microphone)
+        .help("Muting in Meet leaves Kbdcmd’s microphone on.")
+        optionToggle("Neural echo on untested setups",
+          detail: "Reduce playback echo picked up by your microphone.", isOn: $neuralEcho)
+        .disabled(!meeting.microphone)
+        .help("Use LocalVQE before testing this setup. A saved filter choice takes priority. The model downloads on first use.")
+        optionToggle("Label speakers",
+          detail: "Try to assign numbers to voices from the app.", isOn: $speakerLabels)
+        .help("The speaker-labeling model downloads on first use.")
+        optionToggle("Refine after Stop",
+          detail: "Recheck transcript boundaries using temporary audio on this Mac.", isOn: $meeting.refineAfterStop)
+      }
+      Divider()
+      optionToggle("Timestamps",
+        detail: "Show elapsed time beside each turn and include it when copying.", isOn: $meeting.showsTimestamps)
+      Divider()
+      VStack(alignment: .leading, spacing: 4) {
+        Button("Test echo setup…", action: prepareEchoTest)
+          .buttonStyle(.bordered)
+          .disabled(!hasSource)
+          .help("Measure the selected app’s playback and your microphone for echo.")
+        Text(echoDetail)
+          .font(.caption)
+          .foregroundStyle(palette.secondaryText)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+    }
+    .disabled(meeting.phase != .idle)
+    .font(.body)
+    .toggleStyle(.switch)
+    .controlSize(.regular)
+    .padding(12)
+    .frame(width: 320)
+  }
+
+  private func optionToggle(_ title: LocalizedStringKey, detail: LocalizedStringKey, isOn: Binding<Bool>) -> some View {
+    HStack(spacing: 12) {
+      optionLabel(title, detail: detail)
+        .accessibilityHidden(true)
+      Spacer(minLength: 0)
+      Toggle(title, isOn: isOn)
+        .labelsHidden()
+        .accessibilityHint(Text(detail))
+    }
+  }
+
+  private func optionLabel(_ title: LocalizedStringKey, detail: LocalizedStringKey) -> some View {
+    VStack(alignment: .leading, spacing: 4) {
+      Text(title)
+      Text(detail)
         .font(.caption)
-        .foregroundStyle(Color.primary.opacity(0.76))
+        .foregroundStyle(palette.secondaryText)
         .fixedSize(horizontal: false, vertical: true)
     }
   }
 
-  private var sessionHeader: some View {
-    HStack(spacing: 10) {
-      Text(meeting.activeApplicationName ?? "Speaker audio")
-        .fontWeight(.semibold)
-        .lineLimit(1)
-      Spacer(minLength: 0)
-      HStack(spacing: 6) {
-        if let progressLabel = meeting.phase.progressLabel {
-          ProgressView().controlSize(.small)
-          Text(progressLabel)
-        } else {
-          let paused = meeting.phase == .paused
-          Circle()
-            .fill(paused ? Color.orange : Color.accentColor)
-            .frame(width: 6, height: 6)
-            .accessibilityHidden(true)
-          Text(paused ? "Paused" : "Listening")
-        }
-      }
-      .foregroundStyle(.secondary)
-      .fixedSize(horizontal: true, vertical: false)
-    }
-    .font(.caption)
-    .padding(.horizontal, 15)
-    .padding(.top, 10)
+  private func prepareEchoTest() {
+    guard meeting.phase == .idle, let application = meeting.selectedApplication,
+      !meeting.echoTest.isRunning
+    else { return }
+    pendingEchoTestTarget = EchoTestTarget(application: application)
+    showsOptions = false
+  }
+
+  private func showPendingEchoTest() {
+    guard let target = pendingEchoTestTarget else { return }
+    pendingEchoTestTarget = nil
+    guard isEnabled, meeting.phase == .idle, !target.application.isTerminated else { return }
+    meeting.echoTest.clear()
+    echoTestTarget = target
   }
 
   @ViewBuilder
   private var transcript: some View {
     if meeting.hasTranscript {
-      ScrollView {
-        VStack(alignment: .leading, spacing: 10) {
-          transcriptSection(meeting.committed)
-          transcriptSection(meeting.preview)
-            .foregroundStyle(Color.primary.opacity(0.8))
-        }
-        .textSelection(.enabled)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 15)
-        .padding(.vertical, 12)
-      }
-      .defaultScrollAnchor(.bottom, for: .sizeChanges)
-      .frame(maxHeight: .infinity)
+      transcriptScrollView
     } else {
       Text("The transcript will appear here.")
-        .foregroundStyle(.secondary)
+        .foregroundStyle(palette.secondaryText)
         .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
   }
 
+  private var transcriptScrollView: some View {
+    ScrollViewReader { proxy in
+      ScrollView {
+        VStack(spacing: 0) {
+          transcriptContent
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, MeetingTranscriptStyle.horizontalPadding)
+            .padding(.vertical, MeetingTranscriptStyle.verticalPadding)
+          Color.clear.frame(height: 1).id(ScrollTarget.latest)
+            .accessibilityHidden(true)
+        }
+      }
+      .defaultScrollAnchor(.top, for: .sizeChanges)
+      .onScrollPhaseChange { old, new, context in
+        scrollPhase = new
+        if isEnabled && old.isUserScrolling && new == .idle {
+          followsLive = LiveTranscriptViewport(context.geometry).isNearEnd
+        }
+      }
+      .onScrollGeometryChange(for: LiveTranscriptViewport.self, of: LiveTranscriptViewport.init) { old, new in
+        guard isEnabled else { return }
+        if new.shouldScrollToEnd(from: old, userIsScrolling: scrollPhase.isUserScrolling, followsLive: &followsLive) {
+          proxy.scrollTo(ScrollTarget.latest, anchor: .bottom)
+        }
+      }
+      .onChange(of: scrollToLatestRequest) {
+        proxy.scrollTo(ScrollTarget.latest, anchor: .bottom)
+      }
+      .onChange(of: isEnabled) { _, enabled in
+        scrollPhase = .idle
+        if enabled && followsLive { proxy.scrollTo(ScrollTarget.latest, anchor: .bottom) }
+      }
+      .onAppear {
+        if isEnabled && followsLive { proxy.scrollTo(ScrollTarget.latest, anchor: .bottom) }
+      }
+      .frame(maxHeight: .infinity)
+    }
+  }
+
   @ViewBuilder
-  private func transcriptSection(_ lines: [MeetingTranscriptLine]) -> some View {
-    if !lines.isEmpty {
-      if meeting.showsTimestamps {
-        transcriptRows(lines)
-      } else {
-        transcriptText(lines)
+  private var transcriptContent: some View {
+    if meeting.showsTimestamps {
+      transcriptRows
+    } else {
+      VStack(alignment: .leading, spacing: MeetingTranscriptStyle.rowSpacing) {
+        if !meeting.transcript.committed.isEmpty {
+          Text(meeting.transcript.committedText)
+        }
+        if !meeting.transcript.preview.isEmpty {
+          Text(meeting.transcript.previewText)
+            .foregroundStyle(Color.primary.opacity(0.8))
+        }
       }
     }
   }
 
-  private func transcriptRows(_ lines: [MeetingTranscriptLine]) -> some View {
+  private var transcriptRows: some View {
     let timestampLength = max(
-      meeting.committed.last?.timestamp.count ?? 5, meeting.preview.last?.timestamp.count ?? 5)
-    let timeWidth = timestampGlyphWidth * CGFloat(timestampLength) + 4
-    return LazyVStack(alignment: .leading, spacing: 10) {
-      ForEach(lines.indices, id: \.self) { index in
-        let line = lines[index]
-        HStack(alignment: .firstTextBaseline, spacing: 9) {
-          Text(line.timestamp)
+      meeting.transcript.committed.last?.timestamp.count ?? 5, meeting.transcript.preview.last?.timestamp.count ?? 5)
+    let timeWidth = MeetingTranscriptStyle.timestampWidth(for: timestampLength, glyphWidth: timestampGlyphWidth)
+    return LazyVStack(alignment: .leading, spacing: MeetingTranscriptStyle.rowSpacing) {
+      ForEach(meeting.transcript.rows) { row in
+        HStack(alignment: .firstTextBaseline, spacing: MeetingTranscriptStyle.timestampSpacing) {
+          Text(row.timestamp)
             .font(.caption.monospacedDigit())
-            .foregroundStyle(.secondary)
+            .foregroundStyle(palette.secondaryText)
             .lineLimit(1)
             .frame(width: timeWidth, alignment: .leading)
-          Text(attributedLine(line))
+          Text(row.text)
+            .foregroundStyle(Color.primary.opacity(row.isPreview ? 0.8 : 1))
             .frame(maxWidth: .infinity, alignment: .leading)
-        }
-      }
-    }
-  }
-
-  private func transcriptText(_ lines: [MeetingTranscriptLine]) -> Text {
-    var transcript = AttributedString()
-    for (index, line) in lines.enumerated() {
-      if index > 0 { transcript += AttributedString("\n\n") }
-      transcript += attributedLine(line)
-    }
-    return Text(transcript)
-  }
-
-  private func attributedLine(_ line: MeetingTranscriptLine) -> AttributedString {
-    var label = AttributedString("\(line.source.label):")
-    label.inlinePresentationIntent = .stronglyEmphasized
-    label.foregroundColor = line.source.tint(in: colorScheme)
-    return label + AttributedString(" \(line.text)")
-  }
-
-  private var footer: some View {
-    VStack(spacing: 8) {
-      if meeting.phase != .idle && meeting.phase != .preparing {
-        MeetingWaveforms(
-          meters: meeting.meters, includeMicrophone: meeting.includesMicrophone,
-          frozen: meeting.phase != .transcribing)
-      }
-      actions
-    }
-    .padding(.horizontal, 14)
-    .padding(.vertical, 10)
-    .background(Color.primary.opacity(0.045))
-    .overlay(alignment: .top) { Divider() }
-  }
-
-  private var actions: some View {
-    HStack(spacing: 8) {
-      Button("Copy Transcript", action: meeting.copy)
-        .disabled(!meeting.hasTranscript)
-      Spacer()
-      if meeting.phase == .idle {
-        Button("Start", action: meeting.startSelectedApplication)
-        .buttonStyle(.borderedProminent)
-        .disabled(meeting.selectedApplication == nil)
-      } else if meeting.phase == .preparing {
-        Button("Cancel", action: meeting.stop)
-      } else {
-        if meeting.phase == .transcribing {
-          Button("Pause", action: meeting.pause)
-        } else if meeting.phase == .paused {
-          Button("Resume", action: meeting.resume)
-            .buttonStyle(.borderedProminent)
-        }
-        if meeting.phase.canStop {
-          Button(action: meeting.stop) {
-            Text("Stop").foregroundStyle(
-              colorScheme == .dark ? Color(red: 1, green: 0.75, blue: 0.74) : Color(nsColor: .systemRed))
-          }
         }
       }
     }
@@ -481,12 +981,177 @@ struct MeetingTranscriptView: View {
     }.sorted {
       ($0.localizedName ?? "").localizedStandardCompare($1.localizedName ?? "") == .orderedAscending
     }
-    if meeting.phase == .idle, let selected = meeting.selectedApplication,
-      selected.isTerminated || !applications.contains(where: {
-        $0 == selected && $0.launchDate == selected.launchDate
-      })
-    {
-      meeting.selectedApplication = nil
+    meeting.refreshApplicationSelection(from: applications)
+  }
+
+  private enum ScrollTarget { case latest }
+}
+
+private extension LiveTranscriptViewport {
+  init(_ geometry: ScrollGeometry) {
+    self.init(contentSize: geometry.contentSize, viewportSize: geometry.containerSize,
+      offset: geometry.contentOffset.y, visibleBottom: geometry.visibleRect.maxY)
+  }
+}
+
+private extension ScrollPhase {
+  var isUserScrolling: Bool {
+    self == .tracking || self == .interacting || self == .decelerating
+  }
+}
+
+struct MeetingCaptureControls: View {
+  @ObservedObject var meeting: MeetingTranscription
+  var showLive: (() -> Void)? = nil
+  @ScaledMetric(relativeTo: .body) private var toolbarHeight = MeetingTranscriptStyle.toolbarContentHeight
+
+  var body: some View {
+    let activity = meterArea
+      .padding(.leading, MeetingTranscriptStyle.horizontalPadding)
+      .padding(.trailing, 12)
+      .frame(minHeight: toolbarHeight)
+      .padding(.vertical, MeetingTranscriptStyle.toolbarVerticalPadding)
+
+    HStack(spacing: 0) {
+      if let showLive {
+        Button(action: showLive) {
+          activity.contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("OpenLiveTranscript")
+        .accessibilityHint("Opens \(WorkspaceDestination.liveTranscript.title)")
+        .help("Open \(WorkspaceDestination.liveTranscript.title)")
+      } else {
+        activity
+      }
+
+      MeetingSessionActions(meeting: meeting)
+        .fixedSize(horizontal: true, vertical: false)
+        .padding(.trailing, MeetingTranscriptStyle.horizontalPadding)
+    }
+  }
+
+  private var meterArea: some View {
+    HStack(spacing: 12) {
+      MeetingSessionStatus(meeting: meeting)
+        .layoutPriority(1)
+      if meeting.phase != .preparing {
+        MeetingWaveforms(
+          meters: meeting.meters, includeMicrophone: meeting.includesMicrophone,
+          frozen: !meeting.phase.canPause)
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+  }
+}
+
+private struct MeetingSessionStatus: View {
+  @ObservedObject var meeting: MeetingTranscription
+  @Environment(\.colorScheme) private var colorScheme
+  @ScaledMetric(relativeTo: .body) private var labelWidth: CGFloat = 82
+
+  private var label: String {
+    if meeting.isRefining { return "Refining…" }
+    switch meeting.phase {
+    case .idle, .transcribing: return "Listening"
+    case .preparing: return "Opening…"
+    case .buffering: return "Buffering…"
+    case .pausing: return "Pausing…"
+    case .paused: return "Paused"
+    case .resuming: return "Resuming…"
+    case .finishing: return "Finishing…"
+    }
+  }
+
+  private var detail: String {
+    if meeting.isRefining { return "Refining transcript…" }
+    if meeting.phase == .buffering && meeting.preparingProcessing {
+      return "Recording while optional models load…"
+    }
+    return meeting.phase.progressLabel ?? label
+  }
+
+  var body: some View {
+    HStack(spacing: 6) {
+      Group {
+        if meeting.phase.progressLabel != nil {
+          ProgressView().controlSize(.small)
+        } else {
+          Circle()
+            .fill(meeting.phase == .paused ? Color.orange : Color(nsColor: .systemGreen))
+            .frame(width: 6, height: 6)
+        }
+      }
+      .frame(width: 14, height: 16, alignment: .leading)
+      .accessibilityHidden(true)
+      Text(label)
+        .lineLimit(1)
+        .frame(width: labelWidth, alignment: .leading)
+        .help(detail)
+        .accessibilityLabel(detail)
+      TimelineView(.periodic(from: .now, by: 1)) { _ in
+        ZStack(alignment: .leading) {
+          Text("00:00:00").hidden()
+          if let elapsed = meeting.activeElapsedSeconds {
+            Text(Duration.seconds(elapsed).formatted(.time(
+              pattern: elapsed >= 3600 ? .hourMinuteSecond : .minuteSecond(padMinuteToLength: 2))))
+          }
+        }
+        .font(.caption)
+        .monospacedDigit()
+        .fixedSize()
+      }
+    }
+    .foregroundStyle(DesktopWindowPalette(colorScheme: colorScheme).secondaryText)
+  }
+}
+
+private struct MeetingSessionActions: View {
+  @ObservedObject var meeting: MeetingTranscription
+  @Environment(\.colorScheme) private var colorScheme
+
+  var body: some View {
+    ZStack(alignment: .trailing) {
+      // Keep the meters the same width when Stop gives way to refinement.
+      captureActions(showResume: true).hidden()
+      cancelRefinement.hidden()
+      if meeting.phase == .preparing {
+        Button("Cancel", action: meeting.stop)
+      } else if meeting.isRefining {
+        cancelRefinement
+      } else if meeting.phase.canStop {
+        captureActions(showResume: meeting.phase == .paused || meeting.phase == .resuming)
+      }
+    }
+  }
+
+  private var cancelRefinement: some View {
+    Button("Cancel refinement", action: meeting.cancelRefinement)
+  }
+
+  private func captureActions(showResume: Bool) -> some View {
+    HStack(spacing: 8) {
+      if showResume {
+        pauseResumeButton("Resume", action: meeting.resume)
+          .buttonStyle(.borderedProminent)
+          .disabled(meeting.phase == .resuming)
+      } else {
+        pauseResumeButton("Pause", action: meeting.pause)
+          .disabled(!meeting.phase.canPause)
+      }
+      Button(action: meeting.stop) {
+        Text("Stop").foregroundStyle(DesktopWindowPalette(colorScheme: colorScheme).destructiveText)
+      }
+    }
+  }
+
+  private func pauseResumeButton(_ title: String, action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+      ZStack {
+        Text("Resume").hidden()
+        Text(title)
+      }
+      .fixedSize()
     }
   }
 }
@@ -508,14 +1173,16 @@ private struct MeetingWaveforms: View {
     let tint = source.tint(in: colorScheme)
     return HStack(spacing: 8) {
       Text(source.label)
-        .font(.caption.bold())
-        .foregroundStyle(frozen ? Color.secondary : tint)
+        .fontWeight(.semibold)
+        .foregroundStyle(frozen ? DesktopWindowPalette(colorScheme: colorScheme).secondaryText : tint)
+        .fixedSize(horizontal: true, vertical: false)
       WaveformBars(levels: meters.levels(for: source), frozen: frozen, tint: tint)
     }
+    .frame(maxWidth: .infinity)
   }
 }
 
-private extension MeetingAudioSource {
+extension MeetingAudioSource {
   func tint(in colorScheme: ColorScheme) -> Color {
     switch (self, colorScheme) {
     case (.call, .dark): return Color(red: 0.62, green: 0.77, blue: 1)

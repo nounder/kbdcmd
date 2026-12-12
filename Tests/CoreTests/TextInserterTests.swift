@@ -4,6 +4,42 @@ import Testing
 @testable import Core
 
 struct TextInserterTests {
+  @Test(arguments: ["tdf", "tds"])
+  func directInsertionSelectsOnlyTheTriggerBeforeTheCaret(_ trigger: String) {
+    let field = "📆 " + trigger + " next" as NSString
+    let caret = NSRange(location: 6, length: 0)
+    let range = TextInserter.triggerRange(trigger, before: caret) { field.substring(with: $0) }
+    #expect(range == NSRange(location: 3, length: 3))
+  }
+
+  @Test func directInsertionLeavesUnverifiedTextAlone() {
+    let caret = NSRange(location: 3, length: 0)
+    #expect(TextInserter.triggerRange("tdf", before: caret) { _ in "tds" } == nil)
+    #expect(TextInserter.triggerRange("tdf", before: caret) { _ in nil } == nil)
+    for selection in [NSRange(location: 2, length: 0), NSRange(location: 3, length: 1)] {
+      #expect(TextInserter.triggerRange("tdf", before: selection) { _ in "tdf" } == nil)
+    }
+  }
+
+  @MainActor @Test func snippetStopsWhenAnotherAppCopiesDuringDeletion() throws {
+    let pasteboard = NSPasteboard.withUniqueName()
+    defer { pasteboard.releaseGlobally() }
+    var deletions = 0
+    let destination = TextInserter.PasteDestination(
+      isFocused: { true }, isNonSecure: { true },
+      sendPaste: { Issue.record("Pasted another app’s clipboard contents") },
+      deleteBackward: {
+        deletions += 1
+        pasteboard.clearContents()
+        return pasteboard.setString("other text", forType: .string)
+      })
+    let inserted = try TextInserter.paste(
+      "2026-12-11", to: destination, using: pasteboard, secureInputEnabled: { false }, replacing: "tdf")
+    #expect(!inserted)
+    #expect(deletions == 1)
+    #expect(pasteboard.string(forType: .string) == "other text")
+  }
+
   @Test func directInsertionRequiresAFocusedField() throws {
     #expect(try !TextInserter.insertDirectly("sample", into: nil, secureInputEnabled: { false }))
     #expect(try TextInserter.insertDirectly("", into: nil))
@@ -130,7 +166,7 @@ struct TextInserterTests {
     let placeholder = AXUIElementCreateSystemWide()
     let target = TextInserter.Target(processID: .max, window: placeholder, element: placeholder)
 
-    #expect(try !TextInserter.insertDirectly("sample transcript", into: target))
+    #expect(try !TextInserter.insertDirectly("sample transcript", into: target, secureInputEnabled: { false }))
     #expect(try !TextInserter.paste("sample transcript", into: target, using: pasteboard, secureInputEnabled: { false }))
     #expect(try !TextInserter.paste("sample transcript", into: nil, using: pasteboard, secureInputEnabled: { false }))
     #expect(pasteboard.changeCount == changeCount)

@@ -9,8 +9,6 @@ import os
 public final class DictationController {
   public static let shared = DictationController()
 
-  private static let minSpeechSamples = 4_800
-
   private let log = Logger(subsystem: "org.libred.kbdcmd", category: "dictation")
 
   private var machine = FnStateMachine()
@@ -29,10 +27,9 @@ public final class DictationController {
   private var transcribeTask: Task<Void, Never>?
   private var previewTask: Task<Void, Never>?
   private var sessionGeneration: UInt = 0
-  private var sessionMicrophoneUID: String?
   private var sessionTarget: TextInserter.Target?
   private var startCueGeneration = 0
-  private var isStartCuePlaying = false
+  private var startCue: DispatchWorkItem?
   // Bumped per session so a cancelled preview loop that is already awaiting a
   // transcription cannot write its stale text into the next session's overlay.
   private var previewGeneration: UInt = 0
@@ -241,20 +238,13 @@ public final class DictationController {
       systemAudioMuter.restore()
     case .playStartCue:
       playStartCueThenMute()
-    case .showHoldOverlay:
-      if !isStartCuePlaying {
+    case .showHoldOverlay, .showToggleOverlay:
+      overlay.show()
+      if startCue == nil {
         _ = muteSystemAudioForListening()
       }
-      overlay.show()
-      if capture.isRunning {
-        capture.resetBuffer()
-      }
-      startPreviewLoop()
-    case .showToggleOverlay:
-      if !isStartCuePlaying {
-        _ = muteSystemAudioForListening()
-      }
-      overlay.show()
+      // Only a new toggle session resets the buffer. A hold starts at key-down.
+      if effect == .showHoldOverlay { startPreviewLoop() }
     case .hideOverlay:
       invalidateStartCue()
       systemAudioMuter.restore()
@@ -314,7 +304,6 @@ public final class DictationController {
 
   private func invalidateSession() {
     sessionGeneration &+= 1
-    sessionMicrophoneUID = nil
     sessionTarget = nil
     let oldPreview = previewGeneration
     previewGeneration &+= 1
@@ -327,16 +316,9 @@ public final class DictationController {
 
   private func startCaptureIfPermitted(generation: UInt) {
     guard isCurrentSession(generation), canStartCapture else { return }
-    do {
-      if sessionMicrophoneUID == nil { sessionMicrophoneUID = try MicrophoneDevices.selectedUID() }
-    } catch {
-      fail(shortMessage(for: error))
-      return
-    }
-    guard let microphoneUID = sessionMicrophoneUID else { return }
     switch MicPermission.status {
     case .granted:
-      capture.start(microphoneUID: microphoneUID, generation: generation)
+      capture.start(generation: generation)
     case .undetermined:
       MicPermission.request { [weak self] granted in
         guard let self, self.isCurrentSession(generation), self.canStartCapture else { return }
@@ -395,11 +377,11 @@ public final class DictationController {
     previewTask = nil
     invalidateStartCue()
     let insertMode = DictationSettings.insertMode
-    overlay.setPhase(.transcribing)
+    overlay.showTranscribing()
     capture.stop { [weak self] samples in
       guard let self, self.isCurrentSession(generation), case .transcribing = self.machine.state else { return }
       self.systemAudioMuter.restore()
-      DictationFeedbackSound.shared.playStop()
+      DictationFeedbackSound.playStop()
       self.transcribe(samples, toggle: toggle, insertMode: insertMode, target: target, generation: generation)
     }
   }
@@ -407,10 +389,9 @@ public final class DictationController {
   private func playStartCueThenMute() {
     startCueGeneration &+= 1
     let generation = startCueGeneration
-    isStartCuePlaying = true
-    DictationFeedbackSound.shared.playStart { [weak self] in
+    startCue = DictationFeedbackSound.playStart { [weak self] in
       guard let self, self.startCueGeneration == generation else { return }
-      self.isStartCuePlaying = false
+      self.startCue = nil
       guard self.isPreviewableState else { return }
       _ = self.muteSystemAudioForListening()
     }
@@ -418,7 +399,8 @@ public final class DictationController {
 
   private func invalidateStartCue() {
     startCueGeneration &+= 1
-    isStartCuePlaying = false
+    startCue?.cancel()
+    startCue = nil
   }
 
   private func muteSystemAudioForListening() -> Bool {
@@ -430,9 +412,11 @@ public final class DictationController {
     _ samples: [Float], toggle: Bool, insertMode: DictationSettings.InsertMode,
     target: TextInserter.Target?, generation: UInt
   ) {
-    guard samples.count >= Self.minSpeechSamples else {
+    guard samples.count >= ParakeetConstants.minimumSamples else {
       invalidateSession()
-      overlay.hide()
+      overlay.showErrorAndHide(samples.isEmpty
+        ? "No audio received. Check your microphone."
+        : "Recording too short. Try again.")
       dispatch(.sessionCompleted)
       return
     }
@@ -450,10 +434,9 @@ public final class DictationController {
         try await MainActor.run {
           guard !Task.isCancelled, self.isCurrentSession(generation) else { return }
           do {
-            let inserted = insertMode == .paste
-              ? try TextInserter.paste(text, into: target)
-              : try TextInserter.insertDirectly(text, into: target)
-            if inserted {
+            if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+              self.overlay.showErrorAndHide("No speech detected. Check your microphone.")
+            } else if try TextInserter.insert(text, into: target, mode: insertMode) {
               self.overlay.hide()
             } else {
               self.overlay.showInsertionFailure(transcript: text)

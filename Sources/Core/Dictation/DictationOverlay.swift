@@ -36,9 +36,9 @@ final class DictationOverlayController: @unchecked Sendable {
 
   private init() {}
 
-  func show() {
+  func show(phase: DictationOverlayModel.Phase = .listening) {
     pendingTranscript = nil
-    model.phase = .listening
+    model.phase = phase
     model.committedText = ""
     model.volatileText = ""
     model.sessionID &+= 1
@@ -52,8 +52,14 @@ final class DictationOverlayController: @unchecked Sendable {
     panel?.orderOut(nil)
   }
 
-  func setPhase(_ phase: DictationOverlayModel.Phase) {
-    model.phase = phase
+  func showTranscribing() {
+    // Release can beat the hold timer. In that case there is no listening panel
+    // to update, and the model may still contain the previous session's text.
+    if panel?.isVisible == true, model.phase == .listening {
+      model.phase = .transcribing
+    } else {
+      show(phase: .transcribing)
+    }
   }
 
   func showErrorAndHide(_ message: String) {

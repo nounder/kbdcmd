@@ -6,6 +6,7 @@ import SwiftUI
 /// Loading indicator shown while scanning for elements
 struct LoadingOverlayView: View {
   let onDismiss: () -> Void
+  @Environment(\.colorScheme) private var colorScheme
 
   var body: some View {
     ZStack {
@@ -28,7 +29,7 @@ struct LoadingOverlayView: View {
       .padding(24)
       .background(
         RoundedRectangle(cornerRadius: 12)
-          .fill(Color.black.opacity(0.8))
+          .fill(Color.black.opacity(colorScheme == .dark ? 0.94 : 0.8))
       )
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -44,6 +45,7 @@ struct HintOverlayView: View {
   let onDismiss: () -> Void
 
   @ObservedObject private var manager: HintManager
+  @Environment(\.colorScheme) private var colorScheme
 
   init(
     elements: [ClickableElement],
@@ -254,33 +256,33 @@ extension HintOverlayView {
       .frame(minWidth: minHintSize, minHeight: minHintSize)
       .background(
         ZStack {
-          // Base blur layer
-          RoundedRectangle(cornerRadius: 3)
-            .fill(.ultraThinMaterial)
+          let shape = RoundedRectangle(cornerRadius: 3)
+          let tint = isMatching ? Color.orange : Color.blue
+          shape.fill(.ultraThinMaterial)
+          if colorScheme == .dark {
+            shape.fill(Color.black.opacity(0.94))
+          }
 
           // Color tint layer
-          RoundedRectangle(cornerRadius: 3)
-            .fill(isMatching ? Color.orange.opacity(0.3) : Color.blue.opacity(0.3))
+          shape.fill(tint.opacity(colorScheme == .dark ? 0.2 : 0.3))
 
           // Subtle highlight for glass effect
-          RoundedRectangle(cornerRadius: 3)
-            .fill(
-              LinearGradient(
-                colors: [
-                  Color.white.opacity(0.3),
-                  Color.clear,
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-              )
+          shape.fill(
+            LinearGradient(
+              colors: [
+                Color.white.opacity(colorScheme == .dark ? 0.06 : 0.3),
+                Color.clear,
+              ],
+              startPoint: .topLeading,
+              endPoint: .bottomTrailing
             )
+          )
 
           // Border
-          RoundedRectangle(cornerRadius: 3)
-            .strokeBorder(
-              isMatching ? Color.orange.opacity(0.6) : Color.white.opacity(0.5),
-              lineWidth: 0.5
-            )
+          shape.strokeBorder(
+            isMatching ? tint.opacity(0.6) : Color.white.opacity(0.5),
+            lineWidth: 0.5
+          )
         }
         .shadow(color: Color.black.opacity(0.3), radius: 2, x: 0, y: 1)
       )
@@ -314,7 +316,7 @@ extension HintOverlayView {
         .padding(.vertical, 8)
         .background(
           RoundedRectangle(cornerRadius: 8)
-            .fill(Color.black.opacity(0.8))
+            .fill(Color.black.opacity(colorScheme == .dark ? 0.94 : 0.8))
         )
         .padding()
         Spacer()

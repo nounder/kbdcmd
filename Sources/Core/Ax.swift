@@ -195,6 +195,19 @@ public enum Ax {
     key: kAXEnabledAttribute,
     getter: { $0 as? Bool }
   )
+  static let selectedTextRangeAttr = WritableAttrImpl<NSRange>(
+    key: kAXSelectedTextRangeAttribute,
+    getter: {
+      guard let value = castToAXValue($0) else { return nil }
+      var range = CFRange()
+      guard AXValueGetValue(value, .cfRange, &range) else { return nil }
+      return NSRange(location: range.location, length: range.length)
+    },
+    setter: {
+      var range = CFRange(location: $0.location, length: $0.length)
+      return AXValueCreate(.cfRange, &range)
+    }
+  )
   public static let enhancedUserInterfaceAttr = WritableAttrImpl<Bool>(
     key: "AXEnhancedUserInterface",
     getter: { $0 as? Bool },

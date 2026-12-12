@@ -6,6 +6,7 @@ import SwiftUI
 struct InstallDialogView: View {
   let onInstall: () -> Void
   let onCancel: () -> Void
+  @Environment(\.colorScheme) private var colorScheme
 
   var body: some View {
     VStack(spacing: 20) {
@@ -23,7 +24,7 @@ struct InstallDialogView: View {
           "Kbdcmd works best when installed in your Applications folder."
         )
         .font(.body)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(DesktopWindowPalette(colorScheme: colorScheme).secondaryText)
         .multilineTextAlignment(.center)
         .fixedSize(horizontal: false, vertical: true)
       }
@@ -49,7 +50,7 @@ struct InstallDialogView: View {
     }
     .padding(28)
     .frame(width: 280)
-    .background(.ultraThinMaterial)
+    .background { DesktopWindowSurface().ignoresSafeArea() }
   }
 }
 
@@ -57,8 +58,10 @@ struct AccessibilityPermissionView: View {
   @Binding var permissionGranted: Bool
   let onOpenSettings: () -> Void
   let onQuit: () -> Void
+  @Environment(\.colorScheme) private var colorScheme
 
   var body: some View {
+    let palette = DesktopWindowPalette(colorScheme: colorScheme)
     VStack(spacing: 24) {
       // Animated icon
       ZStack {
@@ -85,13 +88,13 @@ struct AccessibilityPermissionView: View {
           .fontWeight(.semibold)
 
         if permissionGranted {
-          Text("Starting Kbdcmd...")
+          Text("Starting Kbdcmd…")
             .font(.body)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(palette.secondaryText)
         } else {
           Text("Kbdcmd needs Accessibility permission to monitor keyboard shortcuts and interact with other apps.")
             .font(.body)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(palette.secondaryText)
             .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
         }
@@ -100,7 +103,7 @@ struct AccessibilityPermissionView: View {
       if !permissionGranted {
         VStack(alignment: .leading, spacing: 10) {
           StepRow(number: 1, text: "Click \"Open System Settings\" below")
-          StepRow(number: 2, text: "Find Kbdcmd in the list")
+          StepRow(number: 2, text: "Find Kbdcmd in the list", hint: "If it’s missing, click + and select Kbdcmd.app.")
           StepRow(number: 3, text: "Toggle it ON", hint: "If already enabled, remove with − and re-add")
         }
         .padding(.horizontal, 8)
@@ -109,13 +112,13 @@ struct AccessibilityPermissionView: View {
           Circle()
             .fill(Color.orange)
             .frame(width: 8, height: 8)
-          Text("Waiting for permission...")
+          Text("Waiting for permission…")
             .font(.caption)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(palette.secondaryText)
         }
         .padding(.vertical, 8)
         .padding(.horizontal, 16)
-        .background(Color.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+        .background(palette.insetFill, in: RoundedRectangle(cornerRadius: 8))
 
         VStack(spacing: 10) {
           Button(action: onOpenSettings) {
@@ -140,7 +143,7 @@ struct AccessibilityPermissionView: View {
     }
     .padding(32)
     .frame(width: 340)
-    .background(.ultraThinMaterial)
+    .background { DesktopWindowSurface().ignoresSafeArea() }
     .animation(.spring(response: 0.4, dampingFraction: 0.8), value: permissionGranted)
   }
 }
@@ -149,6 +152,7 @@ struct StepRow: View {
   let number: Int
   let text: String
   var hint: String? = nil
+  @Environment(\.colorScheme) private var colorScheme
 
   var body: some View {
     HStack(alignment: .top, spacing: 12) {
@@ -166,7 +170,7 @@ struct StepRow: View {
         if let hint = hint {
           Text(hint)
             .font(.caption)
-            .foregroundStyle(.tertiary)
+            .foregroundStyle(DesktopWindowPalette(colorScheme: colorScheme).secondaryText)
         }
       }
     }
@@ -174,48 +178,27 @@ struct StepRow: View {
 }
 
 private struct MenuBarContent: View {
-  @Environment(\.openSettings) private var openSettings
   @ObservedObject private var modelStatus = DictationModelStatus.shared
   @ObservedObject var meeting: MeetingTranscription
-  let settingsWindow: SettingsWindowPresentation
-  let meetingWindow: MeetingTranscriptWindow
-  let onRestart: () -> Void
-
-  private var modelDescription: String {
-    switch modelStatus.state {
-    case .notDownloaded: return "Not downloaded"
-    case .preparingDownload: return "Preparing download"
-    case .downloading(0): return "Downloading"
-    case .downloading(let percent): return "Downloading (\(percent)%)"
-    case .notLoaded: return "Unloaded"
-    case .checkingFiles: return "Checking files"
-    case .loading: return "Preparing"
-    case .loaded: return "Loaded"
-    }
-  }
+  let workspace: WorkspaceWindow
 
   var body: some View {
-    Text("Kbdcmd v0.6.0")
-    Text("Model: \(modelDescription)")
+    Text("Kbdcmd v0.7.0")
+    Text("Model: \(modelStatus.state.displayLabel)")
     Divider()
-    Button("Meeting Transcript…") {
-      meetingWindow.show(meeting: meeting)
-    }
-    if meeting.phase == .transcribing {
-      Button("Pause Meeting Transcription", action: meeting.pause)
-    } else if meeting.phase == .paused {
-      Button("Resume Meeting Transcription", action: meeting.resume)
-    }
+    Button(WorkspaceDestination.liveTranscript.menuTitle, action: workspace.showLiveTranscript)
+    Button(WorkspaceDestination.settings.menuTitle, action: workspace.showSettings)
+      .keyboardShortcut(",")
+    Button(WorkspaceDestination.archive.menuTitle, action: workspace.showArchive)
     if meeting.phase.canStop {
+      Divider()
+      if meeting.phase.canPause {
+        Button("Pause Meeting Transcription", action: meeting.pause)
+      } else if meeting.phase == .paused {
+        Button("Resume Meeting Transcription", action: meeting.resume)
+      }
       Button("Stop Meeting Transcription", action: meeting.stop)
     }
-    Divider()
-    Button("Settings…") {
-      settingsWindow.show(using: openSettings)
-    }
-    .keyboardShortcut(",")
-    Button("Restart", action: onRestart)
-      .keyboardShortcut("r")
     Divider()
     Button("Quit") { NSApplication.shared.terminate(nil) }
       .keyboardShortcut("q")
@@ -225,32 +208,12 @@ private struct MenuBarContent: View {
 @main
 struct KbdcmdApp: App {
   @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
-  private let settingsWindow = SettingsWindowPresentation()
 
   var body: some Scene {
     MenuBarExtra {
-      MenuBarContent(
-        meeting: appDelegate.meeting, settingsWindow: settingsWindow, meetingWindow: appDelegate.meetingWindow,
-        onRestart: restartApplication)
+      MenuBarContent(meeting: appDelegate.meeting, workspace: appDelegate.workspace)
     } label: {
       MeetingMenuBarLabel(meeting: appDelegate.meeting)
-    }
-
-    Settings {
-      SettingsView()
-        .background(SettingsWindowReader(presentation: settingsWindow))
-    }
-  }
-
-  private func restartApplication() {
-    guard let executablePath = Bundle.main.executablePath else { return }
-    let task = Process()
-    task.executableURL = URL(fileURLWithPath: executablePath)
-    do {
-      try task.run()
-      NSApplication.shared.terminate(nil)
-    } catch {
-      NSLog("Unable to restart Kbdcmd: \(error.localizedDescription)")
     }
   }
 }
@@ -270,7 +233,7 @@ private struct MeetingMenuBarLabel: View {
 @MainActor
 class AppDelegate: NSObject, NSApplicationDelegate {
   let meeting = MeetingTranscription()
-  let meetingWindow = MeetingTranscriptWindow()
+  lazy var workspace = WorkspaceWindow(meeting: meeting)
   private var permissionWindow: NSWindow?
   private var permissionTimer: Timer?
   private var permissionGranted = false
@@ -296,6 +259,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
     DaemonRuntime.stop()
+    if meeting.finishStoppedRefinementBeforeQuit({ sender.reply(toApplicationShouldTerminate: true) }) {
+      return .terminateLater
+    }
     return .terminateNow
   }
 
@@ -414,8 +380,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
   private func startDaemon() {
     let started = DaemonRuntime.start { [weak self] in
-      guard let self else { return }
-      meetingWindow.show(meeting: meeting)
+      self?.workspace.showLiveTranscript()
     }
     guard started else { return }
     print("✓ Kbdcmd daemon started - listening for keyboard shortcuts!")
@@ -446,11 +411,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     updatePermissionView()
     window.makeKeyAndOrderFront(nil)
     startPermissionPolling()
-
-    if ProcessInfo.processInfo.arguments.contains("--request-accessibility") {
-      let options: NSDictionary = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true]
-      _ = AXIsProcessTrustedWithOptions(options)
-    }
   }
 
   private func updatePermissionView() {
