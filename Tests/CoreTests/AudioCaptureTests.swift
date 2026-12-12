@@ -12,6 +12,7 @@ struct AudioCaptureTests {
     var starts = 0
     var stops = 0
     var source = NSObject()
+    var configured = false
     var process: ((AVAudioPCMBuffer, AVAudioConverter) -> Void)?
 
     func makeCapture() -> AudioCapture {
@@ -24,7 +25,24 @@ struct AudioCaptureTests {
         self.starts += 1
         self.source = NSObject()
         self.process = process
-        return AudioCapture.RunningInput(source: self.source) { self.stops += 1 }
+        return AudioCapture.RunningInput(source: self.source, isConfigured: { self.configured }) {
+          self.stops += 1
+        }
+      }
+    }
+
+    func deliverAudio() throws {
+      let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
+      let converter = try #require(AVAudioConverter(from: format, to: format))
+      let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 16_000))
+      buffer.frameLength = buffer.frameCapacity
+      buffer.floatChannelData?[0].update(repeating: 0.1, count: Int(buffer.frameLength))
+      queue.sync { process?(buffer, converter) }
+    }
+
+    func waitForConfigurationCheck() async {
+      await withCheckedContinuation { continuation in
+        queue.asyncAfter(deadline: .now() + 0.4) { continuation.resume() }
       }
     }
 
@@ -36,6 +54,40 @@ struct AudioCaptureTests {
       }
       queue.sync {}
     }
+  }
+
+  @Test func startupNotificationsKeepAnInputThatDeliversAudio() async throws {
+    let input = Input()
+    input.configured = true
+    let capture = input.makeCapture()
+    capture.start(generation: 1)
+    defer {
+      capture.stop()
+      input.queue.sync {}
+    }
+
+    try input.deliverAudio()
+    input.notify(times: 5)
+    capture.resetBuffer()
+    try input.deliverAudio()
+    await input.waitForConfigurationCheck()
+    #expect(input.starts == 1)
+    #expect(input.stops == 0)
+    #expect(capture.snapshot().count == 16_000)
+    #expect(capture.isRunning)
+  }
+
+  @Test func stalledInputRestartsEvenIfStillConfigured() async {
+    let input = Input()
+    input.configured = true
+    let capture = input.makeCapture()
+    capture.start(generation: 1)
+    input.notify(times: 2)
+    await input.waitForConfigurationCheck()
+    #expect(input.starts == 2)
+    #expect(input.stops == 1)
+    capture.stop()
+    input.queue.sync {}
   }
 
   @Test func duplicateNotificationsCannotStopTheReplacementEngine() {
@@ -107,12 +159,7 @@ struct AudioCaptureTests {
     }
     for _ in 0..<3 { input.notify() }
 
-    let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
-    let converter = try #require(AVAudioConverter(from: format, to: format))
-    let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 16_000))
-    buffer.frameLength = buffer.frameCapacity
-    buffer.floatChannelData?[0].update(repeating: 0.1, count: Int(buffer.frameLength))
-    input.queue.sync { input.process?(buffer, converter) }
+    try input.deliverAudio()
     input.notify()
     #expect(input.starts == 5)
     #expect(capture.isRunning)

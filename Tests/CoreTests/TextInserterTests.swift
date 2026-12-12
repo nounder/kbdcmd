@@ -166,7 +166,7 @@ struct TextInserterTests {
     let placeholder = AXUIElementCreateSystemWide()
     let target = TextInserter.Target(processID: .max, window: placeholder, element: placeholder)
 
-    #expect(try !TextInserter.insertDirectly("sample transcript", into: target))
+    #expect(try !TextInserter.insertDirectly("sample transcript", into: target, secureInputEnabled: { false }))
     #expect(try !TextInserter.paste("sample transcript", into: target, using: pasteboard, secureInputEnabled: { false }))
     #expect(try !TextInserter.paste("sample transcript", into: nil, using: pasteboard, secureInputEnabled: { false }))
     #expect(pasteboard.changeCount == changeCount)
