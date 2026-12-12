@@ -4,7 +4,10 @@ import Foundation
 /// Short dictation cues synthesized directly into PCM buffers. The rising cue
 /// marks recording start; the falling cue marks recording stop.
 final class DictationFeedbackSound {
-  static let shared = DictationFeedbackSound()
+  // Cold output-device startup must not block shortcut handling or the overlay.
+  // Access the player, including the first initialization, only on this queue.
+  private static let queue = DispatchQueue(label: "org.libred.kbdcmd.cues", qos: .userInitiated)
+  private static let shared = DictationFeedbackSound()
 
   private let engine = AVAudioEngine()
   private let player = AVAudioPlayerNode()
@@ -23,23 +26,36 @@ final class DictationFeedbackSound {
     engine.connect(player, to: engine.mainMixerNode, format: format)
     player.volume = 0.35
     engine.prepare()
-    try? engine.start()
   }
 
-  func playStart(completion: (() -> Void)? = nil) {
-    play(startBuffer, completion: completion)
+  static func playStart(completion: @escaping () -> Void) -> DispatchWorkItem {
+    let cue = DispatchWorkItem {
+      shared.play(shared.startBuffer, completion: completion)
+    }
+    queue.async {
+      shared.prepareOutput()
+      // The gesture may have ended while the output device was starting.
+      cue.perform()
+    }
+    return cue
   }
 
-  func playStop() {
-    play(stopBuffer)
+  static func playStop() {
+    queue.async {
+      shared.prepareOutput()
+      shared.play(shared.stopBuffer)
+    }
   }
 
-  private func play(_ buffer: AVAudioPCMBuffer, completion: (() -> Void)? = nil) {
+  private func prepareOutput() {
     if !engine.isRunning {
       try? engine.start()
     }
+  }
+
+  private func play(_ buffer: AVAudioPCMBuffer, completion: (() -> Void)? = nil) {
     guard engine.isRunning else {
-      completion?()
+      if let completion { DispatchQueue.main.async(execute: completion) }
       return
     }
 
