@@ -7,7 +7,7 @@ struct MeetingEchoTestView: View {
   let application: NSRunningApplication
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.dismiss) private var dismiss
-  @State private var microphoneError: String?
+  @ViewState private var microphoneError: String?
 
   private var appName: String { application.localizedName ?? "the selected app" }
   private var palette: DesktopWindowPalette { DesktopWindowPalette(colorScheme: colorScheme) }

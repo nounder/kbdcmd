@@ -587,13 +587,13 @@ struct MeetingTranscriptView: View {
   @ObservedObject var meeting: MeetingTranscription
   @AppStorage(MeetingTranscriptPreferences.neuralEchoKey) private var neuralEcho = false
   @AppStorage(MeetingTranscriptPreferences.speakerLabelsKey) private var speakerLabels = false
-  @State private var applications: [NSRunningApplication] = []
-  @State private var showsOptions = false
-  @State private var pendingEchoTestTarget: EchoTestTarget?
-  @State private var echoTestTarget: EchoTestTarget?
-  @State private var followsLive = true
-  @State private var scrollPhase = ScrollPhase.idle
-  @State private var scrollToLatestRequest = 0
+  @ViewState private var applications: [NSRunningApplication] = []
+  @ViewState private var showsOptions = false
+  @ViewState private var pendingEchoTestTarget: EchoTestTarget?
+  @ViewState private var echoTestTarget: EchoTestTarget?
+  @ViewState private var followsLive = true
+  @ViewState private var scrollPhase = ScrollPhase.idle
+  @ViewState private var scrollToLatestRequest = 0
   @Environment(\.colorScheme) private var colorScheme
   @ScaledMetric(relativeTo: .body) private var toolbarHeight = MeetingTranscriptStyle.toolbarContentHeight
   @Environment(\.isEnabled) private var isEnabled

@@ -262,13 +262,13 @@ struct SettingsView: View {
   private let archiveListRequest: UUID
   @Binding private var destination: WorkspaceDestination
   @Binding private var section: SettingsSection
-  @State private var scrollPosition: ScrollPosition
-  @State private var sectionOffsets: [SettingsSection: CGFloat] = [:]
-  @State private var scrollOffset: CGFloat = 0
-  @State private var archivedTranscript: ArchivedMeetingTranscript?
-  @State private var archiveNavigation = UUID()
-  @State private var visitedDestinations: Set<WorkspaceDestination> = []
-  @State private var hoveredDestination: WorkspaceDestination?
+  @ViewState private var scrollPosition: ScrollPosition
+  @ViewState private var sectionOffsets: [SettingsSection: CGFloat] = [:]
+  @ViewState private var scrollOffset: CGFloat = 0
+  @ViewState private var archivedTranscript: ArchivedMeetingTranscript?
+  @ViewState private var archiveNavigation = UUID()
+  @ViewState private var visitedDestinations: Set<WorkspaceDestination> = []
+  @ViewState private var hoveredDestination: WorkspaceDestination?
   @FocusState private var focusedDestination: WorkspaceDestination?
   @FocusState private var hotwordsFocused: Bool
   @Environment(\.colorScheme) private var colorScheme
@@ -280,13 +280,13 @@ struct SettingsView: View {
   @AppStorage(MeetingTranscriptPreferences.speakerLabelsKey) private var speakerLabels = false
   @StateObject private var loginItem = LoginItemSettings()
   @StateObject private var shortcutRecorder = TranscribeShortcutRecorder()
-  @State private var meetingPhase: MeetingTranscription.Phase
-  @State private var showStartupSwitchConfirmation = false
-  @State private var modelToDelete: ManagedModel?
-  @State private var meetingUnloadDelays = Dictionary(uniqueKeysWithValues: MeetingOptionalModel.allCases.map {
+  @ViewState private var meetingPhase: MeetingTranscription.Phase
+  @ViewState private var showStartupSwitchConfirmation = false
+  @ViewState private var modelToDelete: ManagedModel?
+  @ViewState private var meetingUnloadDelays = Dictionary(uniqueKeysWithValues: MeetingOptionalModel.allCases.map {
     ($0, MeetingModelSettings.unloadDelay(for: $0))
   })
-  @State private var modelOperationError: String?
+  @ViewState private var modelOperationError: String?
 
   private var palette: DesktopWindowPalette { DesktopWindowPalette(colorScheme: colorScheme) }
   private var meetingOptionsLocked: Bool { meetingPhase != .idle }
@@ -302,8 +302,8 @@ struct SettingsView: View {
     self.archiveListRequest = archiveListRequest
     _destination = destination
     _section = section
-    _scrollPosition = State(initialValue: ScrollPosition(id: section.wrappedValue, anchor: .top))
-    _meetingPhase = State(initialValue: meeting.phase)
+    _scrollPosition = ViewState(initialValue: ScrollPosition(id: section.wrappedValue, anchor: .top))
+    _meetingPhase = ViewState(initialValue: meeting.phase)
   }
 
   var body: some View {

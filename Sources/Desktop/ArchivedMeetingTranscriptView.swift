@@ -41,13 +41,13 @@ struct ArchivedMeetingTranscriptView: View {
   var isVisible = true
   let onBack: () -> Void
 
-  @State private var isExporting = false
-  @State private var downloadError: String?
-  @State private var page: Page = .transcript
-  @State private var summaryState: SummaryState = .idle
-  @State private var sources: [MeetingSummarySource] = []
-  @State private var transcriptJump: ArchivedTranscriptJump?
-  @State private var isBackHovered = false
+  @ViewState private var isExporting = false
+  @ViewState private var downloadError: String?
+  @ViewState private var page: Page = .transcript
+  @ViewState private var summaryState: SummaryState = .idle
+  @ViewState private var sources: [MeetingSummarySource] = []
+  @ViewState private var transcriptJump: ArchivedTranscriptJump?
+  @ViewState private var isBackHovered = false
   @Environment(\.colorScheme) private var colorScheme
   @ScaledMetric(relativeTo: .body) private var toolbarHeight = MeetingTranscriptStyle.toolbarContentHeight
   @ScaledMetric(relativeTo: .caption) private var timestampGlyphWidth = MeetingTranscriptStyle.timestampGlyphWidth

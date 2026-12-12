@@ -8,21 +8,21 @@ struct MeetingModelPerformanceSettings: View {
   @Environment(\.colorScheme) private var colorScheme
   @ObservedObject private var dictationStatus = DictationModelStatus.shared
   @ObservedObject private var meetingModelStatus = MeetingModelStatus.shared
-  @State private var meetingIsIdle: Bool
-  @State private var echoTestIsRunning: Bool
-  @State private var savedResult: ModelHardwareBenchmark.Result?
-  @State private var task: Task<Void, Never>?
-  @State private var runID: UUID?
-  @State private var testingPolicy: ModelHardwareBenchmark.Policy?
-  @State private var isCancelling = false
-  @State private var isResetting = false
-  @State private var error: String?
+  @ViewState private var meetingIsIdle: Bool
+  @ViewState private var echoTestIsRunning: Bool
+  @ViewState private var savedResult: ModelHardwareBenchmark.Result?
+  @ViewState private var task: Task<Void, Never>?
+  @ViewState private var runID: UUID?
+  @ViewState private var testingPolicy: ModelHardwareBenchmark.Policy?
+  @ViewState private var isCancelling = false
+  @ViewState private var isResetting = false
+  @ViewState private var error: String?
 
   init(meeting: MeetingTranscription, workload: ModelHardwareBenchmark.Workload) {
     self.meeting = meeting
     self.workload = workload
-    _meetingIsIdle = State(initialValue: meeting.phase == .idle)
-    _echoTestIsRunning = State(initialValue: meeting.echoTest.isRunning)
+    _meetingIsIdle = ViewState(initialValue: meeting.phase == .idle)
+    _echoTestIsRunning = ViewState(initialValue: meeting.echoTest.isRunning)
   }
 
   private var palette: DesktopWindowPalette { DesktopWindowPalette(colorScheme: colorScheme) }

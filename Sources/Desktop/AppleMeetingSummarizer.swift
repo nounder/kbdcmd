@@ -56,48 +56,61 @@ private enum AppleSummarySession {
     case refused, blocked
   }
 
-  @Generable
-  struct Note {
-    var text: String
-    @Guide(description: "Supporting turn numbers", .maximumCount(3)) var sourceIDs: [Int]
+  // The runtime schema keeps guided generation available with Command Line Tools.
+  private static let notesSchema: Result<GenerationSchema, Error> = Result {
+    let string = DynamicGenerationSchema(type: String.self)
+    let sourceIDs = DynamicGenerationSchema.Property(
+      name: "sourceIDs", description: "Supporting turn numbers",
+      schema: .init(arrayOf: .init(type: Int.self), maximumElements: 3))
+    let note = DynamicGenerationSchema(name: "Note", properties: [
+      .init(name: "text", schema: string),
+      sourceIDs,
+    ])
+    let action = DynamicGenerationSchema(name: "Action", properties: [
+      .init(name: "text", description: "Only a task someone explicitly accepted or was assigned. Omit inferred follow-ups.",
+        schema: string),
+      .init(name: "owner", description: "Copy the explicitly named owner from the source, or use an empty string",
+        schema: string),
+      .init(name: "deadline", description: "Copy the deadline wording from the source, or use an empty string",
+        schema: string),
+      sourceIDs,
+    ])
+    let noteReference = DynamicGenerationSchema(referenceTo: "Note")
+    let notes = DynamicGenerationSchema(name: "Notes", properties: [
+      .init(name: "highlights", schema: .init(arrayOf: noteReference, maximumElements: 3)),
+      .init(name: "decisions", schema: .init(arrayOf: noteReference, maximumElements: 4)),
+      .init(name: "actionItems", schema: .init(arrayOf: .init(referenceTo: "Action"), maximumElements: 4)),
+      .init(name: "openQuestions", description: "Unanswered questions actually raised by a participant. Omit invented questions.",
+        schema: .init(arrayOf: noteReference, maximumElements: 3)),
+    ])
+    return try GenerationSchema(root: notes, dependencies: [note, action])
+  }
 
-    var item: MeetingSummary.Item {
-      MeetingSummary.Item(text: text, sourceIDs: sourceIDs)
+  private static func decodeNotes(_ content: GeneratedContent) throws -> MeetingSummary {
+    func items(_ property: String, includesAssignment: Bool = false) throws -> [MeetingSummary.Item] {
+      try content.value([GeneratedContent].self, forProperty: property).map { entry in
+        let text = try entry.value(String.self, forProperty: "text")
+        let sourceIDs = try entry.value([Int].self, forProperty: "sourceIDs")
+        guard includesAssignment else { return MeetingSummary.Item(text: text, sourceIDs: sourceIDs) }
+        let owner = try entry.value(String.self, forProperty: "owner")
+        let deadline = try entry.value(String.self, forProperty: "deadline")
+        return MeetingSummary.Item(text: text, owner: known(owner), deadline: known(deadline), sourceIDs: sourceIDs)
+      }
+    }
+
+    do {
+      return try MeetingSummary(
+        highlights: items("highlights"), decisions: items("decisions"),
+        actionItems: items("actionItems", includesAssignment: true), openQuestions: items("openQuestions"))
+    } catch {
+      throw SummaryError.incompleteSummary
     }
   }
 
-  @Generable
-  struct Action {
-    @Guide(description: "Only a task someone explicitly accepted or was assigned. Omit inferred follow-ups.")
-    var text: String
-    @Guide(description: "Copy the explicitly named owner from the source, or use an empty string") var owner: String
-    @Guide(description: "Copy the deadline wording from the source, or use an empty string") var deadline: String
-    @Guide(description: "Supporting turn numbers", .maximumCount(3)) var sourceIDs: [Int]
-
-    var item: MeetingSummary.Item {
-      MeetingSummary.Item(text: text, owner: Self.known(owner), deadline: Self.known(deadline), sourceIDs: sourceIDs)
-    }
-
-    private static func known(_ value: String) -> String? {
-      let value = value.trimmingCharacters(in: .whitespacesAndNewlines)
-      guard !["", "unknown", "null", "none", "unspecified", "n/a"].contains(value.lowercased()) else { return nil }
-      return value
-    }
-  }
-
-  @Generable
-  struct Notes {
-    @Guide(.maximumCount(3)) var highlights: [Note]
-    @Guide(.maximumCount(4)) var decisions: [Note]
-    @Guide(.maximumCount(4)) var actionItems: [Action]
-    @Guide(description: "Unanswered questions actually raised by a participant. Omit invented questions.", .maximumCount(3))
-    var openQuestions: [Note]
-
-    var summary: MeetingSummary {
-      MeetingSummary(
-        highlights: highlights.map(\.item), decisions: decisions.map(\.item),
-        actionItems: actionItems.map(\.item), openQuestions: openQuestions.map(\.item))
-    }
+  private static func known(_ value: String) -> String? {
+    let value = value.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !["", "unknown", "null", "none", "unspecified", "n/a"].contains(value.lowercased()) else { return nil }
+    return value
   }
 
   private static let instructions = Instructions("""
@@ -184,7 +197,7 @@ private enum AppleSummarySession {
   private static func promptBudget(for model: SystemLanguageModel) async throws -> Int {
     #if compiler(>=6.3)
     if #available(macOS 26.4, *) {
-      let schemaTokens = try await model.tokenCount(for: Notes.generationSchema)
+      let schemaTokens = try await model.tokenCount(for: notesSchema.get())
       let instructionTokens = try await model.tokenCount(for: instructions)
       let budget = model.contextSize - schemaTokens - instructionTokens - responseTokens - contextHeadroom
       guard budget > 0 else { throw SummaryError.contextExceeded }
@@ -213,8 +226,9 @@ private enum AppleSummarySession {
     let session = LanguageModelSession(model: model, instructions: instructions)
     let extracted: MeetingSummary
     do {
-      extracted = try await session.respond(to: Prompt(prompt), generating: Notes.self,
-        options: generationOptions).content.summary
+      let response = try await session.respond(to: Prompt(prompt), schema: notesSchema.get(),
+        includeSchemaInPrompt: true, options: generationOptions)
+      extracted = try decodeNotes(response.content)
     } catch {
       try Task.checkCancellation()
       let mapped = friendlyError(error)

@@ -54,17 +54,17 @@ struct MeetingTranscriptArchiveList: View {
   @Environment(\.calendar) private var calendar
   @Environment(\.locale) private var locale
   @Environment(\.timeZone) private var timeZone
-  @State private var archiveRevision = UUID()
-  @State private var loaded: (request: CatalogRequest, catalog: Catalog)?
-  @State private var searchText = ""
+  @ViewState private var archiveRevision = UUID()
+  @ViewState private var loaded: (request: CatalogRequest, catalog: Catalog)?
+  @ViewState private var searchText = ""
   @FocusState private var searchFocused: Bool
-  @State private var searchResult: SearchResult?
-  @State private var slowSearch: SearchRequest?
-  @State private var referenceDate = Date.now
-  @State private var entryToDelete: UUID?
-  @State private var loadError: String?
-  @State private var actionError: String?
-  @State private var isPerformingAction = false
+  @ViewState private var searchResult: SearchResult?
+  @ViewState private var slowSearch: SearchRequest?
+  @ViewState private var referenceDate = Date.now
+  @ViewState private var entryToDelete: UUID?
+  @ViewState private var loadError: String?
+  @ViewState private var actionError: String?
+  @ViewState private var isPerformingAction = false
 
   private var palette: DesktopWindowPalette { DesktopWindowPalette(colorScheme: colorScheme) }
 
