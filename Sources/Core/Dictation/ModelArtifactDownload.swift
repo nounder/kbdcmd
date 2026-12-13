@@ -55,7 +55,7 @@ struct ModelArtifactDownload {
     configuration.urlCache = nil
     if allowsCurlFallback {
       configuration.timeoutIntervalForRequest = 6
-      configuration.timeoutIntervalForResource = 180
+      configuration.timeoutIntervalForResource = 900
     }
     let session = URLSession(configuration: configuration, delegate: downloads, delegateQueue: nil)
     defer { session.invalidateAndCancel() }
@@ -68,7 +68,7 @@ struct ModelArtifactDownload {
       let target = try file.location(in: staging)
       try ParakeetModelCache.createDirectory(target.deletingLastPathComponent())
       if !reuse || !ParakeetModelCache.copyVerified(file, from: destination, into: target) {
-        let url = baseURL.appendingPathComponent(file.path)
+        let url = try file.location(in: baseURL)
         var downloaded: URL?
         if !useCurl {
           do {
@@ -85,8 +85,10 @@ struct ModelArtifactDownload {
         if let downloaded {
           try manager.moveItem(at: downloaded, to: target)
         } else {
-          let bytes = try await ModelCurlTransfer().download(url, byteSize: file.byteSize)
-          try bytes.write(to: target, options: .withoutOverwriting)
+          try await ModelCurlTransfer().download(url, to: target,
+            completedBytes: completedBytes, fileBytes: file.byteSize, totalBytes: totalBytes) { percent in
+            report(.downloading(percent, file: file.path))
+          }
         }
       }
       try manager.setAttributes([.posixPermissions: 0o400], ofItemAtPath: target.path)
@@ -238,27 +240,47 @@ private final class ModelCurlTransfer: @unchecked Sendable {
   private var process: Process?
   private var cancelled = false
 
-  func download(_ url: URL, byteSize: Int) async throws -> Data {
-    // Redirect responses can be larger than a small final file. The pipe
-    // cap below bounds the actual model output to its manifest size.
+  func download(
+    _ url: URL, to target: URL, completedBytes: Int, fileBytes: Int, totalBytes: Int,
+    report: @escaping @Sendable (Int) -> Void
+  ) async throws {
+    // Stream large weights directly into private staging. Small files may
+    // have redirect responses larger than the requested file itself.
     let arguments = ["-q", "--fail", "--silent", "--show-error", "--location",
       "--proto", "=https", "--proto-redir", "=https", "--max-redirs", "6",
-      "--connect-timeout", "8", "--max-time", "120", "--max-filesize", String(max(byteSize, 16_384)),
-      url.absoluteString]
-    return try await withTaskCancellationHandler {
+      "--connect-timeout", "8", "--max-time", "900", "--max-filesize", String(max(fileBytes, 16_384)),
+      "--output", target.path, url.absoluteString]
+    try await withTaskCancellationHandler {
       try Task.checkCancellation()
-      let output = try await Task.detached(priority: .utility) {
+      // A single set of weights can account for almost the entire transfer.
+      let progress = Task(priority: .utility) {
+        var last = downloadPercent(completedBytes, of: totalBytes)
+        guard downloadPercent(completedBytes + fileBytes, of: totalBytes) > last else { return }
+        while (try? await Task.sleep(for: .milliseconds(200))) != nil {
+          var entry = stat()
+          guard lstat(target.path, &entry) == 0 else { continue }
+          let bytes = min(fileBytes, Int(entry.st_size))
+          let percent = downloadPercent(completedBytes + bytes, of: totalBytes)
+          if percent > last {
+            last = percent
+            report(percent)
+          }
+        }
+      }
+      let transfer = await Task.detached(priority: .utility) {
         try Subprocess.run(executable: "/usr/bin/curl", arguments: arguments, input: nil,
-          outputLimit: byteSize, onStart: self.started)
-      }.value
+          outputLimit: 4096, onStart: self.started)
+      }.result
+      progress.cancel()
+      await progress.value
       try Task.checkCancellation()
+      let output = try transfer.get()
       guard output.status == 0 else {
         throw DictationError.downloadFailed("curl exited with code \(output.status) while downloading a model")
       }
-      guard output.stdout.count == byteSize else {
+      guard try target.resourceValues(forKeys: [.fileSizeKey]).fileSize == fileBytes else {
         throw DictationError.modelIntegrityFailed("unexpected model download size")
       }
-      return output.stdout
     } onCancel: {
       let process = self.lock.withLock {
         self.cancelled = true

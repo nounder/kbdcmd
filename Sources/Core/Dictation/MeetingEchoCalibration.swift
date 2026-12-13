@@ -59,7 +59,7 @@ public enum MeetingEchoCalibration {
   public static func assessFilters(
     quiet: MeetingAudioWindow, speaking: MeetingAudioWindow, tail: MeetingAudioWindow,
     report: MeetingEchoDiagnostics.Report, overlapPrompt: String, tailPrompt: String,
-    precision: ParakeetEncoderPrecision, preferredDelaySamples: Int? = nil
+    selection: SpeechSelection, preferredDelaySamples: Int? = nil
   ) async -> FilterAssessment {
     do {
       try Task.checkCancellation()
@@ -84,7 +84,7 @@ public enum MeetingEchoCalibration {
         overlapPrompt: overlapPrompt, tailPrompt: tailPrompt)
       {
         let delay = delayHint(preferredDelaySamples, matching: measured?.delay)
-        words = try? await test.compare(precision: precision, neuralFilter: filter, preferredDelaySamples: delay)
+        words = try? await test.compare(selection: selection, neuralFilter: filter, preferredDelaySamples: delay)
       }
       try Task.checkCancellation()
       return FilterAssessment(acoustic: acoustic, transcript: words)

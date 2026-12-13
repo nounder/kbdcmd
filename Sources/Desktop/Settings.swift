@@ -127,6 +127,14 @@ class SettingsStore: ObservableObject {
     didSet { DictationSettings.insertMode = dictationInsertMode }
   }
 
+  @Published var smartSpacing = DictationSettings.smartSpacing {
+    didSet { DictationSettings.smartSpacing = smartSpacing }
+  }
+
+  @Published var smartCapitalization = DictationSettings.smartCapitalization {
+    didSet { DictationSettings.smartCapitalization = smartCapitalization }
+  }
+
   @Published var microphoneUID: String {
     didSet { DictationSettings.microphoneUID = microphoneUID.isEmpty ? nil : microphoneUID }
   }
@@ -224,38 +232,23 @@ class SettingsStore: ObservableObject {
   }
 }
 
+enum ModelOperation {
+  case download, load, unload, delete
+}
+
 struct SettingsView: View {
   private static let documentWidth: CGFloat = 640
 
   private enum ManagedModel: Equatable {
-    case dictation
+    case speech(SpeechModel)
     case meeting(MeetingOptionalModel)
 
     var title: String {
       switch self {
-      case .dictation: return "NVIDIA Parakeet TDT v3"
+      case .speech(let model): return model.displayName
       case .meeting(let model): return model.displayName
       }
     }
-
-    var detail: String {
-      switch self {
-      case .dictation: return "Offline dictation in 25 languages."
-      case .meeting(.neuralEcho): return "Reduces echo from your speakers."
-      case .meeting(.speakerDiarization): return "Numbers speakers in the selected app."
-      }
-    }
-
-    func downloadSizeBytes(precision: ParakeetEncoderPrecision) -> Int {
-      switch self {
-      case .dictation: return ModelDownloader.downloadSizeBytes(precision: precision)
-      case .meeting(let model): return model.downloadSizeBytes
-      }
-    }
-  }
-
-  private enum ModelOperation {
-    case download, load, unload, delete
   }
 
   private let meeting: MeetingTranscription
@@ -274,6 +267,16 @@ struct SettingsView: View {
   @Environment(\.colorScheme) private var colorScheme
   @ObservedObject private var settings = SettingsStore.shared
   @ObservedObject private var modelStatus = DictationModelStatus.shared
+  @ObservedObject private var ultraStatus = DictationModelStatus.forModel(.parakeetUltra)
+  @ObservedObject private var nanoStatus = DictationModelStatus.forModel(.cohereNano)
+  @ObservedObject private var appleStatus = DictationModelStatus.forModel(.apple)
+  @AppStorage(SpeechUse.dictation.modelKey) private var dictationModel = SpeechModel.parakeetV3
+  @AppStorage(SpeechUse.liveTranscribe.modelKey) private var liveModel = SpeechModel.parakeetV3
+  @AppStorage(SpeechUse.dictation.languageKey) private var dictationLanguage = ""
+  @AppStorage(SpeechUse.liveTranscribe.languageKey) private var liveLanguage = ""
+  @ViewState private var appleLanguages: AppleSpeechLanguages?
+  @ViewState private var installingLanguage: String?
+  @ViewState private var echoTestIsRunning = false
   @ObservedObject private var meetingModelStatus = MeetingModelStatus.shared
   @AppStorage(DictationSettings.encoderPrecisionKey) private var encoderPrecision = ParakeetEncoderPrecision.int8
   @AppStorage(MeetingTranscriptPreferences.neuralEchoKey) private var neuralEcho = false
@@ -331,7 +334,10 @@ struct SettingsView: View {
     .onChange(of: settings.dictationEnabled) { _, enabled in
       if !enabled { shortcutRecorder.stop() }
     }
-    .onChange(of: encoderPrecision) { modelStatus.refresh() }
+    .onChange(of: encoderPrecision) { refreshSpeechModels() }
+    .onReceive(meeting.echoTest.$phase) { echoTestIsRunning = $0 != .idle }
+    .onChange(of: dictationModel) { old, _ in prepareSpeechModel(.dictation, replacing: old) }
+    .onChange(of: liveModel) { old, _ in prepareSpeechModel(.liveTranscribe, replacing: old) }
     .onChange(of: section) { _, selected in
       if selected != .dictation { shortcutRecorder.stop() }
     }
@@ -340,6 +346,9 @@ struct SettingsView: View {
     }
     .onChange(of: destination, initial: true) { previous, current in
       visitedDestinations.insert(current)
+      if current == .liveTranscript, meetingPhase == .idle {
+        prepareSpeechModel(.liveTranscribe)
+      }
       if previous == .archive && current != .archive { archiveNavigation = UUID() }
       if current == .settings {
         refreshSettingsStatus()
@@ -365,8 +374,12 @@ struct SettingsView: View {
 
   private func refreshSettingsStatus() {
     loginItem.refresh()
-    modelStatus.refresh()
+    refreshSpeechModels()
     meetingModelStatus.refresh()
+    // Let the row and its popover share one inventory before Options opens.
+    if installingLanguage == nil, AppleSpeechLanguages.isAvailable {
+      Task { appleLanguages = await AppleSpeechLanguages.current() }
+    }
   }
 
   private var windowNavigation: some View {
@@ -556,12 +569,13 @@ struct SettingsView: View {
   }
 
   private func settingsSection(for destination: SettingsSection) -> some View {
-    VStack(alignment: .leading, spacing: 16) {
+    VStack(alignment: .leading, spacing: destination == .speechModels ? 6 : 16) {
       WorkspaceDocumentStyle.sectionHeading(Text(destination.title))
       VStack(alignment: .leading, spacing: 20) {
         switch destination {
         case .general: generalSettings
         case .shortcuts: shortcutSettings
+        case .speechModels: speechModelSettings
         case .dictation: dictationSettings
         case .meetingTranscript: meetingTranscriptSettings
         }
@@ -621,6 +635,119 @@ struct SettingsView: View {
         isOn: $settings.includeOtherSpacesWindows
       )
       .disabled(true)
+    }
+  }
+
+  private func speechStatus(_ model: SpeechModel) -> DictationModelStatus {
+    switch model {
+    case .parakeetV3: return modelStatus
+    case .parakeetUltra: return ultraStatus
+    case .cohereNano: return nanoStatus
+    case .apple: return appleStatus
+    }
+  }
+
+  private func refreshSpeechModels() {
+    modelStatus.refresh()
+    ultraStatus.refresh()
+    nanoStatus.refresh()
+  }
+
+  private var speechModelSettings: some View {
+    let dictationLocked = speechStatus(dictationModel).isDictating
+    let liveLocked = meetingOptionsLocked || echoTestIsRunning
+    let appleOptions = AppleSpeechOptions(
+      languages: appleLanguages,
+      dictation: dictationModel == .apple ? .init(language: $dictationLanguage, locked: dictationLocked) : nil,
+      live: liveModel == .apple ? .init(language: $liveLanguage, locked: liveLocked) : nil,
+      installing: installingLanguage, install: installLanguage)
+    return VStack(alignment: .leading, spacing: 12) {
+      Text(speechModelHint(appleNeedsSetup: appleOptions.needsSetup))
+        .font(.subheadline)
+        .foregroundStyle(palette.secondaryText)
+        .padding(.leading, WorkspaceDocumentStyle.cardContentInset)
+
+      VStack(spacing: 0) {
+        Grid(horizontalSpacing: 12, verticalSpacing: 0) {
+          SpeechModelRow.header(dictationLocked: dictationLocked, liveLocked: liveLocked)
+            .foregroundStyle(palette.secondaryText)
+          ForEach(SpeechModel.allCases) { model in
+            rowDivider.gridCellUnsizedAxes(.horizontal)
+            SpeechModelRow(
+              model: model, status: speechStatus(model), precision: encoderPrecision,
+              dictation: $dictationModel, live: $liveModel,
+              dictationLocked: dictationLocked, liveLocked: liveLocked,
+              appleOptions: appleOptions
+            ) { operation in
+              runModelOperation(operation, for: .speech(model))
+            }
+          }
+        }
+        rowDivider
+        modelUnloadRow("Unload idle models", selection: $settings.modelUnloadDelay)
+      }
+      .background(palette.insetFill, in: RoundedRectangle(cornerRadius: 12))
+    }
+  }
+
+  private func speechModelHint(appleNeedsSetup: Bool) -> String {
+    if meetingOptionsLocked {
+      return "Live Transcribe is using \(liveModel.displayName). Stop the meeting to change its model."
+    }
+    if echoTestIsRunning {
+      return "Finish the echo test to change the Live Transcribe model."
+    }
+    if speechStatus(dictationModel).isDictating {
+      return "Finish dictating to change the Dictation model."
+    }
+    if let reason = dictationModel.unavailableReason ?? liveModel.unavailableReason {
+      return "\(reason) Choose another model."
+    }
+    let missing = [dictationModel, liveModel].contains {
+      $0 != .apple && speechStatus($0).state == .notDownloaded
+    }
+    if missing {
+      return "Download the selected model before recording, or choose an available model."
+    }
+    if appleNeedsSetup {
+      return "Open Options for Apple Speech Analyzer to choose or download a language."
+    }
+    return "Choose one model per column. Both features can use the same model."
+  }
+
+  private func installLanguage(_ identifier: String) {
+    installingLanguage = identifier
+    Task {
+      defer { installingLanguage = nil }
+      do {
+        try await AppleSpeechLanguages.install(identifier)
+      } catch {
+        modelOperationError = error.localizedDescription
+      }
+      appleLanguages = await AppleSpeechLanguages.current()
+    }
+  }
+
+  private func prepareSpeechModel(_ use: SpeechUse, replacing previous: SpeechModel? = nil) {
+    let selection = use.selection()
+    let options = use == .liveTranscribe ? meetingBenchmarkOptions : nil
+    Task {
+      let transcriber = ParakeetTranscriber.shared
+      if let previous, previous != dictationModel && previous != liveModel {
+        await transcriber.unloadIfIdle(previous)
+      }
+      guard use.selection() == selection, use == .liveTranscribe || settings.dictationEnabled else { return }
+      // Let the user choose an Apple language before preparing it.
+      if previous != nil && selection.model == .apple { return }
+      do {
+        try await transcriber.preload(selection, meetingOptions: options)
+        if selection.model != dictationModel && selection.model != liveModel {
+          await transcriber.unloadIfIdle(selection.model)
+        }
+      } catch {
+        // A preflight on tab entry is optional. Start reports setup errors.
+        if previous != nil, use.selection() == selection { modelOperationError = error.localizedDescription }
+      }
     }
   }
 
@@ -689,23 +816,25 @@ struct SettingsView: View {
       }
       .disabled(!settings.dictationEnabled && !settings.dateSnippetsEnabled)
       rowDivider
+      toggleRow("Smart spacing", detail: "Add missing spaces between dictated text and the words around it.",
+        isOn: $settings.smartSpacing)
+        .disabled(!settings.dictationEnabled)
+      rowDivider
+      toggleRow("Smart capitalization", detail: "Adjust the first letter to fit the sentence at the cursor.",
+        isOn: $settings.smartCapitalization)
+        .disabled(!settings.dictationEnabled)
+      rowDivider
       toggleRow("Format numbers, dates, and times", detail: "For example, “ten thirty a m” becomes “10:30 AM”.", isOn: $settings.inverseTextNormalization)
         .disabled(!settings.dictationEnabled)
-    }
-
-    settingsGroup("Speech model") {
-      modelRow(.dictation)
-      rowDivider
-      modelUnloadRow(
-        "Unload model", selection: $settings.modelUnloadDelay,
-        enabled: settings.dictationEnabled && canSetModelUnloadDelay)
     }
 
     settingsGroup("Custom vocabulary") {
       VStack(alignment: .leading, spacing: 8) {
         rowLabel(
           "Hotwords",
-          detail: "Help dictation recognize words it often gets wrong, such as “Kbdcmd” or a teammate’s name. Enter one word or phrase per line."
+          detail: dictationModel.isParakeet || liveModel.isParakeet
+            ? "Parakeet uses these words in dictation or live transcripts. Enter one word or phrase per line."
+            : "Select a Parakeet model under Speech models to use custom vocabulary."
         )
         TextEditor(text: $settings.hotwordsText)
           .focused($hotwordsFocused)
@@ -750,6 +879,7 @@ struct SettingsView: View {
       .padding(.horizontal, WorkspaceDocumentStyle.cardContentInset)
       .padding(.vertical, 10)
     }
+    .disabled(!dictationModel.isParakeet && !liveModel.isParakeet)
   }
 
   private var launchAtLoginRow: some View {
@@ -865,11 +995,6 @@ struct SettingsView: View {
     }
   }
 
-  private var canSetModelUnloadDelay: Bool {
-    let state = modelStatus.state
-    return state != .notDownloaded && !state.isDownloading && state != .deleting
-  }
-
   private var shortcutBehaviorDescription: String {
     switch settings.shortcutBehavior {
     case .auto:
@@ -898,7 +1023,7 @@ struct SettingsView: View {
           ? "Stop the transcript to change this setting"
           : "Applies to the next transcript that includes the microphone")
       rowDivider
-      modelRow(.meeting(.neuralEcho))
+      meetingModelRow(.neuralEcho)
       rowDivider
       meetingModelUnloadRow(.neuralEcho)
     }
@@ -908,14 +1033,20 @@ struct SettingsView: View {
         .disabled(meetingOptionsLocked)
         .help(meetingOptionsLocked ? "Stop the transcript to change this setting" : "Applies to the next transcript")
       rowDivider
-      modelRow(.meeting(.speakerDiarization))
+      meetingModelRow(.speakerDiarization)
       rowDivider
       meetingModelUnloadRow(.speakerDiarization)
     }
 
-    settingsGroup("Processing") {
-      MeetingModelPerformanceSettings(meeting: meeting, workload: .init(
-        precision: encoderPrecision, options: meetingBenchmarkOptions))
+    if liveModel.isParakeet {
+      settingsGroup("Processing") {
+        MeetingModelPerformanceSettings(meeting: meeting, workload: .init(
+          precision: encoderPrecision, options: meetingBenchmarkOptions, model: liveModel),
+          speechModelsBusy: SpeechModel.allCases.contains {
+            speechStatus($0).isInUse || speechStatus($0).state.isBusy
+          })
+          .id(liveModel)
+      }
     }
   }
 
@@ -926,24 +1057,15 @@ struct SettingsView: View {
     return options
   }
 
-  private func modelRow(_ model: ManagedModel) -> some View {
-    let state: ModelLifecycleState
-    let inUse: Bool
-    let files: ModelFileAvailability
-    switch model {
-    case .dictation:
-      state = modelStatus.state
-      inUse = modelStatus.isInUse
-      files = modelStatus.fileAvailability(for: encoderPrecision)
-    case .meeting(let optionalModel):
-      state = meetingModelStatus.state(for: optionalModel)
-      inUse = meetingModelStatus.isInUse(optionalModel)
-      files = meetingModelStatus.fileAvailability(for: optionalModel)
-    }
-    let hasModelFiles = files != .missing
-    let downloadBytes = model.downloadSizeBytes(precision: encoderPrecision)
-    let size = ByteCountFormatter.string(fromByteCount: Int64(downloadBytes), countStyle: .file)
-    return settingRow(model.title, detail: "\(model.detail) \(size) download.") {
+  private func meetingModelRow(_ optionalModel: MeetingOptionalModel) -> some View {
+    let model = ManagedModel.meeting(optionalModel)
+    let state = meetingModelStatus.state(for: optionalModel)
+    let inUse = meetingModelStatus.isInUse(optionalModel)
+    let hasModelFiles = meetingModelStatus.fileAvailability(for: optionalModel) != .missing
+    let detail = optionalModel == .neuralEcho
+      ? "Reduces echo from your speakers." : "Numbers speakers in the selected app."
+    let size = ByteCountFormatter.string(fromByteCount: Int64(optionalModel.downloadSizeBytes), countStyle: .file)
+    return settingRow(model.title, detail: "\(detail) \(size) download.") {
       HStack(spacing: 8) {
         modelStatusControls(model, state: state, inUse: inUse, hasModelFiles: hasModelFiles)
         if hasModelFiles || state == .loaded {
@@ -981,7 +1103,7 @@ struct SettingsView: View {
     case .notLoaded:
       modelStatusLabel(state.displayLabel)
       Button("Load") { runModelOperation(.load, for: model) }
-        .disabled(inUse || (model == .dictation && !settings.dictationEnabled))
+        .disabled(inUse)
         .accessibilityLabel("Load \(model.title)")
     case .loaded:
       HStack(spacing: 6) {
@@ -1035,17 +1157,15 @@ struct SettingsView: View {
       let precision = DictationSettings.encoderPrecision
       do {
         switch (model, operation) {
-        case (.dictation, .download):
-          try await ModelDownloader.shared.download(precision: precision)
-          fallthrough
-        case (.dictation, .load):
-          guard settings.dictationEnabled else { return }
-          try await transcriber.prepare(precision: precision)
-          try await transcriber.warmUp()
-        case (.dictation, .unload):
-          await transcriber.unloadIfIdle()
-        case (.dictation, .delete):
-          try await ModelDownloader.shared.deleteModels()
+        case (.speech(let model), .download), (.speech(let model), .load):
+          let selection = SpeechSelection(model: model, precision: precision)
+          if operation == .download { try await ModelDownloader.shared.download(selection) }
+          try await transcriber.prepare(selection)
+          try await transcriber.warmUp(selection)
+        case (.speech(let model), .unload):
+          await transcriber.unloadIfIdle(model)
+        case (.speech(let model), .delete):
+          try await ModelDownloader.shared.deleteModels(SpeechSelection(model: model, precision: precision))
         case (.meeting(let optionalModel), .download):
           let enabled = optionalModel == .neuralEcho ? neuralEcho : speakerLabels
           if enabled {
@@ -1080,8 +1200,8 @@ struct SettingsView: View {
   }
 }
 
-private extension View {
-  func settingsMenu() -> some View {
+extension View {
+  func settingsMenu(width: CGFloat? = 150) -> some View {
     Group {
       #if compiler(>=6.2)
       if #available(macOS 26, *) {
@@ -1095,10 +1215,10 @@ private extension View {
     }
     .labelsHidden()
     .pickerStyle(.menu)
-    .frame(width: 150, alignment: .trailing)
+    .frame(width: width, alignment: .trailing)
   }
 
-  func workspacePageVisible(_ visible: Bool) -> some View {
+  fileprivate func workspacePageVisible(_ visible: Bool) -> some View {
     opacity(visible ? 1 : 0)
       .allowsHitTesting(visible)
       .accessibilityHidden(!visible)

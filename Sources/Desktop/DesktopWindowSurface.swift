@@ -5,7 +5,7 @@ enum WorkspaceDocumentStyle {
   static let sectionHeaderHeight: CGFloat = 28
 
   static var rowDivider: some View {
-    WorkspaceDivider().padding(.leading, cardContentInset)
+    WorkspaceDivider(isRow: true).padding(.leading, cardContentInset)
   }
 
   static func sectionHeading(_ title: Text) -> some View {
@@ -27,22 +27,16 @@ enum WorkspaceDocumentStyle {
 struct DesktopWindowPalette {
   let colorScheme: ColorScheme
 
-  var opaqueFill: Color {
-    colorScheme == .dark
-      ? Color(nsColor: .windowBackgroundColor)
-      : Color(red: 0.97, green: 0.98, blue: 0.995)
+  var background: Color {
+    Color(nsColor: colorScheme == .dark ? .windowBackgroundColor : .controlBackgroundColor)
   }
 
   var insetFill: Color {
-    colorScheme == .dark
-      ? Color.primary.opacity(0.045)
-      : Color(red: 0.86, green: 0.90, blue: 0.95).opacity(0.44)
+    Color.primary.opacity(colorScheme == .dark ? 0.045 : 0.035)
   }
 
   var secondaryText: Color {
-    colorScheme == .dark
-      ? Color.primary.opacity(0.72)
-      : Color(red: 0.28, green: 0.33, blue: 0.41)
+    Color.primary.opacity(colorScheme == .dark ? 0.72 : 0.73)
   }
 
   var destructiveText: Color {
@@ -51,9 +45,7 @@ struct DesktopWindowPalette {
       : Color(red: 0.70, green: 0.12, blue: 0.15)
   }
 
-  var separator: Color {
-    colorScheme == .dark ? Color(nsColor: .separatorColor) : Color.primary.opacity(0.14)
-  }
+  static let separator = Color(nsColor: .separatorColor)
 }
 
 struct WorkspaceStatusMessage: View {
@@ -74,15 +66,45 @@ struct WorkspaceStatusMessage: View {
 }
 
 struct WorkspaceDivider: View {
+  var isRow = false
   @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.colorSchemeContrast) private var contrast
   @Environment(\.displayScale) private var displayScale
 
   var body: some View {
     Rectangle()
-      .fill(DesktopWindowPalette(colorScheme: colorScheme).separator)
+      .fill(DesktopWindowPalette.separator)
+      .opacity(isRow && colorScheme == .light && contrast == .standard ? 0.5 : 1)
       .frame(height: 1 / displayScale)
       .allowsHitTesting(false)
       .accessibilityHidden(true)
+  }
+}
+
+struct WorkspaceOptionsButton<Content: View>: View {
+  @Binding var isPresented: Bool
+  @ViewBuilder var content: () -> Content
+
+  var body: some View {
+    Button {
+      isPresented.toggle()
+    } label: {
+      HStack(spacing: 5) {
+        Text("Options")
+        Image(systemName: "chevron.down")
+          .font(.caption2.weight(.semibold))
+          .accessibilityHidden(true)
+      }
+    }
+    .fixedSize(horizontal: true, vertical: false)
+    .popover(isPresented: $isPresented, arrowEdge: .top) {
+      VStack(alignment: .leading, spacing: 10, content: content)
+        .font(.body)
+        .toggleStyle(.switch)
+        .controlSize(.regular)
+        .padding(12)
+        .frame(width: 320)
+    }
   }
 }
 
@@ -93,7 +115,7 @@ struct WorkspaceFieldStyle: ViewModifier {
 
   func body(content: Content) -> some View {
     let palette = DesktopWindowPalette(colorScheme: colorScheme)
-    let border = contrast == .increased ? palette.secondaryText : palette.separator
+    let border = contrast == .increased ? palette.secondaryText : DesktopWindowPalette.separator
     let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
     content
       .background {
@@ -109,23 +131,8 @@ struct WorkspaceFieldStyle: ViewModifier {
 
 struct DesktopWindowSurface: View {
   @Environment(\.colorScheme) private var colorScheme
-  @Environment(\.colorSchemeContrast) private var contrast
-  @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-
-  private var tintOpacity: Double {
-    if colorScheme == .dark || reduceTransparency || contrast == .increased { return 1 }
-    return 0.89
-  }
 
   var body: some View {
-    let palette = DesktopWindowPalette(colorScheme: colorScheme)
-    let opacity = tintOpacity
-    if opacity == 1 {
-      Rectangle().fill(palette.opaqueFill)
-    } else {
-      Rectangle()
-        .fill(.ultraThinMaterial)
-        .overlay { palette.opaqueFill.opacity(opacity) }
-    }
+    DesktopWindowPalette(colorScheme: colorScheme).background
   }
 }

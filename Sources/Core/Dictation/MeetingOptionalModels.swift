@@ -10,7 +10,7 @@ public enum MeetingOptionalModel: String, CaseIterable, Identifiable, Sendable {
   public var displayName: String {
     switch self {
     case .neuralEcho: return "LocalVQE"
-    case .speakerDiarization: return "LS-EEND AMI"
+    case .speakerDiarization: return "pyannote Community-1"
     }
   }
 
@@ -67,7 +67,7 @@ public enum MeetingOptionalModel: String, CaseIterable, Identifiable, Sendable {
   private var manifest: MeetingModelManifest {
     switch self {
     case .neuralEcho: return .localVQE
-    case .speakerDiarization: return .lsEEND
+    case .speakerDiarization: return .community
     }
   }
 }
@@ -75,19 +75,24 @@ public enum MeetingOptionalModel: String, CaseIterable, Identifiable, Sendable {
 private struct MeetingModelManifest: Sendable {
   let repository: String
   let revision: String
-  let bundleName: String
-  let remoteSubdirectory: String
+  // A single compiled bundle (echo) or a directory of cooperating networks (labels).
+  let cacheName: String
+  let singleBundle: Bool
   let artifacts: [ModelArtifact]
 
   func cacheURL(in root: URL) -> URL {
-    root.appendingPathComponent("\(bundleName)-\(revision)", isDirectory: true)
+    root.appendingPathComponent("\(cacheName)-\(revision)", isDirectory: true)
+  }
+
+  func modelURL(in cache: URL) -> URL {
+    singleBundle ? cache.appendingPathComponent(cacheName, isDirectory: true) : cache
   }
 
   var download: ModelArtifactDownload {
-    let source = URL(string: "https://huggingface.co/\(repository)/resolve/\(revision)/\(remoteSubdirectory)")!
-    let files = artifacts.map { file in
-      ModelArtifact(path: "\(bundleName)/\(file.path)", byteSize: file.byteSize, sha256: file.sha256)
-    }
+    let source = URL(string: "https://huggingface.co/\(repository)/resolve/\(revision)/")!
+    let files = singleBundle ? artifacts.map { file in
+      ModelArtifact(path: "\(cacheName)/\(file.path)", byteSize: file.byteSize, sha256: file.sha256)
+    } : artifacts
     return ModelArtifactDownload(baseURL: source, files: files, allowsCurlFallback: true)
   }
 
@@ -95,8 +100,8 @@ private struct MeetingModelManifest: Sendable {
   static let localVQE = Self(
     repository: "FluidInference/localvqe-coreml",
     revision: "4205430781c240397073d6f7bf676fb4c732fc12",
-    bundleName: "localvqe-v1.3-4.8M-256ms.mlmodelc",
-    remoteSubdirectory: "",
+    cacheName: "localvqe-v1.3-4.8M-256ms.mlmodelc",
+    singleBundle: true,
     artifacts: [
       ModelArtifact(path: "analytics/coremldata.bin", byteSize: 243,
         sha256: "a0e97d957f54c9a144993bfbb9d3d8320def9de35a77844e20fbf0703fa461c6"),
@@ -108,22 +113,54 @@ private struct MeetingModelManifest: Sendable {
         sha256: "fc5f290cbfb497718d9d9568ee965c352bfe4663bab49b30a10e91f8fcfff826"),
     ])
 
-  static let lsEEND = Self(
-    repository: "FluidInference/ls-eend-coreml",
-    revision: "28ce1b1f8ef186729df63b3886fbaae7bc10c4a1",
-    bundleName: "ls_eend_ami_500ms.mlmodelc",
-    remoteSubdirectory: "optimized/ami/500ms/",
+  static let community = Self(
+    repository: "FluidInference/speaker-diarization-coreml",
+    revision: "7eab74f3463c736418d0eb10296261ae581146c9",
+    cacheName: "pyannote-community-1",
+    singleBundle: false,
     artifacts: [
-      ModelArtifact(path: "analytics/coremldata.bin", byteSize: 243,
-        sha256: "8c8d6032e92c8c43fe974f203d4a9041453e83932bbc133eaa00605afe3464b4"),
-      ModelArtifact(path: "coremldata.bin", byteSize: 1_395,
-        sha256: "984dbda533de03f37b496d41400be4fb0cad97233106f868482ef79302526a38"),
-      ModelArtifact(path: "metadata.json", byteSize: 6_999,
-        sha256: "11887907e88625e0281a328f159125399ddc794ac1e5af03e6ab03f8e4244a6e"),
-      ModelArtifact(path: "model.mil", byteSize: 239_859,
-        sha256: "ba9a781d47ce033c41ad334e76d985fc067d7b6c338182f6e6d16e9b4289626b"),
-      ModelArtifact(path: "weights/weight.bin", byteSize: 44_426_496,
-        sha256: "97952c32e939e275869cf202b0079b5563cf071ca90b2df10a123d1f56e702c5"),
+      ModelArtifact(path: "Embedding.mlmodelc/analytics/coremldata.bin", byteSize: 243,
+        sha256: "8d6706436639b53830b4dbe8aaf9c9a843f7f582d63e16f3cb8bb7c6ccd58682"),
+      ModelArtifact(path: "Embedding.mlmodelc/coremldata.bin", byteSize: 704,
+        sha256: "4a705bac27d151d9642f37609296042a15602a42253039e0921dc9e75da7e004"),
+      ModelArtifact(path: "Embedding.mlmodelc/metadata.json", byteSize: 2_818,
+        sha256: "1854371eb6b438fb8aeac96afb45c999af7902581c06afdfcd7ff3cb1ce66be5"),
+      ModelArtifact(path: "Embedding.mlmodelc/model.mil", byteSize: 78_432,
+        sha256: "22fa958aef72a561c21f874a07cbdcd30fdf40ee961c0bc2fb67c119273b46d3"),
+      ModelArtifact(path: "Embedding.mlmodelc/weights/weight.bin", byteSize: 13_412_288,
+        sha256: "99356b2985b8d43880a657024d941d450b38820451ccff903f76ed4e52d1868b"),
+      ModelArtifact(path: "FBank.mlmodelc/analytics/coremldata.bin", byteSize: 243,
+        sha256: "0e8bd3a8b82ac123580989f490e4d9245127c535857630b543311268accc3f0a"),
+      ModelArtifact(path: "FBank.mlmodelc/coremldata.bin", byteSize: 853,
+        sha256: "57ac436bb0671cbb5527a339134d695f752eb77f7a18966b93c6835335595759"),
+      ModelArtifact(path: "FBank.mlmodelc/metadata.json", byteSize: 3_409,
+        sha256: "2623785f5d186893b82d01e84aa33a7704ef763c3309e02055f22dc9d871ce9a"),
+      ModelArtifact(path: "FBank.mlmodelc/model.mil", byteSize: 15_667,
+        sha256: "27aaeb21569e81bdbe2eef87789f50a37cfea800039bd134448a9417de2f30ed"),
+      ModelArtifact(path: "FBank.mlmodelc/weights/weight.bin", byteSize: 1_776_896,
+        sha256: "9e83fdd3ea78064b078069e4d9141603c61c47a27fd19e7e3142ff7476f8db36"),
+      ModelArtifact(path: "PldaRho.mlmodelc/analytics/coremldata.bin", byteSize: 243,
+        sha256: "8940ea6044dbcbefa22da8cc41e0b485e1fb5ed89aecaf37c6e0c483a97ddcd7"),
+      ModelArtifact(path: "PldaRho.mlmodelc/coremldata.bin", byteSize: 763,
+        sha256: "4d9741477f721c79b09fcdfe455110c4b7d4272e2de3496bf1729d966d3ee418"),
+      ModelArtifact(path: "PldaRho.mlmodelc/metadata.json", byteSize: 2_749,
+        sha256: "b314cf25a93e46b4076883a6f5a2f8848b73c3851bd9d36074d067f35a1c7945"),
+      ModelArtifact(path: "PldaRho.mlmodelc/model.mil", byteSize: 7_613,
+        sha256: "83aee2e5310d19b5f202aea97d07a0e12102556d1b32ef3ed08b36f7f9725041"),
+      ModelArtifact(path: "PldaRho.mlmodelc/weights/weight.bin", byteSize: 200_192,
+        sha256: "80f7d229202636d372428c90596f11a91545f07da77259f07153aaf225914a36"),
+      ModelArtifact(path: "Segmentation.mlmodelc/analytics/coremldata.bin", byteSize: 243,
+        sha256: "64265f8e7ad41a5f68d630c15288c2499cca5892ad49e20096819cdeac004cdb"),
+      ModelArtifact(path: "Segmentation.mlmodelc/coremldata.bin", byteSize: 812,
+        sha256: "ea51481b8bd3e496ad3cf16f066ddaa37f20e8772eaac76b3393c28de20e06bc"),
+      ModelArtifact(path: "Segmentation.mlmodelc/metadata.json", byteSize: 3_410,
+        sha256: "88dbf0b07208fe142e1729c2b4c974ad3599fcb2ae5d5f18fce782b225384124"),
+      ModelArtifact(path: "Segmentation.mlmodelc/model.mil", byteSize: 43_063,
+        sha256: "d37e4ce30b406a6b34f765f769b9baed3178cc0c2b2e299c641daa43a052dd3f"),
+      ModelArtifact(path: "Segmentation.mlmodelc/weights/weight.bin", byteSize: 5_959_360,
+        sha256: "c3189a64946c75bc24fcb98afe89ad78c52bdbadfdf65e857fb1b81e2cc9fbb2"),
+      ModelArtifact(path: "plda-parameters.json", byteSize: 89_416,
+        sha256: "38ee28d4269c076cef254ee760bbd811f0738a92e0f01f9699ad372828c5de8f"),
     ])
 }
 
@@ -139,7 +176,7 @@ private actor MeetingOptionalModelStore {
     if lstat(cache.path, &entry) != 0, errno == ENOENT { return nil }
     try ParakeetModelCache.verify(at: cache, files: manifest.download.files)
     try Task.checkCancellation()
-    return cache.appendingPathComponent(manifest.bundleName, isDirectory: true)
+    return manifest.modelURL(in: cache)
   }
 
   func prepare(
@@ -147,7 +184,7 @@ private actor MeetingOptionalModelStore {
   ) async throws -> URL {
     try Task.checkCancellation()
     let cache = manifest.cacheURL(in: root)
-    let model = cache.appendingPathComponent(manifest.bundleName, isDirectory: true)
+    let model = manifest.modelURL(in: cache)
     guard preparing.insert(cache).inserted else {
       throw DictationError.downloadFailed("this meeting model is already being prepared")
     }

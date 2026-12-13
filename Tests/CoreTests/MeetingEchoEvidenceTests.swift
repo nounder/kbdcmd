@@ -3,6 +3,53 @@ import Testing
 @testable import Core
 
 struct MeetingEchoEvidenceTests {
+  @Test func skipsOnlyAttenuatedPlaybackAndKeepsShortInterruptions() {
+    let tracks = echoTracks()
+    let residual = tracks.audio.tracks[.microphone]!.map { $0 * 0.003 }
+    let echo = MeetingEchoEvidence(audio: tracks.audio, cleanedMicrophone: residual, preferredDelaySamples: nil)
+    #expect(echo.containsOnlyPlaybackResidue(through: residual.count))
+
+    // Twenty milliseconds of independent audio can hide inside a low window RMS.
+    let start = 2 * ParakeetConstants.sampleRate
+    let interrupted = echoTracks(localSpeech: start..<(start + 320))
+    let speech = MeetingEchoEvidence(audio: interrupted.audio, cleanedMicrophone: interrupted.cleaned,
+      preferredDelaySamples: nil)
+    #expect(!speech.containsOnlyPlaybackResidue(through: residual.count))
+    let unchanged = MeetingEchoEvidence(audio: tracks.audio, cleanedMicrophone: tracks.audio.tracks[.microphone]!,
+      preferredDelaySamples: nil)
+    #expect(!unchanged.containsOnlyPlaybackResidue(through: residual.count))
+
+    let other = window(playback: signal(count: residual.count, seed: 56), microphone: tracks.audio.tracks[.microphone]!)
+    let unknown = MeetingEchoEvidence(audio: other, cleanedMicrophone: residual, preferredDelaySamples: nil)
+    #expect(!unknown.containsOnlyPlaybackResidue(through: residual.count))
+  }
+
+  @Test func faintReplyDuringLoudPlaybackIsNotDiscarded() {
+    let tracks = echoTracks()
+    let loud = tracks.audio.tracks[.microphone]!
+    let start = 2 * ParakeetConstants.sampleRate
+    var voice = [Float](repeating: 0, count: loud.count)
+    let reply = signal(count: 320, seed: 17).map { $0 * 0.003 }
+    voice.replaceSubrange(start..<(start + reply.count), with: reply)
+    let audio = window(playback: tracks.audio.tracks[.call]!, microphone: zip(loud, voice).map(+))
+    let speech = MeetingEchoEvidence(audio: audio, cleanedMicrophone: voice, preferredDelaySamples: nil)
+    #expect(!speech.containsOnlyPlaybackResidue(through: voice.count))
+  }
+
+  @Test func laterSpeechDoesNotTriggerRecognitionOfEarlierEcho() {
+    let second = ParakeetConstants.sampleRate
+    let tracks = echoTracks(localSpeech: (3 * second)..<(4 * second))
+    let evidence = MeetingEchoEvidence(audio: tracks.audio, cleanedMicrophone: tracks.cleaned,
+      preferredDelaySamples: nil)
+    #expect(evidence.containsOnlyPlaybackResidue(through: 3 * second))
+    #expect(!evidence.containsOnlyPlaybackResidue(through: 4 * second))
+
+    let quietReply = tracks.cleaned.map { $0 * 0.08 }
+    let quiet = window(playback: [Float](repeating: 0, count: quietReply.count), microphone: quietReply)
+    let speech = MeetingEchoEvidence(audio: quiet, cleanedMicrophone: quietReply, preferredDelaySamples: nil)
+    #expect(!speech.containsOnlyPlaybackResidue(through: quietReply.count))
+  }
+
   @Test func removesQuietEchoEvenWhenTheRecognizedWordsDiffer() {
     let tracks = echoTracks()
     let playback = line(.call, ["Playback", "from", "the", "meeting"], at: 22)

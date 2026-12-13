@@ -34,17 +34,12 @@ struct ParakeetModels {
   private let snapshot: ParakeetModelCache.LoadSnapshot
 
   static func load(
-    from directory: URL, precision: ParakeetEncoderPrecision,
-    policy: ModelHardwareBenchmark.Policy = .standard, onVerified: () -> Void
+    snapshot: ParakeetModelCache.LoadSnapshot, precision: ParakeetEncoderPrecision,
+    policy: ModelHardwareBenchmark.Policy
   ) throws -> ParakeetModels {
-    let snapshot = try ParakeetModelCache.LoadSnapshot(
-      cache: directory, files: ParakeetModelManifest.files(for: precision),
-      key: "\(ParakeetModelManifest.revision)-\(precision.rawValue)")
     guard let vocabularyData = snapshot.vocabularyData else {
       throw DictationError.modelIntegrityFailed("missing vocabulary in the manifest")
     }
-    onVerified()
-
     let preprocessorConfig = MLModelConfiguration()
     preprocessorConfig.computeUnits = policy.computeUnits(default: .cpuOnly)
     let speechConfig = MLModelConfiguration()

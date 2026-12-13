@@ -7,7 +7,7 @@ struct MeetingTranscriptRefinementTests {
   private let boundary = 10 * ParakeetConstants.sampleRate
   private let frame = ParakeetConstants.samplesPerEncoderFrame
 
-  @Test func deletesAJoinDuplicateWhenBothPassesAgree() throws {
+  @Test func deletesAJoinDuplicateWhenBothPassesAgree() async throws {
     let source = MeetingAudioSource.call
     let left = line(["send", "the", "results", "to"], endingAt: boundary, speaker: 1)
     let right = line(["to", "the", "manager."], startingAt: boundary, speaker: 1)
@@ -15,7 +15,7 @@ struct MeetingTranscriptRefinementTests {
     let secondPass = line(["the", "manager."], startingAt: boundary + frame, speaker: 1)
     var windows: [Range<Int>] = []
 
-    let result = try MeetingTranscriptRefinement.refine([left, right], boundaries: [boundary, 2 * boundary],
+    let result = try await MeetingTranscriptRefinement.refine([left, right], boundaries: [boundary, 2 * boundary],
       read: { readSource, range in
         #expect(readSource == source)
         windows.append(range)
@@ -33,7 +33,7 @@ struct MeetingTranscriptRefinementTests {
     #expect(windows.allSatisfy { $0.count <= ParakeetConstants.maxModelSamples })
   }
 
-  @Test func refinesAJoinInTheRetainedPortionOfALongMeeting() throws {
+  @Test func refinesAJoinInTheRetainedPortionOfALongMeeting() async throws {
     let rate = ParakeetConstants.sampleRate
     let limit = MeetingRefinementAudio.maximumSamples
     let seam = limit - 4 * rate
@@ -49,7 +49,7 @@ struct MeetingTranscriptRefinementTests {
     let corrected = line(["the", "manager."], startingAt: seam + frame)
     var windows: [Range<Int>] = []
 
-    let result = try MeetingTranscriptRefinement.refine([left, right, later], boundaries: audio.boundaries(),
+    let result = try await MeetingTranscriptRefinement.refine([left, right, later], boundaries: audio.boundaries(),
       read: { source, range in
         windows.append(range)
         return try audio.read(source: source, range: range)
@@ -61,12 +61,12 @@ struct MeetingTranscriptRefinementTests {
     #expect(result.last == later)
   }
 
-  @Test func repairsOneWordWithTimedAnchorsAndPreservesPunctuationAndSpeaker() throws {
+  @Test func repairsOneWordWithTimedAnchorsAndPreservesPunctuationAndSpeaker() async throws {
     let left = line(["open", "the", "model", "seem,"], endingAt: boundary, speaker: 2)
     let right = line(["before", "the", "next", "test."], startingAt: boundary, speaker: 2)
     let correction = line(["open", "the", "model", "seam"], endingAt: boundary, speaker: 2)
 
-    let result = try MeetingTranscriptRefinement.refine([left, right], boundaries: [boundary, 2 * boundary],
+    let result = try await MeetingTranscriptRefinement.refine([left, right], boundaries: [boundary, 2 * boundary],
       read: { _, range in self.voiced(range) }, decode: { _, _, _ in [correction, right] }, normalize: identity)
 
     #expect(result[0].text == "open the model seam,")
@@ -78,29 +78,29 @@ struct MeetingTranscriptRefinementTests {
     #expect(result[1] == right)
   }
 
-  @Test func keepsGenuineRepeatedRepliesAndGuardedWords() throws {
+  @Test func keepsGenuineRepeatedRepliesAndGuardedWords() async throws {
     let left = line(["my", "answer", "is", "yes."], endingAt: boundary)
     let right = line(["Yes,", "this", "works."], startingAt: boundary)
     let hypothesisRight = line(["this", "works."], startingAt: boundary + frame)
 
-    let repeated = try MeetingTranscriptRefinement.refine([left, right], boundaries: [boundary, 2 * boundary],
+    let repeated = try await MeetingTranscriptRefinement.refine([left, right], boundaries: [boundary, 2 * boundary],
       read: { _, range in self.voiced(range) }, decode: { _, _, _ in [left, hypothesisRight] }, normalize: identity)
     #expect(repeated == [left, right])
 
     let numbered = line(["keep", "the", "value", "13"], endingAt: boundary)
     let hypothesis = line(["keep", "the", "value", "30"], endingAt: boundary)
-    let preserved = try MeetingTranscriptRefinement.refine([numbered, right], boundaries: [boundary, 2 * boundary],
+    let preserved = try await MeetingTranscriptRefinement.refine([numbered, right], boundaries: [boundary, 2 * boundary],
       read: { _, range in self.voiced(range) }, decode: { _, _, _ in [hypothesis, right] }, normalize: identity)
     #expect(preserved == [numbered, right])
   }
 
-  @Test func disagreementOrMisalignedWordsLeaveTheTranscriptUnchanged() throws {
+  @Test func disagreementOrMisalignedWordsLeaveTheTranscriptUnchanged() async throws {
     let left = line(["open", "the", "audio", "seem"], endingAt: boundary)
     let right = line(["before", "the", "next", "test."], startingAt: boundary)
     let correction = line(["open", "the", "audio", "seam"], endingAt: boundary)
     var decoded = 0
 
-    let disagreement = try MeetingTranscriptRefinement.refine([left, right], boundaries: [boundary, 2 * boundary],
+    let disagreement = try await MeetingTranscriptRefinement.refine([left, right], boundaries: [boundary, 2 * boundary],
       read: { _, range in self.voiced(range) }, decode: { _, _, _ in
         decoded += 1
         return decoded == 1 ? [correction, right] : [left, right]
@@ -109,12 +109,12 @@ struct MeetingTranscriptRefinementTests {
     #expect(disagreement == [left, right])
 
     let shifted = line(["open", "the", "audio", "seam"], endingAt: boundary - 9 * frame)
-    let misaligned = try MeetingTranscriptRefinement.refine([left, right], boundaries: [boundary, 2 * boundary],
+    let misaligned = try await MeetingTranscriptRefinement.refine([left, right], boundaries: [boundary, 2 * boundary],
       read: { _, range in self.voiced(range) }, decode: { _, _, _ in [shifted, right] }, normalize: identity)
     #expect(misaligned == [left, right])
   }
 
-  @Test func keepsNumbersProducedByTextNormalization() throws {
+  @Test func keepsNumbersProducedByTextNormalization() async throws {
     func normalize(_ text: String) -> String {
       text.replacingOccurrences(of: "thirteen", with: "13")
         .replacingOccurrences(of: "thirty", with: "30")
@@ -126,19 +126,19 @@ struct MeetingTranscriptRefinementTests {
       timedWords: spoken.timedWords)
     let corrected = line(["leave", "it", "at", "thirty"], endingAt: boundary)
     let right = line(["before", "the", "next", "test."], startingAt: boundary)
-    let result = try MeetingTranscriptRefinement.refine([formatted, right], boundaries: [boundary, 2 * boundary],
+    let result = try await MeetingTranscriptRefinement.refine([formatted, right], boundaries: [boundary, 2 * boundary],
       read: { _, range in self.voiced(range) }, decode: { _, _, _ in [corrected, right] }, normalize: normalize)
     #expect(result == [formatted, right])
   }
 
-  @Test func skipsQuietPausesAndUnknownOrDifferentSources() throws {
+  @Test func skipsQuietPausesAndUnknownOrDifferentSources() async throws {
     let left = line(["open", "the", "audio", "file"], endingAt: boundary, speaker: 1)
     let matching = line(["before", "the", "next", "test."], startingAt: boundary, speaker: 1)
     let otherSpeaker = line(["before", "the", "next", "test."], startingAt: boundary, speaker: 2)
     let microphone = line(["before", "the", "next", "test."], startingAt: boundary, source: .microphone)
 
     for original in [[left, matching], [left, otherSpeaker], [left, microphone]] {
-      let result = try MeetingTranscriptRefinement.refine(original, boundaries: [boundary, 2 * boundary],
+      let result = try await MeetingTranscriptRefinement.refine(original, boundaries: [boundary, 2 * boundary],
         read: { _, range in Array(repeating: 0, count: range.count) },
         decode: { _, _, _ in
           Issue.record("A quiet pause or unmatched turn should not be decoded.")

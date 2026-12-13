@@ -5,7 +5,7 @@ import Testing
 @testable import Core
 
 struct MeetingQualityReplayAudioTests {
-  @Test func feedsAlignedTracksWithGapPauseAndStop() throws {
+  @Test func feedsAlignedTracksWithGapPauseAndStop() async throws {
     let directory = try makeDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     let frames = 35_200
@@ -18,7 +18,7 @@ struct MeetingQualityReplayAudioTests {
     var drains: [Int] = []
     var finalDrains: [Int] = []
     var pauseCount = 0
-    let result = try audio.run { window, finishing, final in
+    let result = try await audio.run { window, finishing, final in
       if finishing { drains.append(window.endSample) }
       else { previews.append(window.endSample) }
       if final { finalDrains.append(window.endSample) }
@@ -47,14 +47,14 @@ struct MeetingQualityReplayAudioTests {
     #expect(result.coverage["microphone"]?.missingSamples == 3_200)
   }
 
-  @Test func leadingGapKeepsTheFileClockAndOnlyReportsCommittedTurns() throws {
+  @Test func leadingGapKeepsTheFileClockAndOnlyReportsCommittedTurns() async throws {
     let directory = try makeDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     let microphone = try writeTrack("mic", in: directory, frames: 22_400, sample: 1)
     let audio = try MeetingQualityReplayAudio(playback: nil, microphone: microphone, pauses: [],
       gaps: [.init(source: "microphone", start: 0, end: 0.3)])
 
-    let result = try audio.run { window, finishing, _ in
+    let result = try await audio.run { window, finishing, _ in
       #expect(window.captureStartSample == 4_800)
       #expect(window.tracks[.call] == nil)
       let line = MeetingTranscriptLine(source: .microphone, text: finishing ? "Final" : "Preview",
@@ -76,7 +76,7 @@ struct MeetingQualityReplayAudioTests {
     #expect(result.coverage["microphone"]?.rmsDBFS == 0)
   }
 
-  @Test func resolvesSpeakerRevisionsOnStopWithNoLastAudioWindow() throws {
+  @Test func resolvesSpeakerRevisionsOnStopWithNoLastAudioWindow() async throws {
     let directory = try makeDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     let playback = try writeTrack("playback", in: directory, frames: 22_400, sample: 0.25)
@@ -85,7 +85,7 @@ struct MeetingQualityReplayAudioTests {
     let chunkID = UUID()
     var pending: MeetingTranscriptLine?
 
-    let result = try audio.run { window, finishing, _ in
+    let result = try await audio.run { window, finishing, _ in
       guard finishing else { return MeetingTranscriptUpdate(lines: [], consumedFrames: 0) }
       var line = MeetingTranscriptLine(
         source: .call, text: "Hello", encoderFrame: 5, lastEncoderFrame: 5,
@@ -110,7 +110,7 @@ struct MeetingQualityReplayAudioTests {
     #expect(result.speakerCoverage.revisions == 1)
   }
 
-  @Test func rejectsUnalignedInputsAndOverlappingGaps() throws {
+  @Test func rejectsUnalignedInputsAndOverlappingGaps() async throws {
     let directory = try makeDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     let playback = try writeTrack("playback", in: directory, frames: 16_000, sample: 0)

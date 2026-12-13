@@ -8,11 +8,18 @@ public actor ModelHardwareBenchmark {
   public struct Workload: Codable, Equatable, Sendable {
     public let precision: ParakeetEncoderPrecision
     private let optionBits: UInt8
+    // Older v3 profiles have no model field.
+    private let model: SpeechModel?
+
+    public var selection: SpeechSelection {
+      SpeechSelection(model: model ?? .parakeetV3, precision: precision)
+    }
 
     public var options: MeetingProcessingOptions { MeetingProcessingOptions(rawValue: optionBits) }
 
-    public init(precision: ParakeetEncoderPrecision, options: MeetingProcessingOptions) {
-      self.precision = precision
+    public init(precision: ParakeetEncoderPrecision, options: MeetingProcessingOptions, model: SpeechModel = .parakeetV3) {
+      self.model = model == .parakeetV3 ? nil : model
+      self.precision = model == .parakeetV3 ? precision : .int8
       optionBits = options.intersection([.neuralEcho, .speakerLabels]).rawValue
     }
 
@@ -26,7 +33,8 @@ public actor ModelHardwareBenchmark {
     }
 
     fileprivate var storageKey: String {
-      "meetingTranscript.hardwareBenchmark.\(precision.rawValue).\(optionBits)"
+      let base = "meetingTranscript.hardwareBenchmark.\(precision.rawValue).\(optionBits)"
+      return model.map { base + "." + $0.rawValue } ?? base
     }
   }
 
@@ -145,7 +153,10 @@ public actor ModelHardwareBenchmark {
     _ workload: Workload, audio: MeetingAudioWindow, progress: @Sendable (Policy) -> Void
   ) async throws -> Result {
     try await requireIdle()
-    guard ModelDownloader.modelsPresent(precision: workload.precision) else {
+    guard workload.selection.model.isParakeet else {
+      throw DictationError.processingFailed("Compute settings can only be tested with Parakeet.")
+    }
+    guard ModelDownloader.modelsPresent(workload.selection) else {
       throw DictationError.modelsMissing("Download the selected speech model in Settings before testing.")
     }
     var optionalURLs: [MeetingOptionalModel: URL] = [:]
@@ -187,8 +198,7 @@ public actor ModelHardwareBenchmark {
   ) async throws -> (measurement: Measurement, words: [Word]) {
     try await requireIdle()
     let started = ContinuousClock.now
-    let models = try ParakeetModels.load(
-      from: ModelDownloader.modelsDirectory(), precision: workload.precision, policy: policy, onVerified: {})
+    let models = try await SpeechEngine.load(workload.selection, policy: policy)
     var optionals: [MeetingOptionalModel: MeetingModelLifecycle.LoadedModel] = [:]
     for model in workload.optionalModels {
       try Task.checkCancellation()
@@ -275,7 +285,7 @@ fileprivate struct ModelHardwareFingerprint: Codable, Equatable, Sendable {
 
   static func current(for workload: ModelHardwareBenchmark.Workload) -> Self {
     Self(schema: 1, operatingSystem: ProcessInfo.processInfo.operatingSystemVersionString, hardware: hardwareModel,
-      parakeetRevision: ParakeetModelManifest.revision,
+      parakeetRevision: workload.selection.package?.revision ?? "",
       optionalRevisions: Dictionary(uniqueKeysWithValues: workload.optionalModels.map { ($0.rawValue, $0.revision) }))
   }
 

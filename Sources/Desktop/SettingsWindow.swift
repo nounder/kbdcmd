@@ -20,6 +20,7 @@ enum WorkspaceDestination: CaseIterable, Hashable {
 enum SettingsSection: String, CaseIterable, Identifiable {
   case general
   case shortcuts
+  case speechModels
   case dictation
   case meetingTranscript
 
@@ -29,6 +30,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     switch self {
     case .general: "General"
     case .shortcuts: "Shortcuts"
+    case .speechModels: "Speech models"
     case .dictation: "Dictation"
     case .meetingTranscript: "Live Transcription"
     }

@@ -4,6 +4,275 @@ import Testing
 @testable import Core
 
 struct TextInserterTests {
+  @MainActor @Test(arguments: DictationSettings.InsertMode.allCases)
+  func consecutiveDictationsAreSeparatedExactlyOnce(_ mode: DictationSettings.InsertMode) throws {
+    let (view, pasteboard, field) = nativeField()
+    defer { pasteboard.releaseGlobally() }
+    for text in ["Testing now.", "Testing again."] {
+      #expect(try TextInserter.insert(text, to: field, mode: mode, using: pasteboard,
+        secureInputEnabled: { false }, formatting: .init(smartSpacing: true, smartCapitalization: true)))
+    }
+    #expect(view.string == "Testing now. Testing again.")
+    if mode == .type { #expect(pasteboard.string(forType: .string) == nil) }
+  }
+
+  @MainActor
+  private func nativeField() -> (NSTextView, NSPasteboard, TextInserter.Destination) {
+    let pasteboard = NSPasteboard.withUniqueName()
+    let view = NSTextView(frame: NSRect(x: 0, y: 0, width: 400, height: 80))
+    view.isRichText = false
+    let field = TextInserter.Destination(
+      isFocused: { true }, isNonSecure: { true },
+      sendPaste: { try #require(view.readSelection(from: pasteboard, type: .string)) },
+      replaceSelection: { text in view.setAccessibilitySelectedText(text); return true },
+      selectedRange: { view.accessibilitySelectedTextRange() },
+      characterCount: { view.accessibilityNumberOfCharacters() },
+      read: { view.accessibilityString(for: $0) })
+    return (view, pasteboard, field)
+  }
+
+  @MainActor @Test(arguments: DictationSettings.InsertMode.allCases)
+  func spacingUsesBothEdgesOfTheSelection(_ mode: DictationSettings.InsertMode) throws {
+    let (view, pasteboard, field) = nativeField()
+    defer { pasteboard.releaseGlobally() }
+    let examples = [
+      ("Hello", "", "world", "friend", "Hello friend world"),
+      ("", "", "Hello", "Hi there", "Hi there Hello"),
+      ("Hello", " OLD ", "world", "friend", "Hello friend world"),
+      ("🎤 Zażółć", " 🙂 ", "jaźń.", "gęślą", "🎤 Zażółć gęślą jaźń."),
+      ("Hello ", "", " world", "friend", "Hello friend world"),
+      ("Next\n", "", "\nEnd", "step", "Next\nstep\nEnd"),
+      ("Hello", "", "!", "world", "Hello world!"),
+      ("Hello", "", "", ", everyone", "Hello, everyone"),
+      ("(", "", ")", "test", "(test)"),
+      ("[", "", "]", "tekst", "[tekst]"),
+      ("東京", "", "です", "駅", "東京駅です"),
+      ("汉", "", "語", "ABC", "汉ABC語"),
+      ("서울", "", "역", "중앙", "서울중앙역"),
+    ]
+    for (before, selected, after, dictation, expected) in examples {
+      view.string = before + selected + after
+      view.setSelectedRange(NSRange(location: before.utf16.count, length: selected.utf16.count))
+      #expect(try TextInserter.insert(dictation, to: field, mode: mode, using: pasteboard,
+        secureInputEnabled: { false }, formatting: .init(smartSpacing: true, smartCapitalization: false)))
+      #expect(view.string == expected)
+    }
+  }
+
+  @MainActor @Test(arguments: DictationSettings.InsertMode.allCases)
+  func capitalizationFollowsSentenceContextIndependentlyOfSpacing(_ mode: DictationSettings.InsertMode) throws {
+    let (view, pasteboard, field) = nativeField()
+    defer { pasteboard.releaseGlobally() }
+    let examples = [
+      ("I went to the", "Store today", "I went to the store today"),
+      ("It works.", "then we ship", "It works. Then we ship"),
+      ("Naprawdę?", "świetnie!", "Naprawdę? Świetnie!"),
+      ("Możemy ", "Zacząć pracę.", "Możemy zacząć pracę."),
+      ("Dobrze…  ", "już czas.", "Dobrze…  Już czas."),
+      ("Yes!” ", "ok", "Yes!” Ok"),
+      ("", "now", "Now"),
+      ("On the next line\n", "another thought", "On the next line\nAnother thought"),
+      ("- ", "first item", "- First item"),
+      ("Things\n  • ", "one", "Things\n  • One"),
+      ("\n2) ", "two", "\n2) Two"),
+      ("We have ", "NASA and the ISS.", "We have NASA and the ISS."),
+      ("", "iPhone", "iPhone"),
+      ("Here ", "I am.", "Here I am."),
+      ("Then ", "I’ll go.", "Then I’ll go."),
+    ]
+    for (before, dictated, expected) in examples {
+      view.string = before
+      view.setSelectedRange(NSRange(location: before.utf16.count, length: 0))
+      #expect(try TextInserter.insert(dictated, to: field, mode: mode, using: pasteboard,
+        secureInputEnabled: { false }, formatting: .init(smartSpacing: true, smartCapitalization: true)))
+      #expect(view.string == expected)
+    }
+
+    for (spacing, capitalization, expected) in [
+      (false, false, "Done.next"), (false, true, "Done.Next"),
+      (true, false, "Done. next"), (true, true, "Done. Next"),
+    ] {
+      view.string = "Done."
+      view.setSelectedRange(NSRange(location: 5, length: 0))
+      #expect(try TextInserter.insert("next", to: field, mode: mode, using: pasteboard,
+        secureInputEnabled: { false }, formatting: .init(smartSpacing: spacing, smartCapitalization: capitalization)))
+      #expect(view.string == expected)
+    }
+  }
+
+  @Test func smartInsertionPreferencesAreIndependentAndEnabledByDefault() {
+    let defaults = UserDefaults.standard
+    let keys = ["dictation.smartSpacing", "dictation.smartCapitalization"]
+    let saved = keys.map { defaults.object(forKey: $0) }
+    defer { for (key, value) in zip(keys, saved) { defaults.set(value, forKey: key) } }
+    for key in keys { defaults.removeObject(forKey: key) }
+
+    #expect(DictationSettings.smartSpacing)
+    #expect(DictationSettings.smartCapitalization)
+    DictationSettings.smartSpacing = false
+    #expect(!DictationSettings.smartSpacing)
+    #expect(DictationSettings.smartCapitalization)
+    DictationSettings.smartCapitalization = false
+    DictationSettings.smartSpacing = true
+    #expect(DictationSettings.smartSpacing)
+    #expect(!DictationSettings.smartCapitalization)
+  }
+
+  @MainActor @Test(arguments: DictationSettings.InsertMode.allCases)
+  func capitalizationProtectsCustomVocabularyAndIdentifiers(_ mode: DictationSettings.InsertMode) throws {
+    let (view, pasteboard, field) = nativeField()
+    defer { pasteboard.releaseGlobally() }
+    let format = DictationFormatting(smartSpacing: true, smartCapitalization: true, hotwords: ["Kbdcmd", "Jan Nowak"])
+    for text in [
+      "Kbdcmd works.", "Jan Nowak today.", "macOS", "Xcode16", "WWDC", "I'm ready.",
+      "J. K. Rowling", "U.S. regulations", "O’Reilly", "O'Reilly",
+    ] {
+      view.string = "Try "
+      view.setSelectedRange(NSRange(location: 4, length: 0))
+      #expect(try TextInserter.insert(text, to: field, mode: mode, using: pasteboard,
+        secureInputEnabled: { false }, formatting: format))
+      #expect(view.string == "Try " + text)
+    }
+  }
+
+  @MainActor @Test(arguments: DictationSettings.InsertMode.allCases)
+  func fieldsWithoutReadableContextSeparateConsecutiveDictations(_ mode: DictationSettings.InsertMode) throws {
+    let pasteboard = NSPasteboard.withUniqueName()
+    defer { pasteboard.releaseGlobally() }
+    var inserted = ""
+    let field = TextInserter.Destination(isFocused: { true }, isNonSecure: { true },
+      sendPaste: { inserted += try #require(pasteboard.string(forType: .string)) },
+      replaceSelection: { inserted += $0; return true })
+    for (spacing, capitalization, expected) in [
+      (false, false, "testing.now."), (false, true, "Testing.Now."),
+      (true, false, "testing. now. "), (true, true, "Testing. Now. "),
+    ] {
+      inserted = ""
+      for text in ["testing.", "now."] {
+        #expect(try TextInserter.insert(text, to: field, mode: mode, using: pasteboard,
+          secureInputEnabled: { false }, formatting: .init(smartSpacing: spacing, smartCapitalization: capitalization)))
+      }
+      #expect(inserted == expected)
+    }
+    inserted = ""
+    for text in ["hello ", "東京", "駅"] {
+      #expect(try TextInserter.insert(text, to: field, mode: mode, using: pasteboard,
+        secureInputEnabled: { false }, formatting: .init(smartSpacing: true, smartCapitalization: true)))
+    }
+    #expect(inserted == "Hello 東京駅")
+  }
+
+  @MainActor @Test(arguments: DictationSettings.InsertMode.allCases)
+  func literalInsertionAndSnippetsNeverReadContext(_ mode: DictationSettings.InsertMode) throws {
+    let pasteboard = NSPasteboard.withUniqueName()
+    defer { pasteboard.releaseGlobally() }
+    var inserted = ""
+    let field = TextInserter.Destination(isFocused: { true }, isNonSecure: { true },
+      sendPaste: { inserted = try #require(pasteboard.string(forType: .string)) },
+      deleteBackward: { true }, selectTrigger: { $0 == "tdf" },
+      replaceSelection: { inserted = $0; return true },
+      selectedRange: { Issue.record("Unexpected context request"); return nil })
+    #expect(try TextInserter.insert("lowercase", to: field, mode: mode, using: pasteboard,
+      secureInputEnabled: { false }, formatting: .init(smartSpacing: false, smartCapitalization: false)))
+    #expect(inserted == "lowercase")
+    #expect(try TextInserter.insert("2026-12-13", to: field, mode: mode, using: pasteboard,
+      secureInputEnabled: { false }, formatting: .init(smartSpacing: true, smartCapitalization: true),
+      replacing: "tdf"))
+    #expect(inserted == "2026-12-13")
+  }
+
+  @MainActor @Test(arguments: DictationSettings.InsertMode.allCases)
+  func cursorOffsetsAloneDoNotProveThatAFieldExposesItsText(_ mode: DictationSettings.InsertMode) throws {
+    let pasteboard = NSPasteboard.withUniqueName()
+    defer { pasteboard.releaseGlobally() }
+    var value = ""
+    let field = TextInserter.Destination(isFocused: { true }, isNonSecure: { true },
+      sendPaste: { value += try #require(pasteboard.string(forType: .string)) },
+      replaceSelection: { value += $0; return true },
+      selectedRange: { NSRange(location: value.utf16.count, length: 0) },
+      characterCount: { value.utf16.count }, read: { _ in nil })
+    for text in ["testing now.", "testing again."] {
+      #expect(try TextInserter.insert(text, to: field, mode: mode, using: pasteboard,
+        secureInputEnabled: { false }, formatting: .init(smartSpacing: true, smartCapitalization: true)))
+    }
+    #expect(value == "Testing now. Testing again. ")
+  }
+
+  @MainActor @Test(arguments: DictationSettings.InsertMode.allCases)
+  func partialContextUsesEachReadableSideOfTheCaret(_ mode: DictationSettings.InsertMode) throws {
+    let pasteboard = NSPasteboard.withUniqueName()
+    defer { pasteboard.releaseGlobally() }
+    let prefix = "I went to the"
+    let caret = NSRange(location: prefix.utf16.count, length: 0)
+    for (left, right, expected) in [(prefix, nil, " store today "), (nil, "!", "Store today")] {
+      var inserted = ""
+      let field = TextInserter.Destination(isFocused: { true }, isNonSecure: { true },
+        sendPaste: { inserted = try #require(pasteboard.string(forType: .string)) },
+        replaceSelection: { inserted = $0; return true }, selectedRange: { caret },
+        characterCount: { caret.location + 1 }, read: { $0.location == 0 ? left : right })
+      #expect(try TextInserter.insert("Store today", to: field, mode: mode, using: pasteboard,
+        secureInputEnabled: { false }, formatting: .init(smartSpacing: true, smartCapitalization: true)))
+      #expect(inserted == expected)
+    }
+  }
+
+  @MainActor @Test func pasteDoesNotOverwriteANewerCopyDuringContextLookup() throws {
+    let pasteboard = NSPasteboard.withUniqueName()
+    defer { pasteboard.releaseGlobally() }
+    let field = TextInserter.Destination(isFocused: { true }, isNonSecure: { true },
+      sendPaste: { Issue.record("Pasted after another copy") },
+      selectedRange: { NSRange(location: 5, length: 0) }, characterCount: { 5 },
+      read: { _ in
+        pasteboard.clearContents()
+        pasteboard.setString("other text", forType: .string)
+        return "Hello"
+      })
+    let inserted = try TextInserter.insert("World", to: field, mode: .paste, using: pasteboard,
+      secureInputEnabled: { false }, formatting: .init(smartSpacing: true, smartCapitalization: true))
+    #expect(!inserted)
+    #expect(pasteboard.string(forType: .string) == "other text")
+  }
+
+  @MainActor @Test func usesOnlyShortUnselectedRangesEvenWhenTheFieldOmitsItsLength() throws {
+    let before = String(repeating: "text ", count: 100) + "Hello"
+    let selection = NSRange(location: before.utf16.count, length: 10_000)
+    let value = before + String(repeating: "a", count: selection.length) + "world" as NSString
+    var inserted = ""
+    let field = TextInserter.Destination(isFocused: { true }, isNonSecure: { true },
+      replaceSelection: { inserted = $0; return true }, selectedRange: { selection },
+      read: { range in
+        #expect(range.length <= 64)
+        #expect(NSIntersectionRange(range, selection).length == 0)
+        guard range.upperBound <= value.length else { return nil }
+        return value.substring(with: range)
+      })
+    #expect(try TextInserter.insert("Friend", to: field, mode: .type, using: nil,
+      secureInputEnabled: { false }, formatting: .init(smartSpacing: true, smartCapitalization: true)))
+    #expect(inserted == " friend ")
+  }
+
+  @MainActor @Test(arguments: DictationSettings.InsertMode.allCases)
+  func smartInsertionCancelsIfTheFieldChangesDuringTheRead(_ mode: DictationSettings.InsertMode) throws {
+    let pasteboard = NSPasteboard.withUniqueName()
+    defer { pasteboard.releaseGlobally() }
+    let original = pasteboard.changeCount
+    for moveCaret in [true, false] {
+      var selected = NSRange(location: 5, length: 0)
+      var safe = true
+      let field = TextInserter.Destination(isFocused: { true }, isNonSecure: { safe },
+        sendPaste: { Issue.record("Pasted into a changed field") },
+        replaceSelection: { _ in Issue.record("Replaced a changed selection"); return true },
+        selectedRange: { selected }, characterCount: { 5 },
+        read: { _ in
+          if moveCaret { selected.location = 2 } else { safe = false }
+          return "Hello"
+        })
+      #expect(try !TextInserter.insert("test", to: field, mode: mode, using: pasteboard,
+        secureInputEnabled: { false }, formatting: .init(smartSpacing: true, smartCapitalization: true)))
+      #expect(pasteboard.changeCount == original)
+    }
+  }
+
   @Test(arguments: ["tdf", "tds"])
   func directInsertionSelectsOnlyTheTriggerBeforeTheCaret(_ trigger: String) {
     let field = "📆 " + trigger + " next" as NSString
@@ -25,7 +294,7 @@ struct TextInserterTests {
     let pasteboard = NSPasteboard.withUniqueName()
     defer { pasteboard.releaseGlobally() }
     var deletions = 0
-    let destination = TextInserter.PasteDestination(
+    let destination = TextInserter.Destination(
       isFocused: { true }, isNonSecure: { true },
       sendPaste: { Issue.record("Pasted another app’s clipboard contents") },
       deleteBackward: {
@@ -33,16 +302,16 @@ struct TextInserterTests {
         pasteboard.clearContents()
         return pasteboard.setString("other text", forType: .string)
       })
-    let inserted = try TextInserter.paste(
-      "2026-12-11", to: destination, using: pasteboard, secureInputEnabled: { false }, replacing: "tdf")
+    let inserted = try TextInserter.insert(
+      "2026-12-11", to: destination, mode: .paste, using: pasteboard, secureInputEnabled: { false }, replacing: "tdf")
     #expect(!inserted)
     #expect(deletions == 1)
     #expect(pasteboard.string(forType: .string) == "other text")
   }
 
-  @Test func directInsertionRequiresAFocusedField() throws {
-    #expect(try !TextInserter.insertDirectly("sample", into: nil, secureInputEnabled: { false }))
-    #expect(try TextInserter.insertDirectly("", into: nil))
+  @MainActor @Test func directInsertionRequiresAFocusedField() throws {
+    #expect(try !TextInserter.insert("sample", into: nil, mode: .type, secureInputEnabled: { false }))
+    #expect(try TextInserter.insert("", into: nil, mode: .type))
   }
 
   @Test func secureFieldsSurfaceAnInsertionError() throws {
@@ -59,16 +328,16 @@ struct TextInserterTests {
     #expect(try TextInserter.isNonSecureField(subrole: "AXSearchField", status: .success))
   }
 
-  @Test func secureKeyboardInputBlocksDirectInsertion() throws {
+  @MainActor @Test func secureKeyboardInputBlocksDirectInsertion() throws {
     #expect(throws: TextInserter.InsertionError.secureInput) {
-      try TextInserter.insertDirectly("sample transcript", into: nil, secureInputEnabled: { true })
+      try TextInserter.insert("sample transcript", into: nil, mode: .type, secureInputEnabled: { true })
     }
   }
 
-  @Test func directInsertionRejectsAChangedFrontmostApp() throws {
+  @MainActor @Test func directInsertionRejectsAChangedFrontmostApp() throws {
     let placeholder = AXUIElementCreateSystemWide()
     let target = TextInserter.Target(processID: .max, window: placeholder, element: placeholder)
-    #expect(try !TextInserter.insertDirectly("sample transcript", into: target, secureInputEnabled: { false }))
+    #expect(try !TextInserter.insert("sample transcript", into: target, mode: .type, secureInputEnabled: { false }))
   }
 
   @MainActor @Test func secureKeyboardInputBlocksClipboardInsertion() throws {
@@ -78,7 +347,7 @@ struct TextInserterTests {
     let changeCount = pasteboard.changeCount
 
     #expect(throws: TextInserter.InsertionError.secureInput) {
-      try TextInserter.paste("sample transcript", into: nil, using: pasteboard, secureInputEnabled: { true })
+      try TextInserter.insert("sample transcript", into: nil, mode: .paste, using: pasteboard, secureInputEnabled: { true })
     }
     #expect(pasteboard.changeCount == changeCount)
     #expect(pasteboard.string(forType: .string) == "existing text")
@@ -88,12 +357,12 @@ struct TextInserterTests {
     let pasteboard = NSPasteboard.withUniqueName()
     defer { pasteboard.releaseGlobally() }
     var payloadAtPaste: String?
-    let destination = TextInserter.PasteDestination(
+    let destination = TextInserter.Destination(
       isFocused: { true },
       isNonSecure: { try TextInserter.isNonSecureField(subrole: nil, status: .noValue) },
       sendPaste: { payloadAtPaste = pasteboard.string(forType: .string) })
 
-    #expect(try TextInserter.paste("sample transcript", to: destination, using: pasteboard, secureInputEnabled: { false }))
+    #expect(try TextInserter.insert("sample transcript", to: destination, mode: .paste, using: pasteboard, secureInputEnabled: { false }))
     #expect(payloadAtPaste == "sample transcript")
   }
 
@@ -102,12 +371,12 @@ struct TextInserterTests {
     defer { pasteboard.releaseGlobally() }
     try #require(pasteboard.setString("existing text", forType: .string))
     let changeCount = pasteboard.changeCount
-    let destination = TextInserter.PasteDestination(
+    let destination = TextInserter.Destination(
       isFocused: { true },
       isNonSecure: { try TextInserter.isNonSecureField(subrole: nil, status: .cannotComplete) },
       sendPaste: { Issue.record("Paste was emitted despite the failed Accessibility request") })
 
-    #expect(try !TextInserter.paste("sample transcript", to: destination, using: pasteboard, secureInputEnabled: { false }))
+    #expect(try !TextInserter.insert("sample transcript", to: destination, mode: .paste, using: pasteboard, secureInputEnabled: { false }))
     #expect(pasteboard.changeCount == changeCount)
     #expect(pasteboard.string(forType: .string) == "existing text")
   }
@@ -133,12 +402,12 @@ struct TextInserterTests {
     try #require(pasteboard.writeObjects([item]))
     let changeCount = pasteboard.changeCount
 
-    let destination = TextInserter.PasteDestination(
+    let destination = TextInserter.Destination(
       isFocused: { true },
       isNonSecure: { true },
       sendPaste: { Issue.record("Paste was sent with a protected clipboard item") })
     #expect(throws: TextInserter.InsertionError.protectedClipboard) {
-      try TextInserter.paste("sample transcript", to: destination, using: pasteboard, secureInputEnabled: { false })
+      try TextInserter.insert("sample transcript", to: destination, mode: .paste, using: pasteboard, secureInputEnabled: { false })
     }
     #expect(pasteboard.changeCount == changeCount)
     #expect(pasteboard.string(forType: .string) == "dummy password")
@@ -148,13 +417,13 @@ struct TextInserterTests {
     let pasteboard = NSPasteboard.withUniqueName()
     defer { pasteboard.releaseGlobally() }
     var pasted: [String] = []
-    let destination = TextInserter.PasteDestination(
+    let destination = TextInserter.Destination(
       isFocused: { true },
       isNonSecure: { true },
       sendPaste: { pasted.append(pasteboard.string(forType: .string) ?? "") })
 
-    #expect(try TextInserter.paste("first transcript", to: destination, using: pasteboard, secureInputEnabled: { false }))
-    #expect(try TextInserter.paste("second transcript", to: destination, using: pasteboard, secureInputEnabled: { false }))
+    #expect(try TextInserter.insert("first transcript", to: destination, mode: .paste, using: pasteboard, secureInputEnabled: { false }))
+    #expect(try TextInserter.insert("second transcript", to: destination, mode: .paste, using: pasteboard, secureInputEnabled: { false }))
     #expect(pasted == ["first transcript", "second transcript"])
   }
 
@@ -166,9 +435,9 @@ struct TextInserterTests {
     let placeholder = AXUIElementCreateSystemWide()
     let target = TextInserter.Target(processID: .max, window: placeholder, element: placeholder)
 
-    #expect(try !TextInserter.insertDirectly("sample transcript", into: target, secureInputEnabled: { false }))
-    #expect(try !TextInserter.paste("sample transcript", into: target, using: pasteboard, secureInputEnabled: { false }))
-    #expect(try !TextInserter.paste("sample transcript", into: nil, using: pasteboard, secureInputEnabled: { false }))
+    #expect(try !TextInserter.insert("sample transcript", into: target, mode: .type, secureInputEnabled: { false }))
+    #expect(try !TextInserter.insert("sample transcript", into: target, mode: .paste, using: pasteboard, secureInputEnabled: { false }))
+    #expect(try !TextInserter.insert("sample transcript", into: nil, mode: .paste, using: pasteboard, secureInputEnabled: { false }))
     #expect(pasteboard.changeCount == changeCount)
     #expect(pasteboard.string(forType: .string) == "existing text")
   }

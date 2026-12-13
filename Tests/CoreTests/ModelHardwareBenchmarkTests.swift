@@ -76,6 +76,13 @@ struct ModelHardwareBenchmarkTests {
     #expect(ModelHardwareProfileStore.result(for: both, defaults: defaults) == nil)
     #expect(ModelHardwareProfileStore.result(for: labels, defaults: defaults) == nil)
 
+    let ultra = ModelHardwareBenchmark.Workload(precision: .int4, options: .neuralEcho, model: .parakeetUltra)
+    #expect(ultra.precision == .int8)
+    #expect(ModelHardwareProfileStore.result(for: ultra, defaults: defaults) == nil)
+    let testedUltra = ModelHardwareBenchmark.Result(workload: ultra, measurements: measurements)
+    try ModelHardwareProfileStore.save(testedUltra, defaults: defaults)
+    #expect(ModelHardwareProfileStore.result(for: ultra, defaults: defaults) == testedUltra)
+    #expect(ModelHardwareProfileStore.result(for: echo, defaults: defaults) == testedEcho)
     try ModelHardwareProfileStore.save(testedLabels, defaults: defaults)
     ModelHardwareProfileStore.reset(echo, defaults: defaults)
     #expect(ModelHardwareProfileStore.result(for: echo, defaults: defaults) == nil)

@@ -24,6 +24,8 @@ struct ParakeetModelCacheTests {
       }
     }
     #expect(await ModelDownloader.fileAvailability(precision: .int8, in: directory) == .incomplete)
+    try Data(String(repeating: "0", count: 40).utf8).write(to: directory.appendingPathComponent(".complete-int8"))
+    #expect(await ModelDownloader.fileAvailability(precision: .int8, in: directory) == .incomplete)
     try Data(ParakeetModelManifest.revision.utf8).write(to: directory.appendingPathComponent(".complete-int8"))
     #expect(await ModelDownloader.fileAvailability(precision: .int8, in: directory) == .ready)
     #expect(await ModelDownloader.fileAvailability(precision: .int4, in: directory) == .incomplete)

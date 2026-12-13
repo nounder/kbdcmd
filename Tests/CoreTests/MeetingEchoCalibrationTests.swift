@@ -66,7 +66,7 @@ struct MeetingEchoCalibrationTests {
     let interruptedTail = missing(.microphone, in: tail, range: rate..<3 * rate / 2)
 
     let assessment = await MeetingEchoCalibration.assessFilters(quiet: quiet, speaking: speaking, tail: interruptedTail,
-      report: MeetingEchoDiagnostics.analyze(quiet), overlapPrompt: "Blue folder", tailPrompt: "Red folder", precision: .int8)
+      report: MeetingEchoDiagnostics.analyze(quiet), overlapPrompt: "Blue folder", tailPrompt: "Red folder", selection: SpeechSelection(model: .parakeetV3))
 
     #expect(assessment.acoustic == .declined(.incompleteAudio))
     #expect(assessment.selectedStrategy == nil)

@@ -35,6 +35,19 @@ struct ModelArtifactDownloadTests {
     #expect(try FileManager.default.contentsOfDirectory(atPath: root.path) == ["model"])
   }
 
+  @Test func artifactPathsStayUnderThePinnedRevision() async throws {
+    let root = try makeTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let file = ModelArtifact(path: "../other-revision/file", byteSize: artifact.byteSize, sha256: artifact.sha256)
+    let download = ModelArtifactDownload(baseURL: Reply.exact.url, files: [file])
+    await #expect(throws: DictationError.self) {
+      try await download.stage(for: root.appendingPathComponent("model"), configuration: fixtureConfiguration()) { _ in
+        Issue.record("A source folder escaped the pinned revision")
+      }
+    }
+    #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty)
+  }
+
   @Test(arguments: Reply.rejected)
   func invalidResponseLeavesPreviouslyVerifiedCacheIntact(_ reply: Reply) async throws {
     let root = try makeTemporaryDirectory()

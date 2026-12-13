@@ -4,9 +4,10 @@ import SwiftUI
 struct MeetingModelPerformanceSettings: View {
   let meeting: MeetingTranscription
   let workload: ModelHardwareBenchmark.Workload
+  let speechModelsBusy: Bool
 
   @Environment(\.colorScheme) private var colorScheme
-  @ObservedObject private var dictationStatus = DictationModelStatus.shared
+  @ObservedObject private var speechStatus: DictationModelStatus
   @ObservedObject private var meetingModelStatus = MeetingModelStatus.shared
   @ViewState private var meetingIsIdle: Bool
   @ViewState private var echoTestIsRunning: Bool
@@ -18,9 +19,11 @@ struct MeetingModelPerformanceSettings: View {
   @ViewState private var isResetting = false
   @ViewState private var error: String?
 
-  init(meeting: MeetingTranscription, workload: ModelHardwareBenchmark.Workload) {
+  init(meeting: MeetingTranscription, workload: ModelHardwareBenchmark.Workload, speechModelsBusy: Bool) {
     self.meeting = meeting
     self.workload = workload
+    self.speechModelsBusy = speechModelsBusy
+    self.speechStatus = DictationModelStatus.forModel(workload.selection.model)
     _meetingIsIdle = ViewState(initialValue: meeting.phase == .idle)
     _echoTestIsRunning = ViewState(initialValue: meeting.echoTest.isRunning)
   }
@@ -79,18 +82,18 @@ struct MeetingModelPerformanceSettings: View {
   }
 
   private var canChangeProfile: Bool {
-    meetingIsIdle && !echoTestIsRunning && !dictationStatus.isInUse && !dictationStatus.state.isBusy
+    meetingIsIdle && !echoTestIsRunning && !speechModelsBusy
       && !MeetingOptionalModel.allCases.contains { meetingModelStatus.state(for: $0).isBusy }
   }
 
   private var missingModels: [String] {
     var models: [String] = []
-    if dictationStatus.fileAvailability(for: workload.precision) != .ready { models.append("Parakeet") }
+    if speechStatus.fileAvailability(for: workload.precision) != .ready { models.append(workload.selection.model.displayName) }
     if workload.options.contains(.neuralEcho), meetingModelStatus.fileAvailability(for: .neuralEcho) != .ready {
       models.append("LocalVQE")
     }
     if workload.options.contains(.speakerLabels), meetingModelStatus.fileAvailability(for: .speakerDiarization) != .ready {
-      models.append("LS-EEND")
+      models.append(MeetingOptionalModel.speakerDiarization.displayName)
     }
     return models
   }

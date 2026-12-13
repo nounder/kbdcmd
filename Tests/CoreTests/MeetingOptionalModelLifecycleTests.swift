@@ -7,6 +7,62 @@ import Testing
 struct MeetingOptionalModelLifecycleTests {
   private enum TransferFailure: Error { case unavailable }
 
+  @Test func speakerLabelsUseOneCommunityModelDownload() {
+    let labels = MeetingOptionalModel.speakerDiarization
+    #expect(labels.displayName == "pyannote Community-1")
+    #expect(labels.downloadSizeBytes == 21_599_417)
+    #expect(MeetingOptionalModel.allCases == [.neuralEcho, .speakerDiarization])
+  }
+
+  // Use only already verified local assets and the generated playback fixture.
+  @Test(.enabled(if: ProcessInfo.processInfo.environment["KBDCMD_SPEAKER_FIXTURES"] != nil))
+  func communityLabelsPlaybackDuringCaptureAndFinishesWithNoPendingWords() async throws {
+    let path = try #require(ProcessInfo.processInfo.environment["KBDCMD_SPEAKER_FIXTURES"])
+    let playback = URL(fileURLWithPath: path).appendingPathComponent("playback-only-playback.wav")
+    let replay = try await MeetingQualityReplay(precision: .int8, options: .speakerLabels)
+    let result = try await replay.run(playback: playback, microphone: nil, pauses: [], gaps: [])
+    #expect(result.speakerCoverage.labeledWordsAtCommit > 0)
+    #expect(result.speakerCoverage.labeledWordsAtStop > 0)
+    #expect(result.turns.flatMap(\.words).allSatisfy { $0.speakerLabelStatus != .pending })
+    #expect(result.turns.allSatisfy { $0.speakerID == 0 })
+  }
+
+  @Test(.enabled(if: ProcessInfo.processInfo.environment["KBDCMD_SPEAKER_FIXTURES"] != nil))
+  func returningPolishAndEnglishVoicesKeepTheirNumbersAndNeverLabelTheMic() async throws {
+    let path = try #require(ProcessInfo.processInfo.environment["KBDCMD_SPEAKER_FIXTURES"])
+    let root = URL(fileURLWithPath: path)
+    let replay = try await MeetingQualityReplay(precision: .int8, options: .speakerLabels)
+    let result = try await replay.run(playback: root.appendingPathComponent("polish-english-playback.wav"),
+      microphone: root.appendingPathComponent("polish-english-microphone.wav"), pauses: [], gaps: [])
+    let local = result.turns.filter { $0.source == "microphone" }
+    #expect(!local.isEmpty)
+    #expect(local.allSatisfy { $0.speaker == "You" && $0.speakerID == nil })
+    let words = result.turns.filter { $0.source == "call" }.flatMap(\.words)
+    // The generated playback alternates Zosia, Samantha, Zosia, Samantha.
+    let turns = [0..<4, 7..<11, 12..<16, 21..<24]
+    let speakers = turns.map { seconds in
+      Set(words.filter { seconds.contains($0.startSample / 16_000) }.compactMap(\.speakerID))
+    }
+    #expect(speakers == [[0], [1], [0], [1]])
+    #expect(words.allSatisfy { $0.speakerLabelStatus != .pending })
+  }
+
+  @Test(.enabled(if: ProcessInfo.processInfo.environment["KBDCMD_SPEAKER_FIXTURES"] != nil
+    && ProcessInfo.processInfo.environment["KBDCMD_SPEECH_FIXTURES"] != nil
+    && MeetingOptionalModel.neuralEcho.isDownloaded))
+  func cohereKeepsTheLastReplyWithItsSpeakerBeforeTrailingSilence() async throws {
+    let path = try #require(ProcessInfo.processInfo.environment["KBDCMD_SPEAKER_FIXTURES"])
+    let root = URL(fileURLWithPath: path)
+    let replay = try await MeetingQualityReplay(precision: .int8, options: [.neuralEcho, .speakerLabels],
+      speechModel: .cohereNano)
+    let result = try await replay.run(playback: root.appendingPathComponent("polish-english-playback.wav"),
+      microphone: root.appendingPathComponent("polish-english-microphone.wav"), pauses: [], gaps: [])
+    let lastReply = result.turns.filter { $0.source == "call" }.flatMap(\.words).filter { $0.startSample >= 20 * 16_000 }
+    #expect(lastReply.count >= 4)
+    #expect(lastReply.allSatisfy { $0.speakerID == 1 })
+    #expect(lastReply.allSatisfy { $0.startSample < 23 * 16_000 })
+  }
+
   @Test func downloadBlocksDeletionOfTheSameModelAndRecoversAfterCancellation() async throws {
     let cache = temporaryCache()
     defer { try? FileManager.default.removeItem(at: cache) }

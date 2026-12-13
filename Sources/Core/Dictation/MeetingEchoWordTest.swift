@@ -98,11 +98,11 @@ struct MeetingEchoWordTest {
   }
 
   func compare(
-    precision: ParakeetEncoderPrecision, neuralFilter: MeetingNeuralEcho, preferredDelaySamples: Int?
+    selection: SpeechSelection, neuralFilter: MeetingNeuralEcho, preferredDelaySamples: Int?
   ) async throws -> MeetingEchoCalibration.TranscriptComparison? {
     try Task.checkCancellation()
-    guard ModelDownloader.modelsPresent(precision: precision) else { return nil }
-    let models = try ParakeetModels.load(from: ModelDownloader.modelsDirectory(), precision: precision, onVerified: {})
+    guard selection.canPrepare else { return nil }
+    let models = try await SpeechEngine.load(selection)
     let transcriber = ParakeetTranscriber(benchmarkSpeech: models, optionals: [.neuralEcho: .echo(neuralFilter)])
     let windows = [quiet, overlap, tail]
     let standard = try await transcriber.runEchoCalibration(windows, strategy: .classic,

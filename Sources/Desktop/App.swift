@@ -177,14 +177,30 @@ struct StepRow: View {
   }
 }
 
+private struct SpeechMenuStatus: View {
+  let model: SpeechModel
+  @ObservedObject var status: DictationModelStatus
+
+  private var label: String {
+    if model.unavailableReason != nil { return "Unavailable" }
+    return model == .apple ? "On device" : status.state.displayLabel
+  }
+
+  var body: some View {
+    Text("\(model.displayName) · \(label)")
+  }
+}
+
 private struct MenuBarContent: View {
-  @ObservedObject private var modelStatus = DictationModelStatus.shared
+  @AppStorage(SpeechUse.dictation.modelKey) private var dictationModel = SpeechModel.parakeetV3
+  @AppStorage(SpeechUse.liveTranscribe.modelKey) private var liveModel = SpeechModel.parakeetV3
   @ObservedObject var meeting: MeetingTranscription
   let workspace: WorkspaceWindow
 
   var body: some View {
     Text("Kbdcmd v0.7.0")
-    Text("Model: \(modelStatus.state.displayLabel)")
+    let selected = meeting.phase == .idle ? dictationModel : liveModel
+    SpeechMenuStatus(model: selected, status: .forModel(selected))
     Divider()
     Button(WorkspaceDestination.liveTranscript.menuTitle, action: workspace.showLiveTranscript)
     Button(WorkspaceDestination.settings.menuTitle, action: workspace.showSettings)

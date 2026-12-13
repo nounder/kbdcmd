@@ -87,7 +87,7 @@ final class MeetingTranscription: ObservableObject {
     let application: NSRunningApplication
     let applicationName: String
     let microphoneUID: String?
-    let precision: ParakeetEncoderPrecision
+    let speech: SpeechSelection
     let processing: MeetingProcessingOptions
     let neuralEchoFallback: Bool
     let refinementRequested: Bool
@@ -115,6 +115,7 @@ final class MeetingTranscription: ObservableObject {
 
   private var task: Task<Void, Never>?
   private var meterTask: Task<Void, Never>?
+  private var previewDelay: Task<Void, Never>?
   private var session: Session?
   private var capture: MeetingAudioCapture?
   private var captureStopTask: Task<Void, Never>?
@@ -196,7 +197,7 @@ final class MeetingTranscription: ObservableObject {
       }
       beginCapture(Session(
         application: application, applicationName: application.localizedName ?? "Unnamed app",
-        microphoneUID: microphoneUID, precision: DictationSettings.encoderPrecision,
+        microphoneUID: microphoneUID, speech: SpeechUse.liveTranscribe.selection(),
         processing: processing, neuralEchoFallback: neuralEchoFallback, refinementRequested: refineAfterStop,
         refinementAudio: refineAfterStop ? (try? MeetingRefinementAudio()) : nil),
         resuming: false)
@@ -233,8 +234,14 @@ final class MeetingTranscription: ObservableObject {
   }
 
   private func beginCapture(_ session: Session, resuming: Bool) {
-    guard ModelDownloader.modelsPresent(precision: session.precision) else {
-      error = "Download the dictation model in Settings before transcribing."
+    guard session.speech.canPrepare else {
+      if let reason = session.speech.model.unavailableReason {
+        error = "\(reason) Choose another Live Transcribe model in Settings."
+      } else if session.speech.model == .apple {
+        error = "Choose a Live Transcribe language in Settings → Apple Speech Analyzer → Options."
+      } else {
+        error = "Download \(session.speech.model.displayName) in Settings before transcribing."
+      }
       return
     }
     error = nil
@@ -305,8 +312,8 @@ final class MeetingTranscription: ObservableObject {
           startMeters(capture)
         }
 
-        await transcriber.setMeetingActive(true)
-        try await transcriber.prepare(precision: session.precision, meetingOptions: session.processing)
+        await transcriber.setMeetingActive(true, selection: session.speech)
+        try await transcriber.prepare(session.speech, meetingOptions: session.processing)
         try Task.checkCancellation()
         speechPrepared = true
         if !resuming {
@@ -333,6 +340,7 @@ final class MeetingTranscription: ObservableObject {
         var previousRevision: UInt?
         var microphoneFailure: String?
         while phase == .transcribing && !session.application.isTerminated {
+          let nextPreview = ContinuousClock.now.advanced(by: .milliseconds(750))
           if let uid = session.microphoneUID {
             do { try MicrophoneDevices.requireAvailable(uid) }
             catch {
@@ -354,7 +362,16 @@ final class MeetingTranscription: ObservableObject {
               transcript.setPreview(update.lines)
             }
           }
-          if phase == .transcribing { try await Task.sleep(for: .milliseconds(750)) }
+          if phase == .transcribing {
+            // Include decoding in the interval. Pause and Stop can wake this
+            // delay without cancelling the final drain of captured audio.
+            let deadline = max(nextPreview, ContinuousClock.now.advanced(by: .milliseconds(100)))
+            let delay = Task<Void, Never> { try? await Task.sleep(until: deadline, clock: .continuous) }
+            previewDelay = delay
+            await delay.value
+            previewDelay = nil
+            try Task.checkCancellation()
+          }
         }
 
         let captureFailure = capture.failure
@@ -389,7 +406,7 @@ final class MeetingTranscription: ObservableObject {
       }
       error = captureError
       let canResume = resuming || speechPrepared
-      if canResume && (phase == .pausing || phase == .resuming) { await transcriber.setMeetingActive(false) }
+      if canResume && (phase == .pausing || phase == .resuming) { await transcriber.pauseMeeting() }
       preparingProcessing = false
       transcript.setPreview([])
       self.capture = nil
@@ -491,7 +508,7 @@ final class MeetingTranscription: ObservableObject {
     }
     let work = Task(priority: .utility) { [lines = transcript.committed] in
       try await ParakeetTranscriber.shared.refineMeetingTranscript(
-        lines, using: audio, precision: session.precision, processing: session.processing)
+        lines, using: audio, selection: session.speech, processing: session.processing)
     }
     refinementTask = work
     defer { refinementTask = nil }
@@ -518,6 +535,7 @@ final class MeetingTranscription: ObservableObject {
     // Close the input immediately, even while the preview decoder is busy.
     // The session task waits for the same stop before it drains the buffer.
     capture.stopAcceptingAudio()
+    previewDelay?.cancel()
     // The queued audio can be transcribed without waiting on optional models.
     optionalPreparationTask?.cancel()
     meterTask?.cancel()
@@ -653,7 +671,9 @@ struct MeetingTranscriptView: View {
     return HStack(spacing: 8) {
       if isIdle {
         sourcePicker
-        optionsButton
+        WorkspaceOptionsButton(isPresented: $showsOptions) {
+          optionsContent
+        }
       } else {
         captureSource
       }
@@ -789,29 +809,12 @@ struct MeetingTranscriptView: View {
     .fixedSize(horizontal: true, vertical: false)
   }
 
-  private var optionsButton: some View {
-    Button {
-      showsOptions.toggle()
-    } label: {
-      HStack(spacing: 5) {
-        Text("Options")
-        Image(systemName: "chevron.down")
-          .font(.caption2.weight(.semibold))
-          .accessibilityHidden(true)
-      }
-    }
-    .fixedSize(horizontal: true, vertical: false)
-    .popover(isPresented: $showsOptions, arrowEdge: .top) {
-      optionsContent
-    }
-  }
-
   private var optionsContent: some View {
     let hasSource = meeting.selectedApplication != nil
     let echoDetail: LocalizedStringKey = hasSource
       ? "Calibrate echo cleanup for this microphone and speakers."
       : "Choose an app under Speaker audio to run the test."
-    return VStack(alignment: .leading, spacing: 10) {
+    return Group {
       VStack(spacing: 10) {
         optionToggle("Include microphone",
           detail: "Record your voice along with the selected app.", isOn: $meeting.microphone)
@@ -842,11 +845,6 @@ struct MeetingTranscriptView: View {
       }
     }
     .disabled(meeting.phase != .idle)
-    .font(.body)
-    .toggleStyle(.switch)
-    .controlSize(.regular)
-    .padding(12)
-    .frame(width: 320)
   }
 
   private func optionToggle(_ title: LocalizedStringKey, detail: LocalizedStringKey, isOn: Binding<Bool>) -> some View {

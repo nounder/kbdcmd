@@ -127,6 +127,16 @@ public enum DictationSettings {
     set { defaults.set(newValue.rawValue, forKey: "dictation.insertMode") }
   }
 
+  public static var smartSpacing: Bool {
+    get { defaults.object(forKey: "dictation.smartSpacing") as? Bool ?? true }
+    set { defaults.set(newValue, forKey: "dictation.smartSpacing") }
+  }
+
+  public static var smartCapitalization: Bool {
+    get { defaults.object(forKey: "dictation.smartCapitalization") as? Bool ?? true }
+    set { defaults.set(newValue, forKey: "dictation.smartCapitalization") }
+  }
+
   public static let encoderPrecisionKey = "dictation.encoderPrecision"
 
   public static var encoderPrecision: ParakeetEncoderPrecision {

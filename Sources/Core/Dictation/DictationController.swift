@@ -28,6 +28,7 @@ public final class DictationController {
   private var previewTask: Task<Void, Never>?
   private var sessionGeneration: UInt = 0
   private var sessionTarget: TextInserter.Target?
+  private var sessionSelection = SpeechUse.dictation.selection()
   private var startCueGeneration = 0
   private var startCue: DispatchWorkItem?
   // Bumped per session so a cancelled preview loop that is already awaiting a
@@ -53,18 +54,16 @@ public final class DictationController {
 
   public var isEngaged: Bool { machine.isEngaged }
 
-  // The model stays resident once loaded; load it at launch when already
-  // downloaded so the first dictation is instant.
+  // Warm the selected recognizer without delaying capture on the first shortcut.
   public func activate() {
     if transcribeShortcut == .fn {
       warnAboutGlobeSettingIfNeeded()
     }
-    guard DictationSettings.modelUnloadDelay != .immediately else { return }
-    let precision = DictationSettings.encoderPrecision
-    if ModelDownloader.modelsPresent(precision: precision) {
-      Task {
-        try? await ParakeetTranscriber.shared.prepare(precision: precision)
-        try? await ParakeetTranscriber.shared.warmUp()
+    Task {
+      do {
+        try await ParakeetTranscriber.shared.preload(SpeechUse.dictation.selection())
+      } catch {
+        debugLog("Could not warm up the dictation model: \(error)")
       }
     }
   }
@@ -191,6 +190,7 @@ public final class DictationController {
 
     let stateBefore = machine.state
     let starting = event == .fnDown && stateBefore == .idle
+    if starting { sessionSelection = SpeechUse.dictation.selection() }
     let output = machine.handle(
       event, at: ProcessInfo.processInfo.systemUptime,
       modelAvailable: !starting || modelIsAvailable
@@ -222,7 +222,7 @@ public final class DictationController {
       warmModelSoon()
       startCaptureSoon()
     case .showModelUnavailable:
-      if DictationModelStatus.shared.state.isDownloading {
+      if DictationModelStatus.forModel(sessionSelection.model).state.isDownloading {
         overlay.showErrorAndHide("Model download in progress. Try again when it finishes.")
       } else if modelIsAvailable {
         overlay.showErrorAndHide("Model ready. Use your shortcut again to dictate.")
@@ -266,10 +266,8 @@ public final class DictationController {
       maxSessionTimer = nil
     case .beginToggleSession:
       beginToggleSession()
-    case .finishHoldSession:
-      finishSession(toggle: false)
-    case .finishToggleSession:
-      finishSession(toggle: true)
+    case .finishHoldSession, .finishToggleSession:
+      finishSession()
     case .cancelToggleSession:
       invalidateSession()
       capture.stop()
@@ -342,19 +340,24 @@ public final class DictationController {
   }
 
   private func warmModelSoon() {
-    let precision = DictationSettings.encoderPrecision
+    let selection = sessionSelection
     let generation = sessionGeneration
     Task { @MainActor in
       guard isCurrentSession(generation) else { return }
-      await ParakeetTranscriber.shared.setSessionActive(true)
+      await ParakeetTranscriber.shared.setSessionActive(true, selection: selection)
       guard isCurrentSession(generation) else { return }
-      try? await ParakeetTranscriber.shared.prepare(precision: precision)
+      do {
+        try await ParakeetTranscriber.shared.prepare(selection)
+      } catch {
+        if isCurrentSession(generation), canStartCapture || isPreviewableState {
+          fail(shortMessage(for: error))
+        }
+      }
     }
   }
 
   private var modelIsAvailable: Bool {
-    !DictationModelStatus.shared.state.isDownloading &&
-      ModelDownloader.modelsPresent(precision: DictationSettings.encoderPrecision)
+    !DictationModelStatus.forModel(sessionSelection.model).state.isDownloading && sessionSelection.canPrepare
   }
 
   private func beginToggleSession() {
@@ -370,7 +373,7 @@ public final class DictationController {
     }
   }
 
-  private func finishSession(toggle: Bool) {
+  private func finishSession() {
     let generation = sessionGeneration
     let target = sessionTarget
     previewTask?.cancel()
@@ -382,7 +385,7 @@ public final class DictationController {
       guard let self, self.isCurrentSession(generation), case .transcribing = self.machine.state else { return }
       self.systemAudioMuter.restore()
       DictationFeedbackSound.playStop()
-      self.transcribe(samples, toggle: toggle, insertMode: insertMode, target: target, generation: generation)
+      self.transcribe(samples, insertMode: insertMode, target: target, generation: generation)
     }
   }
 
@@ -409,7 +412,7 @@ public final class DictationController {
   }
 
   private func transcribe(
-    _ samples: [Float], toggle: Bool, insertMode: DictationSettings.InsertMode,
+    _ samples: [Float], insertMode: DictationSettings.InsertMode,
     target: TextInserter.Target?, generation: UInt
   ) {
     guard samples.count >= ParakeetConstants.minimumSamples else {
@@ -426,17 +429,15 @@ public final class DictationController {
       do {
         try Task.checkCancellation()
         try await self.ensureModelsReady()
-        let text =
-          toggle
-          ? try await ParakeetTranscriber.shared.finishPreviewSession(samples: samples, generation: finishingPreview)
-          : try await ParakeetTranscriber.shared.transcribe(samples)
+        let text = try await ParakeetTranscriber.shared.finishPreviewSession(
+          samples: samples, generation: finishingPreview)
         try Task.checkCancellation()
         try await MainActor.run {
           guard !Task.isCancelled, self.isCurrentSession(generation) else { return }
           do {
             if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
               self.overlay.showErrorAndHide("No speech detected. Check your microphone.")
-            } else if try TextInserter.insert(text, into: target, mode: insertMode) {
+            } else if try TextInserter.insert(text, into: target, mode: insertMode, formatting: .current) {
               self.overlay.hide()
             } else {
               self.overlay.showInsertionFailure(transcript: text)
@@ -460,11 +461,7 @@ public final class DictationController {
   }
 
   private func ensureModelsReady() async throws {
-    let precision = DictationSettings.encoderPrecision
-    if await ParakeetTranscriber.shared.isPrepared {
-      return
-    }
-    try await ParakeetTranscriber.shared.prepare(precision: precision)
+    try await ParakeetTranscriber.shared.prepare(sessionSelection)
   }
 
   private var isPreviewableState: Bool {
@@ -487,9 +484,12 @@ public final class DictationController {
       } catch {
         return
       }
+      var nextPreview = ContinuousClock.now.advanced(by: .milliseconds(400))
       while !Task.isCancelled {
-        try? await Task.sleep(nanoseconds: 400_000_000)
+        let deadline = max(nextPreview, ContinuousClock.now.advanced(by: .milliseconds(100)))
+        try? await Task.sleep(until: deadline, clock: .continuous)
         guard !Task.isCancelled else { return }
+        nextPreview = ContinuousClock.now.advanced(by: .milliseconds(400))
         let samples = self.capture.snapshot()
         guard
           let update = try? await ParakeetTranscriber.shared.previewUpdate(samples: samples, generation: generation)
@@ -532,8 +532,12 @@ public final class DictationController {
   }
 
   private var modelSetupMessage: String {
-    if Bundle.main.bundleIdentifier == "org.libred.kbdcmd" {
-      return "Download the dictation model in Kbdcmd Settings."
+    if let reason = sessionSelection.model.unavailableReason { return reason }
+    if sessionSelection.model == .apple {
+      return "Choose a language in Apple Speech Analyzer → Options."
+    }
+    if Bundle.main.bundleIdentifier == "org.libred.kbdcmd" || sessionSelection.model != .parakeetV3 {
+      return "Download \(sessionSelection.model.displayName) in Kbdcmd Settings."
     }
     return "Run kbdcmd dictation download to set up dictation."
   }

@@ -2,6 +2,8 @@ import ArgumentParser
 import Core
 import Foundation
 
+extension SpeechModel: ExpressibleByArgument {}
+
 @main
 struct MeetingReplayCommand: AsyncParsableCommand {
   static let configuration = CommandConfiguration(
@@ -23,13 +25,19 @@ struct MeetingReplayCommand: AsyncParsableCommand {
   @Argument(help: "Path to a version 1 replay corpus manifest.")
   var manifest: String
 
-  @Option(help: "Use the Parakeet INT8 or INT4 encoder.")
+  @Option(help: "On-device speech recognizer. Use the same files as Kbdcmd Settings.")
+  var speechModel: SpeechModel = .parakeetV3
+
+  @Option(help: "Installed language identifier for Apple Speech Analyzer, such as en_US.")
+  var appleLanguage: String?
+
+  @Option(help: "Use the Parakeet TDT v3 INT8 or INT4 encoder.")
   var precision: Precision = .int8
 
   @Flag(help: "Use the installed LocalVQE model for microphone echo cleanup.")
   var neuralEcho = false
 
-  @Flag(help: "Use the installed LS-EEND model for remote speaker labels.")
+  @Flag(help: "Use the installed pyannote Community-1 model for remote speaker labels.")
   var speakerLabels = false
 
   @Flag(inversion: .prefixedNo, help: "Use acoustic evidence after standard cleanup to distinguish microphone speech from playback leakage.")
@@ -45,15 +53,34 @@ struct MeetingReplayCommand: AsyncParsableCommand {
   var caseIDs: [String] = []
 
   func run() async throws {
+    guard speechModel == .parakeetV3 || precision == .int8 else {
+      throw ValidationError("Only Parakeet TDT v3 has an INT4 encoder.")
+    }
+    guard appleLanguage == nil || speechModel == .apple else {
+      throw ValidationError("--apple-language requires --speech-model apple-speech-analyzer.")
+    }
     let manifestURL = URL(fileURLWithPath: manifest).standardizedFileURL
     let corpus = try ReplayCorpus.read(from: manifestURL, selecting: caseIDs)
     var options: MeetingProcessingOptions = []
     if neuralEcho { options.insert(.neuralEcho) }
     if speakerLabels { options.insert(.speakerLabels) }
+    let language: String?
+    if speechModel == .apple {
+      let languages = await AppleSpeechLanguages.current()
+      guard let installed = languages.resolved(appleLanguage ?? ""), languages.isInstalled(installed) else {
+        throw ValidationError("Choose an installed Apple speech language in Settings.")
+      }
+      language = installed
+    } else {
+      language = nil
+    }
     let engine = try await MeetingQualityReplay(precision: precision.encoder, options: options,
-      acousticEchoEvidence: acousticEchoEvidence, chunkContext: chunkContext, refineAfterStop: refineAfterStop)
+      acousticEchoEvidence: acousticEchoEvidence, chunkContext: chunkContext, refineAfterStop: refineAfterStop,
+      speechModel: speechModel, appleLanguage: language ?? "")
     let configuration = ReplayReport.Configuration(
-      precision: precision.rawValue, neuralEcho: neuralEcho, speakerLabels: speakerLabels,
+      speechModel: speechModel, appleLanguage: language,
+      precision: speechModel == .apple ? nil : precision.rawValue,
+      neuralEcho: neuralEcho, speakerLabels: speakerLabels,
       acousticEchoEvidence: acousticEchoEvidence, chunkContext: chunkContext, refineAfterStop: refineAfterStop,
       operatingSystem: ProcessInfo.processInfo.operatingSystemVersionString, modelRevisions: engine.modelRevisions)
     var results: [ReplayReport.CaseResult] = []
@@ -162,7 +189,9 @@ private struct ReplayCorpus: Decodable {
 
 private struct ReplayReport: Encodable {
   struct Configuration: Encodable {
-    let precision: String
+    let speechModel: SpeechModel
+    let appleLanguage: String?
+    let precision: String?
     let neuralEcho: Bool
     let speakerLabels: Bool
     let acousticEchoEvidence: Bool

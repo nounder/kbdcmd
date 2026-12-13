@@ -195,6 +195,10 @@ public enum Ax {
     key: kAXEnabledAttribute,
     getter: { $0 as? Bool }
   )
+  static let numberOfCharactersAttr = ReadableAttrImpl<Int>(
+    key: kAXNumberOfCharactersAttribute,
+    getter: { $0 as? Int }
+  )
   static let selectedTextRangeAttr = WritableAttrImpl<NSRange>(
     key: kAXSelectedTextRangeAttribute,
     getter: {

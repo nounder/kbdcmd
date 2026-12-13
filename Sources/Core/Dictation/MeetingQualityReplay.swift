@@ -69,12 +69,11 @@ public actor MeetingQualityReplay {
 
   public init(
     precision: ParakeetEncoderPrecision, options: MeetingProcessingOptions,
-    acousticEchoEvidence: Bool = true, chunkContext: Bool = true, refineAfterStop: Bool = false
+    acousticEchoEvidence: Bool = true, chunkContext: Bool = true, refineAfterStop: Bool = false,
+    speechModel: SpeechModel = .parakeetV3, appleLanguage: String = ""
   ) async throws {
-    let workload = ModelHardwareBenchmark.Workload(precision: precision, options: options)
-    guard ModelDownloader.modelsPresent(precision: precision) else {
-      throw DictationError.modelsMissing("Download the selected Parakeet encoder in Settings before replaying meetings.")
-    }
+    let workload = ModelHardwareBenchmark.Workload(precision: precision, options: options, model: speechModel)
+    let selection = SpeechSelection(model: speechModel, precision: precision, appleLanguage: appleLanguage)
     var optionalAssets: [(MeetingOptionalModel, URL)] = []
     for model in workload.optionalModels {
       try Task.checkCancellation()
@@ -85,9 +84,12 @@ public actor MeetingQualityReplay {
     }
 
     try Task.checkCancellation()
-    let speech = try ParakeetModels.load(from: ModelDownloader.modelsDirectory(), precision: precision, onVerified: {})
+    let speech = try await SpeechEngine.load(selection)
     var loaded: [MeetingOptionalModel: MeetingModelLifecycle.LoadedModel] = [:]
-    var revisions = ["parakeet": ParakeetModelManifest.revision]
+    var revisions: [String: String] = [:]
+    if let package = selection.package {
+      revisions[speechModel == .parakeetV3 ? "parakeet" : speechModel.rawValue] = package.revision
+    }
     for (model, url) in optionalAssets {
       try Task.checkCancellation()
       loaded[model] = try await MeetingModelLifecycle.loadModel(model, from: url, policy: .standard)
@@ -170,11 +172,11 @@ struct MeetingQualityReplayAudio {
   }
 
   func run(
-    decode: (MeetingAudioWindow, _ finishing: Bool, _ finishSpeakerTimeline: Bool) throws -> MeetingTranscriptUpdate,
+    decode: (MeetingAudioWindow, _ finishing: Bool, _ finishSpeakerTimeline: Bool) async throws -> MeetingTranscriptUpdate,
     onPause: () -> Void,
     onStop: () throws -> [MeetingTranscriptRevision] = { [] },
-    refine: (([MeetingTranscriptLine]) throws -> [MeetingTranscriptLine])? = nil
-  ) throws -> MeetingQualityReplay.Result {
+    refine: (([MeetingTranscriptLine]) async throws -> [MeetingTranscriptLine])? = nil
+  ) async throws -> MeetingQualityReplay.Result {
     var lines: [MeetingTranscriptLine] = []
     var boundaries: [Double] = []
     var firstTextSeconds: Double?
@@ -195,11 +197,9 @@ struct MeetingQualityReplayAudio {
       lines.lazy.filter { $0.source == .call && $0.speakerID != nil }.reduce(0) { $0 + $1.timedWords.count }
     }
 
-    func decodeWindow(_ audio: MeetingAudioWindow, at frame: Int, finishing: Bool, final: Bool) throws -> Int {
+    func decodeWindow(_ audio: MeetingAudioWindow, at frame: Int, finishing: Bool, final: Bool) async throws -> Int {
       let started = ContinuousClock.now
-      // Replay polls run back to back in one actor job. Release temporary
-      // Core ML buffers after each pass as the desktop does between polls.
-      let update = try autoreleasepool { try decode(audio, finishing, final) }
+      let update = try await decode(audio, finishing, final)
       inferenceTime += started.duration(to: .now)
       if update.enhancedMicrophone { neuralEchoPasses += 1 }
       let consumed = update.consumedFrames
@@ -251,7 +251,7 @@ struct MeetingQualityReplayAudio {
           let audio = buffer.snapshot(finishing: false)
           if audio.frameCount > 0, audio.revision != previousRevision {
             previousRevision = audio.revision
-            let consumed = try decodeWindow(audio, at: cursor, finishing: false, final: false)
+            let consumed = try await decodeWindow(audio, at: cursor, finishing: false, final: false)
             buffer.consume(consumed)
           }
         }
@@ -261,7 +261,7 @@ struct MeetingQualityReplayAudio {
       while audio.frameCount > 0 {
         try Task.checkCancellation()
         let final = index == segments.count - 1 && audio.endSample == buffer.endSample
-        let consumed = try decodeWindow(audio, at: cursor, finishing: true, final: final)
+        let consumed = try await decodeWindow(audio, at: cursor, finishing: true, final: final)
         buffer.consume(consumed)
         audio = buffer.snapshot(finishing: true)
       }
@@ -274,7 +274,7 @@ struct MeetingQualityReplayAudio {
     let refinement: MeetingQualityReplay.Refinement?
     if let refine {
       let started = ContinuousClock.now
-      let refined = try refine(lines)
+      let refined = try await refine(lines)
       refinement = MeetingQualityReplay.Refinement(
         changed: lines != refined, seconds: Self.seconds(started.duration(to: .now)))
       lines = refined

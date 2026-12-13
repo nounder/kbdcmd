@@ -65,7 +65,7 @@ final class MeetingEchoTest: ObservableObject {
     clear()
     applicationName = application.localizedName
     microphoneName = MicrophoneDevices.available().first { $0.id == microphoneUID }?.name
-    let precision = DictationSettings.encoderPrecision
+    let selection = SpeechUse.liveTranscribe.selection()
     phase = .preparing
     let capture = MeetingAudioCapture(measuresCoverage: true)
     self.capture = capture
@@ -119,7 +119,7 @@ final class MeetingEchoTest: ObservableObject {
           else { preferredDelay = savedDelay }
           let assessment = await MeetingEchoCalibration.assessFilters(quiet: quiet, speaking: speaking, tail: tail,
             report: report, overlapPrompt: Stage.overlapPrompt, tailPrompt: Stage.tailPrompt,
-            precision: precision, preferredDelaySamples: preferredDelay)
+            selection: selection, preferredDelaySamples: preferredDelay)
           return (report, voice, tailVoice, calibration, assessment)
         }
         let (report, voice, tailVoice, outcome, assessment) = await withTaskCancellationHandler {

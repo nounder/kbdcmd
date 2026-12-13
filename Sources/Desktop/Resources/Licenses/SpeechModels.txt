@@ -1,0 +1,28 @@
+On-device speech recognition
+
+Parakeet TDT v3 by NVIDIA
+https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3
+Core ML export by FluidInference
+https://huggingface.co/FluidInference/parakeet-tdt-0.6b-v3-coreml/tree/7dd20fe6b1797d35f5e3307e8b1732d9a178edfe
+
+Parakeet Ultra by Moondream, based on NVIDIA Parakeet TDT v3
+https://huggingface.co/moondream/parakeet-ultra
+Core ML export by FluidInference
+https://huggingface.co/FluidInference/parakeet-ultra-coreml/tree/95eaa59a39d4394f047a4dc5cce480388a60d1b6
+
+Both Parakeet models are licensed under Creative Commons Attribution 4.0
+International. Kbdcmd uses the exported weights without further changes.
+https://creativecommons.org/licenses/by/4.0/
+
+Cohere Transcribe 2 Nano by Cohere
+https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano
+Quantized Core ML export and alignment model by FluidInference
+https://huggingface.co/FluidInference/cohere-transcribe-2.0-nano-coreml/tree/98f452ae43451bd13c66d9a9ef697f439c5e8a61/q8
+
+Kbdcmd implements the Cohere Core ML pipeline locally.
+The preprocessing, decoding, alignment and speech recovery algorithms
+are adapted from FluidAudio v0.18.7 by FluidInference.
+https://github.com/FluidInference/FluidAudio/tree/v0.18.7
+
+Cohere Transcribe 2 Nano and FluidAudio are licensed under the Apache
+License 2.0. See FluidAudio.txt for the license text.

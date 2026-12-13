@@ -1,6 +1,6 @@
 # Meeting Transcript quality replay
 
-Use the developer replay command to compare Meeting Transcript changes on the same pair of audio tracks and reference transcripts. The run uses the production audio buffer, echo cleanup, Parakeet decoding, transcript echo filtering, and optional LS-EEND labeling. It runs locally on file inputs with downloaded, verified models and emits a JSON report to stdout.
+Use the developer replay command to compare Meeting Transcript changes on the same pair of audio tracks and reference transcripts. The run uses the production audio buffer, echo cleanup, the selected speech recognizer, transcript echo filtering, and optional pyannote Community-1 labeling. It runs locally on file inputs with locally installed models and emits a JSON report to stdout.
 
 ## Run the synthetic baseline
 
@@ -12,7 +12,35 @@ swift run -c release kbdcmd-meeting-replay /tmp/kbdcmd-meeting-fixtures/manifest
 swift run -c release kbdcmd-meeting-replay /tmp/kbdcmd-meeting-fixtures/manifest.json --neural-echo > /tmp/kbdcmd-neural.json
 ```
 
-The neural run requires a downloaded LocalVQE model. Add `--speaker-labels` to exercise the installed LS-EEND AMI model, or `--precision int4` to test the installed INT4 encoder. Repeat `--case <id>` to select cases by their manifest IDs. The runner compares standard compute placements and uses default text normalization without custom vocabulary. Diagnostics and progress go to stderr. The report on stdout includes decoded speech, model revisions, and the settings used for the replay.
+On Apple silicon with Cohere Transcribe 2 Nano installed, the same fixtures can exercise its Core ML recognizer. This opt-in test runs dictation and a different live recording together, checks word timings and verifies that the models unload. It uses no microphone or network access.
+
+```sh
+KBDCMD_SPEECH_FIXTURES=/tmp/kbdcmd-meeting-fixtures swift run kbdcmd-tests
+```
+
+With Parakeet TDT v3 INT8 and pyannote Community-1 installed, set `KBDCMD_SPEAKER_FIXTURES` to the same directory. This checks live labels, final labels and the two alternating voices in the Polish and English replay. The recorded microphone track should always keep its **You** label.
+
+```sh
+KBDCMD_SPEAKER_FIXTURES=/tmp/kbdcmd-meeting-fixtures swift run kbdcmd-tests --filter 'MeetingOptionalModelLifecycleTests|MeetingSpeakerDiarizerTests'
+```
+
+With LocalVQE, Community-1, Parakeet TDT v3 INT8 and Cohere Transcribe 2 Nano installed, run the combined tests. These also check that the final words of the bilingual reply retain their speaker when playback ends in digital silence.
+
+```sh
+KBDCMD_SPEAKER_FIXTURES=/tmp/kbdcmd-meeting-fixtures \
+KBDCMD_SPEECH_FIXTURES=/tmp/kbdcmd-meeting-fixtures swift run kbdcmd-tests
+```
+
+To compare recognizers, replay the same files with `--speech-model`. The default is `parakeet-tdt-0.6b-v3`. The other choices are `parakeet-ultra`, `cohere-transcribe-2-nano`, and `apple-speech-analyzer`. Download the models or Apple speech language in **Settings → Speech models** first. Replay reports include the selected model and, for Apple, the resolved language. Running a replay leaves the app's two selections unchanged.
+
+```sh
+manifest=/tmp/kbdcmd-meeting-fixtures/manifest.json
+swift run -c release kbdcmd-meeting-replay "$manifest" --speech-model parakeet-ultra > /tmp/kbdcmd-ultra.json
+swift run -c release kbdcmd-meeting-replay "$manifest" --speech-model cohere-transcribe-2-nano > /tmp/kbdcmd-nano.json
+swift run -c release kbdcmd-meeting-replay "$manifest" --speech-model apple-speech-analyzer --apple-language en_US > /tmp/kbdcmd-apple.json
+```
+
+The neural run requires a downloaded LocalVQE model. Add `--speaker-labels` to exercise the installed pyannote Community-1 model, or `--precision int4` to test the installed Parakeet TDT v3 INT4 encoder. Repeat `--case <id>` to select cases by their manifest IDs. The runner compares standard compute placements and uses default text normalization without custom vocabulary. Diagnostics and progress go to stderr. The report on stdout includes decoded speech, model revisions, and the settings used for the replay.
 
 To compare the acoustic evidence and chunk context independently, use the same manifest and echo filter for each run.
 
@@ -90,7 +118,11 @@ A follow-up uses the previous chunk’s lookahead to check for a dropped phrase 
 
 ## Deferred speaker-label replay
 
-With `--speaker-labels`, the report includes absolute sample indices for each word and `speakerCoverage` counts at commit and at Stop. Unresolved labels can update in place as LS-EEND produces frames. Stop applies the remaining revisions before the report or archive is written.
+With `--speaker-labels`, the report includes absolute sample indices for each word and `speakerCoverage` counts at commit and at Stop. Unresolved labels can update in place as pyannote processes more playback. Stop applies the remaining revisions before the report or archive is written.
+
+For the [current model and results](meeting-speaker-models.md), see the Community-1 comparison.
+
+### Earlier LS-EEND baseline
 
 The same Parakeet INT8 and LS-EEND AMI revisions processed nine synthetic cases and the first 180 seconds of the AMI ES2004a headset mix. On that excerpt, numbered labels covered 211 of 283 displayed words before the change and 262 of 283 after it. Using manual single-speaker annotations and matching anonymous speaker IDs one-to-one, correct 100 ms points rose from 695 of 1,155 (60.2%) to 894 of 1,155 (77.4%). In the last 1.4 seconds before each unchanged ASR cut, correct points rose from 106 of 214 (49.5%) to 167 of 214 (78.0%). [AMI audio and annotations, CC BY 4.0](https://groups.inf.ed.ac.uk/ami/download/)
 

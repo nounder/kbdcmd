@@ -8,7 +8,7 @@ typealias MeetingModelPreparation =
 final class MeetingModelLifecycle {
   enum LoadedModel {
     case echo(MeetingNeuralEcho)
-    case diarization(MLModel)
+    case diarization(CommunitySpeakerModels)
 
     var identity: ObjectIdentifier {
       switch self {
@@ -72,14 +72,13 @@ final class MeetingModelLifecycle {
   ) async throws -> LoadedModel {
     let configuration = MLModelConfiguration()
     configuration.computeUnits = policy.computeUnits(default: .cpuOnly)
-    let loadedModel = try await MLModel.load(contentsOf: url, configuration: configuration)
-    try Task.checkCancellation()
     switch model {
     case .neuralEcho:
+      let loadedModel = try await MLModel.load(contentsOf: url, configuration: configuration)
+      try Task.checkCancellation()
       return .echo(try MeetingNeuralEcho(model: loadedModel))
     case .speakerDiarization:
-      try MeetingSpeakerDiarizer.validateModel(loadedModel)
-      return .diarization(loadedModel)
+      return .diarization(try await CommunitySpeakerModels(directory: url, configuration: configuration))
     }
   }
 

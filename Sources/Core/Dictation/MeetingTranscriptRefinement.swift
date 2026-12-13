@@ -36,9 +36,9 @@ enum MeetingTranscriptRefinement {
   static func refine(
     _ lines: [MeetingTranscriptLine], boundaries: [Int],
     read: (MeetingAudioSource, Range<Int>) throws -> [Float]?,
-    decode: (MeetingAudioSource, [Float], Int) throws -> [MeetingTranscriptLine],
+    decode: (MeetingAudioSource, [Float], Int) async throws -> [MeetingTranscriptLine],
     normalize: (String) -> String
-  ) throws -> [MeetingTranscriptLine] {
+  ) async throws -> [MeetingTranscriptLine] {
     try Task.checkCancellation()
     let sorted = Set(boundaries.filter { $0 > 0 && $0 < Int.max / 2 }).sorted()
     guard let end = sorted.last else { return lines }
@@ -69,12 +69,12 @@ enum MeetingTranscriptRefinement {
         let second = try read(left.source, secondWindow), second.count == secondWindow.count
       else { continue }
       attempts += 1
-      let firstHypothesis = try decode(left.source, first, firstWindow.lowerBound)
+      let firstHypothesis = try await decode(left.source, first, firstWindow.lowerBound)
       guard let initial = edit(
         original, joinIndex: leftWords.count, sample: seam.sample, hypothesis: firstHypothesis, source: left.source)
       else { continue }
       try Task.checkCancellation()
-      let secondHypothesis = try decode(left.source, second, secondWindow.lowerBound)
+      let secondHypothesis = try await decode(left.source, second, secondWindow.lowerBound)
       guard let confirmation = edit(
         original, joinIndex: leftWords.count, sample: seam.sample, hypothesis: secondHypothesis, source: left.source),
         initial.agrees(with: confirmation)

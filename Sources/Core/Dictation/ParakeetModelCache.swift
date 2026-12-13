@@ -26,7 +26,8 @@ struct ModelArtifact {
 
       var hash = SHA256()
       var bytesRead = 0
-      while let chunk = try handle.read(upToCount: 1_048_576), !chunk.isEmpty {
+      while let chunk = try autoreleasepool(invoking: { try handle.read(upToCount: 1_048_576) }), !chunk.isEmpty {
+        try Task.checkCancellation()
         bytesRead += chunk.count
         guard bytesRead <= byteSize else {
           throw DictationError.modelIntegrityFailed("unexpected file size for \(path)")
@@ -38,6 +39,8 @@ struct ModelArtifact {
       guard bytesRead == byteSize, actual == sha256 else {
         throw DictationError.modelIntegrityFailed("SHA-256 mismatch for \(path)")
       }
+    } catch is CancellationError {
+      throw CancellationError()
     } catch let error as ParakeetModelCache.SnapshotWriteError {
       throw error
     } catch let error as DictationError {
@@ -86,13 +89,13 @@ enum ParakeetModelCache {
   }
 
   // Keep the compiled model path stable so Core ML can reuse device specialization.
-  private static var snapshotRoot: URL {
+  static var snapshotRoot: URL {
     FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
       .appendingPathComponent("org.libred.kbdcmd.verified-models", isDirectory: true)
   }
 
   /// Holds a shared lease while Core ML may read the staged files.
-  final class LoadSnapshot {
+  final class LoadSnapshot: Sendable {
     let directory: URL
     let vocabularyData: Data?
     private let lease: FileHandle
@@ -113,10 +116,13 @@ enum ParakeetModelCache {
       if FileManager.default.fileExists(atPath: directory.path) {
         do {
           try ParakeetModelCache.verify(at: directory, files: compiled)
+        } catch is CancellationError {
+          throw CancellationError()
         } catch {
           // Repair only while no other loader is using the files.
           try ParakeetModelCache.lockSnapshot(lease, operation: LOCK_EX | LOCK_NB)
           if (try? ParakeetModelCache.verify(at: directory, files: compiled)) == nil {
+            try Task.checkCancellation()
             try ParakeetModelCache.stageSnapshot(from: cache, files: compiled, at: directory, replacing: true)
           }
           try ParakeetModelCache.lockSnapshot(lease, operation: LOCK_SH)

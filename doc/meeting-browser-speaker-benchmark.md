@@ -1,5 +1,7 @@
 # Browser-playback speaker benchmark
 
+This page records the earlier LS-EEND baseline. See [the Community-1 replay](meeting-speaker-models.md#live-replay-results) for the current speaker tracker. Running the playback command below on the current code exercises Community-1.
+
 This benchmark replays 300 seconds from four annotated VoxConverse test videos through Kbdcmd's meeting pipeline. The selected app's playback is the only input. The fixtures cover a dominant voice with short interruptions (`uedkc`), three voices in the same excerpt (`heolf`), frequent overlap with six solo speakers (`ralnu`), and seven solo speakers in one minute (`byapz`). Excerpts were picked using the published annotations before scoring the models. The raw comparison uses the same WAVs and the public Core ML exports for LS-EEND AMI, LS-EEND DIHARD III, and Nemotron 3 low streaming. [VoxConverse dataset and research license](https://mm.kaist.ac.kr/datasets/voxconverse/) · [Chung et al., Interspeech 2020](https://arxiv.org/abs/2007.01216)
 
 ## What the user saw

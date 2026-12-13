@@ -106,7 +106,7 @@ struct ShortcutFeatureTests {
 
   @MainActor
   private func expandDateSnippet(
-    _ trigger: String, into destination: TextInserter.PasteDestination, using pasteboard: NSPasteboard
+    _ trigger: String, into destination: TextInserter.Destination, using pasteboard: NSPasteboard
   ) throws {
     let defaults = UserDefaults.standard
     let key = ShortcutFeature.dateSnippets.rawValue
@@ -120,8 +120,8 @@ struct ShortcutFeatureTests {
     let date = try #require(Calendar(identifier: .gregorian).date(
       from: DateComponents(year: 2026, month: 12, day: 11, hour: 12)))
     Snippets.registerDates(in: bindings, now: { date }) { date, _, trigger in
-      try TextInserter.paste(
-        date, to: destination, using: pasteboard, secureInputEnabled: { false }, replacing: trigger)
+      try TextInserter.insert(
+        date, to: destination, mode: .paste, using: pasteboard, secureInputEnabled: { false }, replacing: trigger)
     }
     let input = trigger.map { KeyPress(key: .character($0)) }
     guard case .complete(let expand, let sequence, _) = bindings.matchSequence(input) else {
@@ -137,7 +137,7 @@ struct ShortcutFeatureTests {
     defer { pasteboard.releaseGlobally() }
     var field = "Due " + trigger
     var edits: [String] = []
-    let destination = TextInserter.PasteDestination(
+    let destination = TextInserter.Destination(
       isFocused: { edits.isEmpty }, isNonSecure: { true },
       sendPaste: {
         let text = try #require(pasteboard.string(forType: .string))
@@ -156,7 +156,7 @@ struct ShortcutFeatureTests {
     let pasteboard = NSPasteboard.withUniqueName()
     defer { pasteboard.releaseGlobally() }
     var field = "Due tdf"
-    let destination = TextInserter.PasteDestination(
+    let destination = TextInserter.Destination(
       isFocused: { field != textAtFocusLoss }, isNonSecure: { true },
       sendPaste: { Issue.record("Sent a date after the original field lost focus") },
       deleteBackward: { field.removeLast(); return true })
@@ -172,7 +172,7 @@ struct ShortcutFeatureTests {
     item.setString("", forType: .init("org.nspasteboard.ConcealedType"))
     try #require(pasteboard.writeObjects([item]))
     let changeCount = pasteboard.changeCount
-    let destination = TextInserter.PasteDestination(
+    let destination = TextInserter.Destination(
       isFocused: { true }, isNonSecure: { true },
       sendPaste: { Issue.record("Sent a paste despite a protected clipboard") },
       deleteBackward: { Issue.record("Deleted the trigger before checking the clipboard"); return false })

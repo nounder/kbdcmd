@@ -18,6 +18,40 @@ struct MeetingEchoEvidence {
   let cleanedMicrophone: [Float]
   let preferredDelaySamples: Int?
 
+  /// Decoding a nearly silent echo can produce entire invented utterances.
+  /// Require at least 20 dB of cleanup, a stable echo path, and no independent
+  /// speech even within half a timing frame (40 ms).
+  func containsOnlyPlaybackResidue(through cut: Int) -> Bool {
+    guard !Task.isCancelled, cut > 0, cut <= audio.frameCount,
+      let microphone = audio.tracks[.microphone], let playback = audio.tracks[.call],
+      microphone.count == audio.frameCount, playback.count == audio.frameCount,
+      cleanedMicrophone.count == audio.frameCount
+    else { return false }
+    let remaining = vDSP.sumOfSquares(cleanedMicrophone[..<cut])
+    guard remaining <= Self.localSpeechPower * Float(cut),
+      100 * remaining <= vDSP.sumOfSquares(microphone[..<cut]),
+      let path = confirmedPath(microphone, playback: playback)
+    else { return false }
+
+    let reference = audio.playbackHistory + playback
+    let hop = Self.frameLength / 2
+    for start in stride(from: 0, to: cut, by: hop) {
+      let range = start..<min(start + hop, cut)
+      let cleaned = cleanedMicrophone[range]
+      let floor = Self.quietPower * Float(range.count)
+      // Cleanup can spread some energy into adjacent silent frames.
+      if vDSP.sumOfSquares(cleaned) <= floor || vDSP.sumOfSquares(microphone[range]) <= floor { continue }
+      let match = path.min { abs($0.sample - start) < abs($1.sample - start) }!
+      let offset = audio.playbackHistory.count + start - match.delay
+      guard offset >= 0, offset + range.count <= reference.count else { return false }
+      let frame = Self.evaluate(
+        raw: microphone[range], cleaned: cleaned, render: reference[offset..<(offset + range.count)],
+        echoGain: Float(match.gain), checkingResidue: true)
+      guard frame == .echo || frame == .quiet else { return false }
+    }
+    return true
+  }
+
   func classify(_ words: [MeetingTranscriptLine.Word]) -> [Attribution] {
     guard !words.isEmpty, !Task.isCancelled,
       let microphone = audio.tracks[.microphone], let playback = audio.tracks[.call],
@@ -91,7 +125,8 @@ struct MeetingEchoEvidence {
   }
 
   private static func evaluate(
-    raw: ArraySlice<Float>, cleaned: ArraySlice<Float>, render: ArraySlice<Float>, echoGain: Float
+    raw: ArraySlice<Float>, cleaned: ArraySlice<Float>, render: ArraySlice<Float>, echoGain: Float,
+    checkingResidue: Bool = false
   ) -> Frame {
     let energyFloor = quietPower * Float(raw.count)
     let rawEnergy = vDSP.sumOfSquares(raw)
@@ -122,16 +157,21 @@ struct MeetingEchoEvidence {
     // Require at least 10 dB of cleanup before treating an echo-dominated
     // input's residual as evidence for an independently spoken word.
     let echoWasAttenuated = 10 * cleanEnergy <= rawEnergy
-    if independentClean >= speechFloor, independentClean >= cleanEnergy * 0.8,
-      independentRaw >= speechFloor,
+    // Before skipping recognition of a whole window, even faint independent
+    // energy is enough to keep it. A word-level decision needs stronger proof.
+    let localFloor = checkingResidue ? energyFloor : speechFloor
+    if independentClean >= localFloor, independentClean >= cleanEnergy * 0.8,
+      independentRaw >= localFloor,
       independentCross >= 0.65 * sqrt(independentRaw * independentClean),
-      isIndependentInput || echoWasAttenuated
+      checkingResidue || isIndependentInput || echoWasAttenuated
     {
       return .localSpeech
     }
+    if checkingResidue, cleanEnergy < speechFloor { return .quiet }
     guard (0.45...2.2).contains(measuredGain / echoGain), rawCoherence >= 0.38 else {
       return cleanEnergy <= energyFloor && rawEnergy < 4 * energyFloor ? .quiet : .unknown
     }
+    if checkingResidue { return .echo }
     // Require both a live playback path and an extremely quiet, attenuated
     // microphone residue. A high raw correlation alone is common in double-talk.
     if cleanEnergy <= 4 * energyFloor, cleanEnergy < 0.01 * rawEnergy { return .echo }

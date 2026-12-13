@@ -2,62 +2,57 @@ import Foundation
 
 public actor ModelDownloader {
   public static let shared = ModelDownloader()
-  private var operationInProgress = false
+  private var pending: Set<SpeechModel> = []
 
-  private static let modelDirectory = FileManager.default
-    .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-    .resolvingSymlinksInPath()
-    .appendingPathComponent("kbdcmd/models/parakeet-tdt-0.6b-v3")
-
-  private static let baseURL = URL(string:
-    "https://huggingface.co/\(ParakeetModelFiles.repo)/resolve/\(ParakeetModelManifest.revision)/")!
-
-  public static func modelsDirectory() -> URL { modelDirectory }
-
-  public static var hasDownloadedFiles: Bool {
-    hasDownloadedFiles(in: modelsDirectory())
+  public static func modelsDirectory() -> URL {
+    SpeechModelPackage.parakeetV3(.int8).directory
   }
 
-  private static func hasDownloadedFiles(in directory: URL) -> Bool {
-    (try? ParakeetModelCache.requireDirectory(directory)) != nil
+  public static var hasDownloadedFiles: Bool {
+    (try? ParakeetModelCache.requireDirectory(modelsDirectory())) != nil
   }
 
   static func fileAvailability(
-    precision: ParakeetEncoderPrecision, in directory: URL = modelsDirectory()
+    precision: ParakeetEncoderPrecision, model: SpeechModel = .parakeetV3, in directory: URL? = nil
   ) async -> ModelFileAvailability {
-    guard hasDownloadedFiles(in: directory) else { return .missing }
-    return modelsPresent(precision: precision, in: directory) ? .ready : .incomplete
+    guard let package = SpeechSelection(model: model, precision: precision).package else { return .missing }
+    let location = directory ?? package.directory
+    guard (try? ParakeetModelCache.requireDirectory(location)) != nil else { return .missing }
+    return modelsPresent(package, in: location) ? .ready : .incomplete
   }
 
   public static func downloadSizeBytes(precision: ParakeetEncoderPrecision) -> Int {
-    artifacts(for: precision).byteSize
+    SpeechModelPackage.parakeetV3(precision).download.byteSize
   }
 
   public static func modelsPresent(precision: ParakeetEncoderPrecision) -> Bool {
-    modelsPresent(precision: precision, in: modelsDirectory())
+    modelsPresent(SpeechSelection(model: .parakeetV3, precision: precision))
   }
 
-  private static func modelsPresent(precision: ParakeetEncoderPrecision, in directory: URL) -> Bool {
+  public static func modelsPresent(_ selection: SpeechSelection) -> Bool {
+    guard let package = selection.package else { return false }
+    return modelsPresent(package, in: package.directory)
+  }
+
+  private static func modelsPresent(_ package: SpeechModelPackage, in directory: URL) -> Bool {
     // This also runs on the Fn path. Loading verifies all pinned files before use.
-    guard hasCompletionMarker(for: precision, in: directory) else { return false }
-    return ParakeetModelFiles.required(precision: precision).allSatisfy {
+    guard hasCompletionMarker(for: package, in: directory) else { return false }
+    return package.required.allSatisfy {
       FileManager.default.fileExists(atPath: directory.appendingPathComponent($0).path)
     }
   }
 
-  static func discardCompletionMarker(for precision: ParakeetEncoderPrecision) {
-    let directory = modelsDirectory()
-    guard (try? ParakeetModelCache.requireDirectory(directory)) != nil else { return }
-    try? FileManager.default.removeItem(at: completionMarker(for: precision, in: directory))
+  static func discardCompletionMarker(for package: SpeechModelPackage) {
+    guard (try? ParakeetModelCache.requireDirectory(package.directory)) != nil else { return }
+    try? FileManager.default.removeItem(at: completionMarker(for: package.precision, in: package.directory))
   }
 
-  private static func artifacts(for precision: ParakeetEncoderPrecision) -> ModelArtifactDownload {
-    ModelArtifactDownload(baseURL: baseURL, files: ParakeetModelManifest.files(for: precision))
-  }
-
-  private static func hasCompletionMarker(for precision: ParakeetEncoderPrecision, in directory: URL) -> Bool {
-    let path = completionMarker(for: precision, in: directory).path
-    return (try? FileManager.default.attributesOfItem(atPath: path)[.type]) as? FileAttributeType == .typeRegular
+  private static func hasCompletionMarker(for package: SpeechModelPackage, in directory: URL) -> Bool {
+    let marker = completionMarker(for: package.precision, in: directory)
+    guard let attributes = try? FileManager.default.attributesOfItem(atPath: marker.path),
+      attributes[.type] as? FileAttributeType == .typeRegular,
+      attributes[.size] as? Int == package.revision.utf8.count else { return false }
+    return (try? Data(contentsOf: marker)) == Data(package.revision.utf8)
   }
 
   private static func completionMarker(for precision: ParakeetEncoderPrecision, in directory: URL) -> URL {
@@ -69,18 +64,29 @@ public actor ModelDownloader {
     force: Bool = false,
     progress: @escaping @Sendable (Double, String) -> Void = { _, _ in }
   ) async throws {
-    guard !operationInProgress else {
+    try await download(SpeechSelection(model: .parakeetV3, precision: precision), force: force, progress: progress)
+  }
+
+  public func download(
+    _ selection: SpeechSelection, force: Bool = false,
+    progress: @escaping @Sendable (Double, String) -> Void = { _, _ in }
+  ) async throws {
+    guard let package = selection.package else {
+      throw DictationError.downloadFailed("Apple speech languages are managed by macOS.")
+    }
+    if let reason = selection.model.unavailableReason { throw DictationError.downloadFailed(reason) }
+    guard pending.insert(package.model).inserted else {
       throw DictationError.downloadFailed("another model operation is in progress")
     }
-    operationInProgress = true
-    defer { operationInProgress = false }
+    defer { pending.remove(package.model) }
     try Task.checkCancellation()
 
-    let directory = Self.modelsDirectory()
-    let download = Self.artifacts(for: precision)
-    defer { DictationModelStatus.shared.finishDownload(available: Self.modelsPresent(precision: precision)) }
-    if !force, Self.modelsPresent(precision: precision) {
-      DictationModelStatus.shared.setDownloadPhase(.checkingFiles)
+    let directory = package.directory
+    let download = package.download
+    let status = DictationModelStatus.forModel(selection.model)
+    defer { status.finishDownload(available: Self.modelsPresent(selection)) }
+    if !force, Self.modelsPresent(selection) {
+      status.setDownloadPhase(.checkingFiles)
       do {
         try ParakeetModelCache.verify(at: directory, files: download.files)
         try Task.checkCancellation()
@@ -91,12 +97,12 @@ public actor ModelDownloader {
       } catch is CancellationError {
         throw CancellationError()
       } catch {
-        Self.discardCompletionMarker(for: precision)
+        Self.discardCompletionMarker(for: package)
       }
     }
 
     try await download.stage(for: directory, reuse: !force, report: { phase in
-      DictationModelStatus.shared.setDownloadPhase(phase)
+      status.setDownloadPhase(phase)
       switch phase {
       case .preparingDownload:
         progress(0, "Preparing download")
@@ -106,21 +112,25 @@ public actor ModelDownloader {
         break
       }
     }) { staging in
-      try Self.retainOtherEncoders(excluding: precision, from: directory, in: staging)
+      if selection.model == .parakeetV3 {
+        try Self.retainOtherEncoders(excluding: package.precision, from: directory, in: staging)
+      }
       try Task.checkCancellation()
-      try Self.writeCompletionMarker(for: precision, in: staging)
+      try Self.writeCompletionMarker(for: package.precision, in: staging, revision: package.revision)
       try ParakeetModelCache.publish(staging, at: directory)
     }
     progress(1.0, "done")
   }
 
-  public func deleteModels() async throws {
-    guard !operationInProgress else {
+  public func deleteModels(_ selection: SpeechSelection = .init(model: .parakeetV3)) async throws {
+    guard let package = selection.package else {
+      throw DictationError.processingFailed("Apple speech languages are managed by macOS.")
+    }
+    guard pending.insert(selection.model).inserted else {
       throw DictationError.downloadFailed("wait for the current model operation to finish")
     }
-    operationInProgress = true
-    defer { operationInProgress = false }
-    try await ParakeetTranscriber.shared.removeDownloadedDictationModels()
+    defer { pending.remove(selection.model) }
+    try await ParakeetTranscriber.shared.removeDownloadedDictationModels(package)
   }
 
   // Keep the other encoder when it still verifies, even if a shared file
@@ -129,7 +139,7 @@ public actor ModelDownloader {
     excluding precision: ParakeetEncoderPrecision, from cache: URL, in staging: URL
   ) throws {
     for other in ParakeetEncoderPrecision.allCases where other != precision {
-      guard hasCompletionMarker(for: other, in: cache) else { continue }
+      guard hasCompletionMarker(for: .parakeetV3(other), in: cache) else { continue }
       let files = ParakeetModelManifest.files(for: other).filter { $0.path.hasPrefix(other.encoderFileName + "/") }
       let copied = try files.allSatisfy { file in
         try Task.checkCancellation()
@@ -145,8 +155,10 @@ public actor ModelDownloader {
     }
   }
 
-  private static func writeCompletionMarker(for precision: ParakeetEncoderPrecision, in directory: URL) throws {
-    try Data(ParakeetModelManifest.revision.utf8).write(
+  private static func writeCompletionMarker(
+    for precision: ParakeetEncoderPrecision, in directory: URL, revision: String = ParakeetModelManifest.revision
+  ) throws {
+    try Data(revision.utf8).write(
       to: completionMarker(for: precision, in: directory), options: .atomic)
   }
 }

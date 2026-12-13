@@ -33,6 +33,10 @@ struct MeetingTranscriptLabeling {
     let observedThrough: Int
     let finished: Bool
     let speaker: (Int, Int) -> Int?
+
+    func isPending(through end: Int) -> Bool {
+      !finished && end > producedThrough && observedThrough - end < maximumDelay
+    }
   }
 
   private struct Pending {
@@ -45,12 +49,17 @@ struct MeetingTranscriptLabeling {
   private static let maximumPendingChunks = 4
   private static let maximumDelay = ParakeetConstants.sampleRate * 3
   private var pending: [Pending] = []
+  // The model can detect voices without any words (including background audio).
+  // Assign display numbers as transcript words settle, ignoring transient previews.
+  private var speakerNumbers: [Int: Int] = [:]
 
   mutating func render(
     _ lines: [MeetingTranscriptLine], committed: Bool, evidence: Evidence?, normalize: (String) -> String
   ) -> [MeetingTranscriptLine] {
     let canDefer = committed && pending.count < Self.maximumPendingChunks
-    let rendered = Self.render(lines, evidence: evidence, canDefer: canDefer, normalize: normalize)
+    var numbers = speakerNumbers
+    let rendered = Self.render(lines, evidence: evidence, canDefer: canDefer, numbers: &numbers, normalize: normalize)
+    if committed { speakerNumbers = numbers }
     guard let nextEndSample = Self.earliestPendingEnd(in: rendered) else { return rendered }
     let id = UUID()
     let displayed = Self.tag(rendered, with: id)
@@ -64,13 +73,12 @@ struct MeetingTranscriptLabeling {
     for var chunk in pending {
       let updated: [MeetingTranscriptLine]
       if let evidence {
-        let expired = evidence.observedThrough - chunk.nextEndSample >= Self.maximumDelay
-        let canDefer = !evidence.finished && !expired
-        if canDefer && evidence.producedThrough < chunk.nextEndSample {
+        if evidence.isPending(through: chunk.nextEndSample) {
           retained.append(chunk)
           continue
         }
-        updated = Self.render(chunk.original, evidence: evidence, canDefer: canDefer, normalize: normalize)
+        updated = Self.render(chunk.original, evidence: evidence, canDefer: true,
+          numbers: &speakerNumbers, normalize: normalize)
       } else {
         // A model failure is terminal for this session. Keep assignments
         // already delivered and finalize the still-pending words as generic.
@@ -97,17 +105,19 @@ struct MeetingTranscriptLabeling {
   }
 
   private static func render(
-    _ lines: [MeetingTranscriptLine], evidence: Evidence?, canDefer: Bool, normalize: (String) -> String
+    _ lines: [MeetingTranscriptLine], evidence: Evidence?, canDefer: Bool, numbers: inout [Int: Int],
+    normalize: (String) -> String
   ) -> [MeetingTranscriptLine] {
     guard let evidence else { return MeetingTranscriptLine.chronological(lines) }
     let labeled = lines.flatMap { line in
       line.labelingTimedWords(normalize: normalize) { word in
         guard word.endSample > word.startSample else { return (.unknown, nil) }
         if word.endSample > evidence.producedThrough {
-          return (canDefer && !evidence.finished ? .pending : .unknown, nil)
+          return (canDefer && evidence.isPending(through: word.endSample) ? .pending : .unknown, nil)
         }
         if let speaker = evidence.speaker(word.startSample, word.endSample) {
-          return (.assigned, speaker)
+          if numbers[speaker] == nil { numbers[speaker] = numbers.count }
+          return (.assigned, numbers[speaker])
         }
         return (.unknown, nil)
       }

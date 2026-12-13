@@ -47,12 +47,23 @@ Open **Settings…** from the Kbdcmd menu bar icon. Under **General**, turn on *
 
 ## Dictation
 
-Kbdcmd uses NVIDIA Parakeet TDT v3 for offline dictation. The model automatically recognizes 25 languages, including English and Polish, and runs locally through Core ML after download.
+Kbdcmd recognizes speech on this Mac. Choose **Dictation** and **Live Transcribe** independently under **Settings → Speech models**. Both default to Parakeet TDT v3. A recording keeps its recognizer through pause, resume, and the final pass. If both features use the same model, Kbdcmd shares the downloaded files and reuses the loaded model when the language and compute settings match.
+
+| Recognizer | When to use it | Setup |
+| --- | --- | --- |
+| [Parakeet TDT v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) | Fast dictation and live previews in 25 languages, including English and Polish. Supports hotwords. | About 483 MB with the default INT8 encoder |
+| [Parakeet Ultra](https://huggingface.co/moondream/parakeet-ultra) | An alternative for noisy speech with the same languages and hotwords. | About 632 MB |
+| [Cohere Transcribe 2 Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) | Detects 14 languages including Polish, English, Japanese, and Arabic. Longer previews can take more time. | About 585 MB |
+| [Apple Speech Analyzer](https://developer.apple.com/videos/play/wwdc2025/277/) | Choose a language separately for each use. macOS lists supported languages and manages their files. | A supported Mac with macOS 26 or later and a build made with the macOS 26 SDK or newer |
+
+The three downloadable models run directly through Core ML. Apple Speech Analyzer uses the speech assets managed by macOS. Recognition runs locally and never sends the recording to a transcription service. The command-line dictation tool keeps its own Parakeet TDT v3 workflow.
+
+[Compare English and Polish accuracy and speed for dictation and Live Transcribe](doc/speech-model-comparison.md).
 
 ### First recording
 
 1. Open **Kbdcmd → Settings… → Dictation** and make sure **Enable dictation** is on.
-2. Click **Download** in the **NVIDIA Parakeet TDT v3** row. The download is about 500 MB. Settings shows transfer progress and then indicates when the model is loading into memory.
+2. In **Speech models**, click **Download** beside the model if needed, then select it in the **Dictation** column. For Apple Speech Analyzer, open **Options** on its row, choose a **Dictation language** and download it if prompted. Allow time for the first load while Core ML prepares a downloaded model for this Mac.
 3. Focus a text field and hold <kbd>fn</kbd> while speaking. Release it to insert the transcript. macOS asks for Microphone access on first use.
 
 If you try the shortcut before downloading the model, Kbdcmd points you to Settings without starting a recording. For the default <kbd>fn</kbd> shortcut, set **System Settings → Keyboard → Press 🌐 key to → Do Nothing** to avoid opening the emoji picker or Apple Dictation.
@@ -69,11 +80,18 @@ Recordings have a five-minute limit. Kbdcmd discards the recording if you reach 
 
 The **Cancel shortcut** discards a recording without inserting text. It defaults to <kbd>esc</kbd> and can also be set to <kbd>F12</kbd> or <kbd>Delete</kbd>. Choose a **Microphone** or leave it on **Default** to use the macOS default input at the start of each recording. **Mute system audio** temporarily mutes playback during recording.
 
-**Format numbers, dates, and times** uses English rules, such as turning “ten thirty a m” into “10:30 AM”. Under **Custom vocabulary**, add one hotword per line for names, acronyms, or phrases that dictation often mishears. Increasing **Recognition strength** makes those phrases more likely to appear, including when you say something similar.
+**Format numbers, dates, and times** uses English rules, such as turning “ten thirty a m” into “10:30 AM”. For either Parakeet model, add one hotword per line under **Custom vocabulary** for names, acronyms, or phrases. Increasing **Recognition strength** makes those phrases more likely to appear, including when you say something similar.
 
 ### Text insertion
 
 Under **Insert text using**, **Clipboard paste** is the default. Choose **Direct insertion** to keep dictated text off the clipboard during insertion. If the field can't accept the text or focus changes before insertion, the dictation overlay offers **Copy transcript** for manual paste. Kbdcmd blocks insertion into recognized secure text fields and while macOS Secure Event Input is active.
+
+Both modes use two independent switches under **Settings → Dictation → Text insertion**. Both are on by default.
+
+- **Smart spacing** adds missing spaces before and after new text, including when you replace a selection. Two separate dictations become “Testing now. Testing again.” It respects existing whitespace, brackets, closing punctuation, and Chinese, Japanese, and Korean characters.
+- **Smart capitalization** adjusts the first word to fit its sentence. For example, “Store today” after “I went to the” becomes “store today”. A new sentence, line, or list item starts with a capital. Kbdcmd preserves “I”, acronyms, mixed case, and custom vocabulary.
+
+At insertion time Kbdcmd asks macOS Accessibility for short ranges next to the selection. It processes them locally and discards them. If a field doesn't expose cursor context, capitalization treats the dictation as a new sentence and spacing adds a trailing space. Turn both off to insert the recognizer’s text unchanged. These switches apply only to dictation.
 
 With **Clipboard paste**, the transcript replaces the general clipboard contents and stays there until the clipboard changes. Clipboard managers may keep a copy. If the clipboard contains an item marked concealed or transient by another app, Kbdcmd offers **Copy transcript** so you can choose whether to replace it.
 
@@ -81,15 +99,19 @@ With **Clipboard paste**, the transcript replaces the general clipboard contents
 
 ### Model files and memory
 
-Settings shows the full download size and status for **NVIDIA Parakeet TDT v3**, **LocalVQE**, and **LS-EEND AMI**. The Kbdcmd menu bar also shows Parakeet’s status.
+In **Settings → Speech models**, select one model in each column. You can select the same row for both **Dictation** and **Live Transcribe**. A recording locks its own column.
+
+Open **Options** on the **Apple Speech Analyzer** row to see which languages macOS supports. After you select Apple in either column, its **Options** menu shows a language picker for that feature. Dictation and Live Transcribe can use different languages and regions. Choose an installed language or click **Download** to install the selected language on this Mac.
 
 - **Download** shows progress and checks file sizes and SHA-256 checksums against the pinned model revision before installing. Kbdcmd reuses verified files that are already on disk.
-- **Load** puts a downloaded model into memory. **Unload** frees memory and keeps the files on disk. Each model has its own automatic unload delay, which defaults to five minutes.
-- **Delete files…** frees disk space. Use **Download** when you want the model again.
+- **Installed** means the files are on disk. **Loaded** means the model is also in memory. Open **Options** on its row to **Load** or **Unload** it manually. **Unload idle models** applies to each speech model independently and defaults to five minutes.
+- To free disk space, choose a replacement in any column that uses the model, then open **Options → Delete files…** and confirm.
 
-For Parakeet, Kbdcmd verifies a private snapshot of the compiled model and reuses its path across launches so Core ML can reuse its cached preparation. On volumes that support copy-on-write cloning, the snapshot shares the model’s disk blocks. Other volumes need space for a copy. Deleting the Parakeet files also removes its verified snapshots.
+**Settings → Live Transcription** manages LocalVQE and [pyannote Community-1](https://huggingface.co/FluidInference/speaker-diarization-coreml), each with its own idle timer. The menu bar shows the selected dictation model when idle and the live model during a meeting.
 
-When dictation is enabled, Kbdcmd preloads the downloaded model at app launch unless **Unload model** is set to **Immediately**. Turning dictation off disables **Load** and the automatic unload picker. You can still download or delete the files and manually unload a loaded model. If dictation is off when a download finishes, the files are saved and the model stays unloaded.
+Kbdcmd verifies a private snapshot of each downloaded speech model and reuses its path across launches so Core ML can reuse its cached preparation. On volumes that support copy-on-write cloning, the snapshot shares the model’s disk blocks. Other volumes need space for a copy. Deleting a model also removes its snapshots.
+
+Kbdcmd prepares an installed dictation model at launch when dictation is enabled. Opening **Live Transcribe** also starts preparing its selected model, unless a tuned profile needs the actual meeting setup. Set **Unload idle models** to **Immediately** to skip preloading. A model stays in memory while either feature is using it.
 
 ### Live meeting transcription
 
@@ -107,15 +129,15 @@ In the archive viewer, choose **Summarize → Apple Intelligence** to generate a
 
 Use **Pause** to stop capturing both sources and keep the transcript so far. **Resume** continues the same transcript with the same sources. Both controls are also available from the menu bar while a session is open.
 
-Turn on **Timestamps** in the title bar to show elapsed recording time beside each turn and include it in copied transcripts. Elapsed time counts only recorded audio.
+Turn on **Timestamps** in **Options** before recording to show elapsed recording time beside each turn and include it in copied transcripts. Elapsed time counts only recorded audio.
 
-Before pressing **Start**, enable **Neural echo on untested setups** to use LocalVQE before calibrating your microphone and speakers. Enable **Label speakers** to group voices from the selected app as Speaker 1, Speaker 2, and so on. The options can run independently. Kbdcmd downloads models on first use and runs them locally. You can download and load a model in Settings before the meeting to reduce startup time. Text appears while the speaker model processes the latest words. **Stop** settles any remaining labels before saving. The transcript uses **Speaker** for uncertain sections. If an optional model fails to load, the meeting can continue with standard processing.
+Before pressing **Start**, enable **Neural echo on untested setups** to use LocalVQE before calibrating your microphone and speakers. Enable **Label speakers** to group voices from the selected app as Speaker 1, Speaker 2, and so on. The options can run independently. Kbdcmd downloads these optional models on first use and runs them locally. You can download and load a model in Settings before the meeting to reduce startup time. Text appears while the speaker model processes the latest words. **Stop** settles any remaining labels before saving. The transcript uses **Speaker** for uncertain sections. If an optional model fails to load, the meeting can continue with standard processing.
 
-Enable **Refine after Stop** before starting a meeting to check difficult joins in the transcript. Kbdcmd temporarily keeps the first hour of cleaned audio on this Mac and uses the existing Parakeet model after **Stop**. The live transcript stays available to copy during this step. **Cancel refinement** saves the live transcript. Kbdcmd discards temporary audio when refinement finishes or is canceled.
+Enable **Refine after Stop** before starting a meeting to check difficult joins in the transcript. Kbdcmd temporarily keeps the first hour of cleaned audio on this Mac and uses the selected Live Transcribe recognizer after **Stop**. The live transcript stays available to copy during this step. **Cancel refinement** saves the live transcript. Kbdcmd discards temporary audio when refinement finishes or is canceled.
 
-Under **Settings → Live Transcription**, manage **LocalVQE** for echo cleanup and **LS-EEND AMI** for speaker labels. A paused transcript keeps its models in use until you stop it.
+**Label speakers** uses a separate 21.6 MB Core ML download with any of the four speech recognizers. Kbdcmd compares voices in overlapping ten-second windows. It keeps speaker numbers across pauses and starts fresh for each meeting. Very brief or overlapping replies can remain unnumbered. A paused transcript keeps its models in use until you stop it. [How Kbdcmd assigns labels and how we tested it](doc/meeting-speaker-models.md)
 
-**Test performance** compares compute settings for Parakeet and the enabled meeting models using locally generated speech. Run it while Kbdcmd is idle after downloading those models. The settings show the measured load and replay times and save the selected profile for meetings with that model combination. **Use defaults** clears an optimized profile.
+When either Parakeet model is selected for Live Transcribe, **Test performance** compares compute settings for that model and the enabled meeting models using locally generated speech. Run it while Kbdcmd is idle after downloading those models. The settings show the measured load and replay times and save the selected profile for meetings with that model combination. **Use defaults** clears an optimized profile.
 
 **Test echo setup…** compares standard cleanup and installed LocalVQE on the same captured audio. Stay quiet during playback, read the first prompt over playback, then pause playback and read the second prompt. The test compares false **You** words and words retained in both prompts, alongside echo measurements. Kbdcmd automatically uses a saved filter for the verified microphone and output setup. An inconclusive test preserves the previous choice.
 
