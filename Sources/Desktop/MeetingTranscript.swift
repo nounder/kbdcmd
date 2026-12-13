@@ -833,38 +833,20 @@ struct MeetingTranscriptView: View {
       optionToggle("Timestamps",
         detail: "Show elapsed time beside each turn and include it when copying.", isOn: $meeting.showsTimestamps)
       Divider()
-      VStack(alignment: .leading, spacing: 4) {
+      WorkspaceOptionRow(detail: Text(echoDetail)) {
         Button("Test echo setup…", action: prepareEchoTest)
           .buttonStyle(.bordered)
           .disabled(!hasSource)
           .help("Measure the selected app’s playback and your microphone for echo.")
-        Text(echoDetail)
-          .font(.caption)
-          .foregroundStyle(palette.secondaryText)
-          .fixedSize(horizontal: false, vertical: true)
       }
     }
     .disabled(meeting.phase != .idle)
   }
 
   private func optionToggle(_ title: LocalizedStringKey, detail: LocalizedStringKey, isOn: Binding<Bool>) -> some View {
-    HStack(spacing: 12) {
-      optionLabel(title, detail: detail)
-        .accessibilityHidden(true)
-      Spacer(minLength: 0)
+    WorkspaceOptionRow(title: title, detail: Text(detail)) {
       Toggle(title, isOn: isOn)
         .labelsHidden()
-        .accessibilityHint(Text(detail))
-    }
-  }
-
-  private func optionLabel(_ title: LocalizedStringKey, detail: LocalizedStringKey) -> some View {
-    VStack(alignment: .leading, spacing: 4) {
-      Text(title)
-      Text(detail)
-        .font(.caption)
-        .foregroundStyle(palette.secondaryText)
-        .fixedSize(horizontal: false, vertical: true)
     }
   }
 

@@ -232,24 +232,8 @@ class SettingsStore: ObservableObject {
   }
 }
 
-enum ModelOperation {
-  case download, load, unload, delete
-}
-
 struct SettingsView: View {
   private static let documentWidth: CGFloat = 640
-
-  private enum ManagedModel: Equatable {
-    case speech(SpeechModel)
-    case meeting(MeetingOptionalModel)
-
-    var title: String {
-      switch self {
-      case .speech(let model): return model.displayName
-      case .meeting(let model): return model.displayName
-      }
-    }
-  }
 
   private let meeting: MeetingTranscription
   private let archiveListRequest: UUID
@@ -285,7 +269,6 @@ struct SettingsView: View {
   @StateObject private var shortcutRecorder = TranscribeShortcutRecorder()
   @ViewState private var meetingPhase: MeetingTranscription.Phase
   @ViewState private var showStartupSwitchConfirmation = false
-  @ViewState private var modelToDelete: ManagedModel?
   @ViewState private var meetingUnloadDelays = Dictionary(uniqueKeysWithValues: MeetingOptionalModel.allCases.map {
     ($0, MeetingModelSettings.unloadDelay(for: $0))
   })
@@ -575,7 +558,9 @@ struct SettingsView: View {
         switch destination {
         case .general: generalSettings
         case .shortcuts: shortcutSettings
-        case .speechModels: speechModelSettings
+        case .speechModels:
+          speechModelSettings
+          customVocabularySettings
         case .dictation: dictationSettings
         case .meetingTranscript: meetingTranscriptSettings
         }
@@ -658,8 +643,8 @@ struct SettingsView: View {
     let liveLocked = meetingOptionsLocked || echoTestIsRunning
     let appleOptions = AppleSpeechOptions(
       languages: appleLanguages,
-      dictation: dictationModel == .apple ? .init(language: $dictationLanguage, locked: dictationLocked) : nil,
-      live: liveModel == .apple ? .init(language: $liveLanguage, locked: liveLocked) : nil,
+      dictation: .init(language: $dictationLanguage, usesApple: dictationModel == .apple, locked: dictationLocked),
+      live: .init(language: $liveLanguage, usesApple: liveModel == .apple, locked: liveLocked),
       installing: installingLanguage, install: installLanguage)
     return VStack(alignment: .leading, spacing: 12) {
       Text(speechModelHint(appleNeedsSetup: appleOptions.needsSetup))
@@ -668,9 +653,9 @@ struct SettingsView: View {
         .padding(.leading, WorkspaceDocumentStyle.cardContentInset)
 
       VStack(spacing: 0) {
-        Grid(horizontalSpacing: 12, verticalSpacing: 0) {
-          SpeechModelRow.header(dictationLocked: dictationLocked, liveLocked: liveLocked)
-            .foregroundStyle(palette.secondaryText)
+        ModelTable {
+          SpeechModelRow.headings(dictationLocked: dictationLocked, liveLocked: liveLocked)
+        } rows: {
           ForEach(SpeechModel.allCases) { model in
             rowDivider.gridCellUnsizedAxes(.horizontal)
             SpeechModelRow(
@@ -684,7 +669,7 @@ struct SettingsView: View {
           }
         }
         rowDivider
-        modelUnloadRow("Unload idle models", selection: $settings.modelUnloadDelay)
+        speechModelUnloadRow
       }
       .background(palette.insetFill, in: RoundedRectangle(cornerRadius: 12))
     }
@@ -748,6 +733,72 @@ struct SettingsView: View {
         // A preflight on tab entry is optional. Start reports setup errors.
         if previous != nil, use.selection() == selection { modelOperationError = error.localizedDescription }
       }
+    }
+  }
+
+  private var supportsHotwords: Bool { dictationModel.isParakeet || liveModel.isParakeet }
+
+  private var hotwordHint: String {
+    let features: String
+    switch (dictationModel.isParakeet, liveModel.isParakeet) {
+    case (true, true): features = "Dictation and Live Transcribe"
+    case (true, false): features = "Dictation only"
+    case (false, true): features = "Live Transcribe only"
+    case (false, false): return "Choose a Parakeet model above to use hotwords for speech recognition."
+    }
+    return "Parakeet uses these words in \(features). Enter one word or phrase per line."
+  }
+
+  private var customVocabularySettings: some View {
+    settingsGroup("Custom vocabulary") {
+      VStack(alignment: .leading, spacing: 8) {
+        rowLabel("Hotwords", detail: hotwordHint)
+        TextEditor(text: $settings.hotwordsText)
+          .focused($hotwordsFocused)
+          .accessibilityLabel("Hotwords")
+          .scrollContentBackground(.hidden)
+          .padding(8)
+          .frame(height: 90)
+          .modifier(WorkspaceFieldStyle(focused: $hotwordsFocused))
+        if let error = settings.hotwordError {
+          Text(error)
+            .font(.caption)
+            .foregroundStyle(palette.secondaryText)
+        }
+      }
+      .padding(.horizontal, WorkspaceDocumentStyle.cardContentInset)
+      .padding(.vertical, 10)
+      rowDivider
+      VStack(alignment: .leading, spacing: 8) {
+        HStack {
+          Text("Recognition strength")
+          Spacer()
+          Text(recognitionStrengthLabel)
+            .font(.caption)
+            .foregroundStyle(palette.secondaryText)
+        }
+        Slider(value: $settings.hotwordBoost, in: 0.5...8)
+          .accessibilityLabel("Recognition strength")
+          .accessibilityValue(recognitionStrengthLabel)
+        HStack {
+          Text("Subtle")
+          Spacer()
+          Text("Balanced")
+          Spacer()
+          Text("Aggressive")
+        }
+        .font(.caption)
+        .foregroundStyle(palette.secondaryText)
+        Text("Higher strength favors your hotwords more, but can insert them when you said something else.")
+          .font(.caption)
+          .foregroundStyle(palette.secondaryText)
+      }
+      .padding(.horizontal, WorkspaceDocumentStyle.cardContentInset)
+      .padding(.vertical, 10)
+    }
+    .disabled(!supportsHotwords)
+    .onChange(of: hotwordsFocused && !supportsHotwords) { _, focusedWhileDisabled in
+      if focusedWhileDisabled { hotwordsFocused = false }
     }
   }
 
@@ -827,59 +878,6 @@ struct SettingsView: View {
       toggleRow("Format numbers, dates, and times", detail: "For example, “ten thirty a m” becomes “10:30 AM”.", isOn: $settings.inverseTextNormalization)
         .disabled(!settings.dictationEnabled)
     }
-
-    settingsGroup("Custom vocabulary") {
-      VStack(alignment: .leading, spacing: 8) {
-        rowLabel(
-          "Hotwords",
-          detail: dictationModel.isParakeet || liveModel.isParakeet
-            ? "Parakeet uses these words in dictation or live transcripts. Enter one word or phrase per line."
-            : "Select a Parakeet model under Speech models to use custom vocabulary."
-        )
-        TextEditor(text: $settings.hotwordsText)
-          .focused($hotwordsFocused)
-          .accessibilityLabel("Hotwords")
-          .scrollContentBackground(.hidden)
-          .padding(8)
-          .frame(height: 90)
-          .modifier(WorkspaceFieldStyle(focused: $hotwordsFocused))
-        if let error = settings.hotwordError {
-          Text(error)
-            .font(.caption)
-            .foregroundStyle(palette.secondaryText)
-        }
-      }
-      .padding(.horizontal, WorkspaceDocumentStyle.cardContentInset)
-      .padding(.vertical, 10)
-      rowDivider
-      VStack(alignment: .leading, spacing: 8) {
-        HStack {
-          Text("Recognition strength")
-          Spacer()
-          Text(recognitionStrengthLabel)
-            .font(.caption)
-            .foregroundStyle(palette.secondaryText)
-        }
-        Slider(value: $settings.hotwordBoost, in: 0.5...8)
-          .accessibilityLabel("Recognition strength")
-          .accessibilityValue(recognitionStrengthLabel)
-        HStack {
-          Text("Subtle")
-          Spacer()
-          Text("Balanced")
-          Spacer()
-          Text("Aggressive")
-        }
-        .font(.caption)
-        .foregroundStyle(palette.secondaryText)
-        Text("Higher strength favors your hotwords more, but can insert them when you said something else.")
-          .font(.caption)
-          .foregroundStyle(palette.secondaryText)
-      }
-      .padding(.horizontal, WorkspaceDocumentStyle.cardContentInset)
-      .padding(.vertical, 10)
-    }
-    .disabled(!dictationModel.isParakeet && !liveModel.isParakeet)
   }
 
   private var launchAtLoginRow: some View {
@@ -1015,28 +1013,24 @@ struct SettingsView: View {
 
   @ViewBuilder
   private var meetingTranscriptSettings: some View {
-    settingsGroup("Echo cleanup") {
-      toggleRow("Neural echo on untested setups",
-        detail: "Test echo setup saves the preferred filter for a calibrated microphone and speaker.", isOn: $neuralEcho)
-        .disabled(meetingOptionsLocked)
-        .help(meetingOptionsLocked
-          ? "Stop the transcript to change this setting"
-          : "Applies to the next transcript that includes the microphone")
-      rowDivider
-      meetingModelRow(.neuralEcho)
-      rowDivider
-      meetingModelUnloadRow(.neuralEcho)
+    ModelTable {
+      Text("Feature")
+        .frame(width: 165, alignment: .leading)
+        .gridColumnAlignment(.leading)
+      Text("Enabled").frame(width: 55)
+    } rows: {
+      rowDivider.gridCellUnsizedAxes(.horizontal)
+      meetingModelRow(
+        .neuralEcho, feature: "Neural echo cleanup", detail: "On untested setups", enabled: $neuralEcho,
+        help: "Tested setups use the filter saved by Test echo setup."
+      )
+      rowDivider.gridCellUnsizedAxes(.horizontal)
+      meetingModelRow(
+        .speakerDiarization, feature: "Speaker labels", detail: "For the selected app", enabled: $speakerLabels,
+        help: "Give each speaker in the selected app a number. Your voice appears as “You”."
+      )
     }
-
-    settingsGroup("Speaker labels") {
-      toggleRow("Label speakers", isOn: $speakerLabels)
-        .disabled(meetingOptionsLocked)
-        .help(meetingOptionsLocked ? "Stop the transcript to change this setting" : "Applies to the next transcript")
-      rowDivider
-      meetingModelRow(.speakerDiarization)
-      rowDivider
-      meetingModelUnloadRow(.speakerDiarization)
-    }
+    .background(palette.insetFill, in: RoundedRectangle(cornerRadius: 12))
 
     if liveModel.isParakeet {
       settingsGroup("Processing") {
@@ -1057,97 +1051,50 @@ struct SettingsView: View {
     return options
   }
 
-  private func meetingModelRow(_ optionalModel: MeetingOptionalModel) -> some View {
-    let model = ManagedModel.meeting(optionalModel)
-    let state = meetingModelStatus.state(for: optionalModel)
-    let inUse = meetingModelStatus.isInUse(optionalModel)
-    let hasModelFiles = meetingModelStatus.fileAvailability(for: optionalModel) != .missing
-    let detail = optionalModel == .neuralEcho
-      ? "Reduces echo from your speakers." : "Numbers speakers in the selected app."
-    let size = ByteCountFormatter.string(fromByteCount: Int64(optionalModel.downloadSizeBytes), countStyle: .file)
-    return settingRow(model.title, detail: "\(detail) \(size) download.") {
-      HStack(spacing: 8) {
-        modelStatusControls(model, state: state, inUse: inUse, hasModelFiles: hasModelFiles)
-        if hasModelFiles || state == .loaded {
-          Button("Delete files…", role: .destructive) { modelToDelete = model }
-            .disabled(state.isBusy || inUse)
-            .accessibilityLabel("Delete \(model.title) files")
-            .help("Remove the downloaded files to free disk space")
-        }
-      }
-      .lineLimit(1)
-      .fixedSize(horizontal: true, vertical: false)
-    }
-    .confirmationDialog("Delete \(model.title)?", isPresented: Binding(
-      get: { modelToDelete == model },
-      set: { if !$0 && modelToDelete == model { modelToDelete = nil } }
-    )) {
-      Button("Delete Model", role: .destructive) {
-        runModelOperation(.delete, for: model)
-      }
-    } message: {
-      Text("The model will need to be downloaded again before it can be used.")
-    }
-  }
-
-  @ViewBuilder
-  private func modelStatusControls(
-    _ model: ManagedModel, state: ModelLifecycleState, inUse: Bool, hasModelFiles: Bool
+  private func meetingModelRow(
+    _ model: MeetingOptionalModel, feature: String, detail: String, enabled: Binding<Bool>, help: String
   ) -> some View {
-    switch state {
-    case .notDownloaded:
-      modelStatusLabel(hasModelFiles ? "Download incomplete" : state.displayLabel)
-      Button("Download") { runModelOperation(.download, for: model) }
-        .disabled(inUse)
-        .accessibilityLabel("Download \(model.title)")
-    case .notLoaded:
-      modelStatusLabel(state.displayLabel)
-      Button("Load") { runModelOperation(.load, for: model) }
-        .disabled(inUse)
-        .accessibilityLabel("Load \(model.title)")
-    case .loaded:
-      HStack(spacing: 6) {
-        Circle().fill(.green).frame(width: 8, height: 8)
-          .accessibilityHidden(true)
-        modelStatusLabel(inUse ? "Loaded · In use" : state.displayLabel)
+    let size = ByteCountFormatter.string(fromByteCount: Int64(model.downloadSizeBytes), countStyle: .file)
+    return ModelTableRow(
+      model: .meeting(model), subtitle: size, state: meetingModelStatus.state(for: model),
+      availability: meetingModelStatus.fileAvailability(for: model), inUse: meetingModelStatus.isInUse(model),
+      unloadDelay: meetingUnloadDelay(for: model),
+      perform: { runModelOperation($0, for: .meeting(model)) }
+    ) {
+      VStack(alignment: .leading, spacing: 4) {
+        Text(feature)
+        Text(detail).font(.subheadline).foregroundStyle(palette.secondaryText)
       }
-      Button("Unload") { runModelOperation(.unload, for: model) }
-        .disabled(inUse)
-        .accessibilityLabel("Unload \(model.title)")
-        .help(inUse ? "Finish transcription before unloading this model" : "Free model memory now")
-    case .preparingDownload, .downloading, .verifyingDownload, .checkingFiles, .loading, .deleting:
-      modelProgress(state.displayLabel)
+      .help(help)
+
+      settingsSwitch(feature, isOn: enabled)
+        .disabled(meetingOptionsLocked)
+        .accessibilityHint(detail)
+        .help(meetingOptionsLocked ? "Stop the transcript to change this setting." : help)
     }
   }
 
-  private func meetingModelUnloadRow(_ model: MeetingOptionalModel) -> some View {
-    modelUnloadRow("Unload \(model.displayName)", selection: Binding(
+  private func meetingUnloadDelay(for model: MeetingOptionalModel) -> Binding<DictationSettings.ModelUnloadDelay> {
+    Binding(
       get: { meetingUnloadDelays[model] ?? MeetingModelSettings.unloadDelay(for: model) },
       set: { delay in
         meetingUnloadDelays[model] = delay
         MeetingModelSettings.setUnloadDelay(delay, for: model)
         Task { await ParakeetTranscriber.shared.updateMeetingModelUnloadDelay(model) }
       }
-    ))
+    )
   }
 
-  private func modelUnloadRow(
-    _ title: String, selection: Binding<DictationSettings.ModelUnloadDelay>, enabled: Bool = true
-  ) -> some View {
+  private var speechModelUnloadRow: some View {
+    let title = "Unload idle models"
     let detail: String
-    switch selection.wrappedValue {
+    switch settings.modelUnloadDelay {
     case .never: detail = "Keep the model in memory for the next recording."
     case .immediately: detail = "Free model memory as soon as it’s idle."
     default: detail = "Free model memory after this much idle time. The files stay on disk."
     }
     return settingRow(title, detail: detail) {
-      Picker(title, selection: selection) {
-        ForEach(DictationSettings.ModelUnloadDelay.allCases) { delay in
-          Text(delay.label).tag(delay)
-        }
-      }
-      .settingsMenu()
-      .disabled(!enabled)
+      ModelUnloadPicker(title: title, selection: $settings.modelUnloadDelay)
     }
   }
 
@@ -1184,19 +1131,6 @@ struct SettingsView: View {
         modelOperationError = "\(model.title)\n\(error.localizedDescription)"
       }
     }
-  }
-
-  private func modelProgress(_ message: String) -> some View {
-    HStack(spacing: 6) {
-      ProgressView().controlSize(.small)
-      modelStatusLabel(message)
-    }
-  }
-
-  private func modelStatusLabel(_ label: String) -> some View {
-    Text(label)
-      .font(.caption)
-      .foregroundStyle(palette.secondaryText)
   }
 }
 

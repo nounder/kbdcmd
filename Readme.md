@@ -80,7 +80,7 @@ Recordings have a five-minute limit. Kbdcmd discards the recording if you reach 
 
 The **Cancel shortcut** discards a recording without inserting text. It defaults to <kbd>esc</kbd> and can also be set to <kbd>F12</kbd> or <kbd>Delete</kbd>. Choose a **Microphone** or leave it on **Default** to use the macOS default input at the start of each recording. **Mute system audio** temporarily mutes playback during recording.
 
-**Format numbers, dates, and times** uses English rules, such as turning “ten thirty a m” into “10:30 AM”. For either Parakeet model, add one hotword per line under **Custom vocabulary** for names, acronyms, or phrases. Increasing **Recognition strength** makes those phrases more likely to appear, including when you say something similar.
+**Format numbers, dates, and times** uses English rules, such as turning “ten thirty a m” into “10:30 AM”.
 
 ### Text insertion
 
@@ -101,13 +101,17 @@ With **Clipboard paste**, the transcript replaces the general clipboard contents
 
 In **Settings → Speech models**, select one model in each column. You can select the same row for both **Dictation** and **Live Transcribe**. A recording locks its own column.
 
-Open **Options** on the **Apple Speech Analyzer** row to see which languages macOS supports. After you select Apple in either column, its **Options** menu shows a language picker for that feature. Dictation and Live Transcribe can use different languages and regions. Choose an installed language or click **Download** to install the selected language on this Mac.
+Under **Custom vocabulary**, enter one name, acronym, or phrase per line. Both Parakeet models share this list. The hint shows which features use it for recognition. Increasing **Recognition strength** makes those phrases more likely to appear, including when you say something similar.
+
+Open **Options** on the **Apple Speech Analyzer** row to see installed and available languages. You can choose a language and region for **Dictation** and **Live Transcribe** independently, even before selecting Apple in the table. Click **Download** to install a missing language on this Mac. Changing a language keeps your current speech model selected.
 
 - **Download** shows progress and checks file sizes and SHA-256 checksums against the pinned model revision before installing. Kbdcmd reuses verified files that are already on disk.
 - **Installed** means the files are on disk. **Loaded** means the model is also in memory. Open **Options** on its row to **Load** or **Unload** it manually. **Unload idle models** applies to each speech model independently and defaults to five minutes.
 - To free disk space, choose a replacement in any column that uses the model, then open **Options → Delete files…** and confirm.
 
-**Settings → Live Transcription** manages LocalVQE and [pyannote Community-1](https://huggingface.co/FluidInference/speaker-diarization-coreml), each with its own idle timer. The menu bar shows the selected dictation model when idle and the live model during a meeting.
+In **Settings → Live Transcription**, use the **Enabled** switches for LocalVQE echo cleanup and [pyannote Community-1](https://huggingface.co/FluidInference/speaker-diarization-coreml) speaker labels independently. Open **Options** on either row to load or unload the model, set its **Unload when idle** timer, or delete its files.
+
+The menu bar shows the selected dictation model when idle and the live model during a meeting.
 
 Kbdcmd verifies a private snapshot of each downloaded speech model and reuses its path across launches so Core ML can reuse its cached preparation. On volumes that support copy-on-write cloning, the snapshot shares the model’s disk blocks. Other volumes need space for a copy. Deleting a model also removes its snapshots.
 

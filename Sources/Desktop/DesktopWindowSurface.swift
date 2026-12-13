@@ -108,6 +108,30 @@ struct WorkspaceOptionsButton<Content: View>: View {
   }
 }
 
+struct WorkspaceOptionRow<Control: View>: View {
+  var title: LocalizedStringKey?
+  let detail: Text
+  @ViewBuilder var control: () -> Control
+  @Environment(\.colorScheme) private var colorScheme
+
+  var body: some View {
+    HStack(spacing: 12) {
+      VStack(alignment: .leading, spacing: 4) {
+        if let title { Text(title) }
+        detail
+          .font(.caption)
+          .foregroundStyle(DesktopWindowPalette(colorScheme: colorScheme).secondaryText)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .accessibilityHidden(true)
+      control()
+        .fixedSize(horizontal: true, vertical: false)
+        .accessibilityHint(detail)
+    }
+  }
+}
+
 struct WorkspaceFieldStyle: ViewModifier {
   @FocusState.Binding var focused: Bool
   @Environment(\.colorScheme) private var colorScheme
