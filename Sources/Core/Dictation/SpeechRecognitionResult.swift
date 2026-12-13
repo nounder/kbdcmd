@@ -3,7 +3,12 @@ import Foundation
 /// A timed recognizer receives mono 16 kHz audio, with timestamps relative
 /// to the start of this window. Dictation can skip the alignment pass.
 protocol TimedSpeechRecognizer: Sendable {
+  func configured(for selection: SpeechSelection) -> Self
   func recognize(_ samples: [Float], timed: Bool) async throws -> SpeechRecognitionResult
+}
+
+extension TimedSpeechRecognizer {
+  func configured(for selection: SpeechSelection) -> Self { self }
 }
 
 struct RecognitionOutputLimit: LocalizedError {

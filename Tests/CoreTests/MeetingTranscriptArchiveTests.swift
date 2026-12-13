@@ -6,6 +6,109 @@ import Testing
 struct MeetingTranscriptArchiveTests {
   private let start = Date(timeIntervalSince1970: 1_700_000_000.25)
 
+  @Test func aLiveTitleSurvivesReopeningWithoutChangingTheSourceOrTranscript() async throws {
+    let directory = archiveDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let archive = MeetingTranscriptArchive(directory: directory)
+    let text = "00:02 Speaker: Ready for Friday."
+    let saved = try await archive.save(id: UUID(), applicationName: "Brave Browser", startedAt: start,
+      duration: 5, text: text, title: "  Plan wydania\nna piątek  ")
+
+    let reopened = MeetingTranscriptArchive(directory: directory)
+    let entry = try #require(try await reopened.entries().first)
+    #expect(entry.id == saved?.id)
+    #expect(entry.displayTitle == "Plan wydania na piątek")
+    #expect(entry.applicationName == "Brave Browser")
+    #expect(try await reopened.textData(for: entry) == Data(text.utf8))
+  }
+
+  @Test func aSavedTitleCanBeChangedAndClearedWithoutLosingTimingOrSpeakerLabels() async throws {
+    let directory = archiveDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let archive = MeetingTranscriptArchive(directory: directory)
+    let line = timedLine(.call, text: "Hello.", startSample: 0, speakerID: 1)
+    let text = "00:00 Speaker 2: Hello."
+    let original = try #require(try await archive.save(id: UUID(), applicationName: "Zoom", startedAt: start,
+      duration: 2, text: text, turns: [line]))
+    #expect(original.displayTitle == "Zoom")
+    let turns = try await archive.timedTurns(for: original)
+
+    let renamed = try await archive.rename(original, to: "  Roadmap  ")
+    #expect(renamed.displayTitle == "Roadmap")
+    #expect(renamed.id == original.id)
+    let reopened = MeetingTranscriptArchive(directory: directory)
+    #expect(try await reopened.entries() == [renamed])
+    #expect(try await reopened.textData(for: renamed) == Data(text.utf8))
+    #expect(try await reopened.timedTurns(for: renamed) == turns)
+    let restored = try await reopened.rename(renamed, to: " \t ")
+    #expect(restored == original)
+    #expect(try await archive.entries() == [original])
+    try await archive.delete(restored)
+    #expect(try await archive.entries().isEmpty)
+  }
+
+  @Test func searchMatchesTheCurrentTitleAndSourceAppEvenForShortQueries() async throws {
+    let directory = archiveDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let archive = MeetingTranscriptArchive(directory: directory)
+    let saved = try #require(try await archive.save(id: UUID(), applicationName: "Brave Browser",
+      startedAt: start, duration: 10, text: "Something else.", title: "Sprint review"))
+    let renamed = try await archive.rename(saved, to: "Q4 Café")
+    let catalog = try await archive.catalog(calendar: .current, locale: .current, referenceDate: start)
+    for query in ["q", "CAFE", "Brave"] {
+      let matches = try await catalog.metadataMatches(for: query)
+      #expect(matches.days.flatMap(\.rows).map(\.entry) == [renamed])
+      #expect(matches.textCandidates.isEmpty)
+    }
+    #expect(try await catalog.metadataMatches(for: "Sprint").days.isEmpty)
+  }
+
+  @Test func downloadUsesASafeDatedFilenameAndKeepsTheOriginalTitle() async throws {
+    let directory = archiveDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let archive = MeetingTranscriptArchive(directory: directory)
+    let saved = try #require(try await archive.save(id: UUID(), applicationName: "Zoom", startedAt: start,
+      duration: 10, text: "Hello."))
+    #expect(saved.downloadFilename(timeZone: .gmt) == "Meeting Transcript 2023-11-14 221320.txt")
+    let renamed = try await archive.rename(saved, to: "Wrocław/Łódź: plan")
+    #expect(renamed.downloadFilename(timeZone: .gmt) == "Wrocław-Łódź- plan 2023-11-14 221320.txt")
+    #expect(renamed.displayTitle == "Wrocław/Łódź: plan")
+    let long = try await archive.rename(renamed, to: "../" + String(repeating: "☕️", count: 100))
+    let filename = long.downloadFilename(timeZone: .gmt)
+    #expect(filename.utf8.count <= 255)
+    #expect(!filename.hasPrefix("."))
+    #expect(!filename.contains("/"))
+    #expect(filename.hasSuffix("☕️ 2023-11-14 221320.txt"))
+  }
+
+  @Test func aSaveRetryKeepsTheManualTitleAndStaleEditsCannotOverwriteIt() async throws {
+    let directory = archiveDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let archive = MeetingTranscriptArchive(directory: directory)
+    let id = UUID()
+    let saved = try #require(try await archive.save(id: id, applicationName: "Zoom", startedAt: start,
+      duration: 10, text: "Hello."))
+    let renamed = try await archive.rename(saved, to: "Roadmap")
+    await #expect(throws: (any Error).self) { try await archive.rename(saved, to: "Stale edit") }
+    await #expect(throws: (any Error).self) { try await archive.delete(saved) }
+    let retry = try await archive.save(id: id, applicationName: "Zoom", startedAt: start,
+      duration: 10, text: "Hello.")
+    #expect(retry == renamed)
+    #expect(try await archive.entries() == [renamed])
+  }
+
+  @Test func pastingAnOversizedNameCannotPreventSavingOnStop() async throws {
+    let directory = archiveDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let archive = MeetingTranscriptArchive(directory: directory)
+    let entry = try #require(try await archive.save(id: UUID(), applicationName: "Zoom", startedAt: start,
+      duration: 10, text: "Hello.", title: String(repeating: "☕️", count: 15_000)))
+    #expect(entry.displayTitle.hasSuffix("☕️"))
+    #expect(try await archive.textData(for: entry) == Data("Hello.".utf8))
+    let reset = try await archive.rename(entry, to: "Zoom")
+    #expect(reset.title == nil)
+  }
+
   @Test func searchesLegacyTranscriptTextOnlyAfterThreeCharacters() async throws {
     let directory = archiveDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }

@@ -5,6 +5,8 @@ public actor MeetingTranscriptArchive {
   public struct Entry: Identifiable, Equatable, Sendable, Codable {
     public let id: UUID
     public let applicationName: String
+    public fileprivate(set) var title: String?
+    public var displayTitle: String { title ?? applicationName }
     public let startedAt: Date
     public let duration: TimeInterval
     public let byteCount: Int
@@ -12,14 +14,49 @@ public actor MeetingTranscriptArchive {
 
     init(
       id: UUID, applicationName: String, startedAt: Date, duration: TimeInterval, byteCount: Int,
-      timedTurnsByteCount: Int? = nil
+      timedTurnsByteCount: Int? = nil, title: String? = nil
     ) {
       self.id = id
       self.applicationName = applicationName
+      self.title = Self.normalizedTitle(title, applicationName: applicationName)
       self.startedAt = startedAt
       self.duration = duration
       self.byteCount = byteCount
       self.timedTurnsByteCount = timedTurnsByteCount
+    }
+
+    // Keep even a large paste well inside the metadata budget after JSON escaping.
+    public static func limitedTitle(_ value: String) -> String {
+      prefix(of: value, fitting: 4096)
+    }
+
+    private static func prefix(of value: String, fitting bytes: Int) -> String {
+      guard value.utf8.count > bytes else { return value }
+      var result = ""
+      for character in value {
+        guard result.utf8.count + character.utf8.count <= bytes else { break }
+        result.append(character)
+      }
+      return result
+    }
+
+    public static func normalizedTitle(_ title: String?, applicationName: String) -> String? {
+      guard let title else { return nil }
+      let name = limitedTitle(title).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+      return name.isEmpty || name == applicationName ? nil : name
+    }
+
+    public func downloadFilename(timeZone: TimeZone = .current) -> String {
+      let formatter = DateFormatter()
+      formatter.locale = Locale(identifier: "en_US_POSIX")
+      formatter.timeZone = timeZone
+      formatter.dateFormat = "yyyy-MM-dd HHmmss"
+      let suffix = " \(formatter.string(from: startedAt)).txt"
+      let safeTitle = (title ?? "")
+        .replacingOccurrences(of: #"[\\/:?*"<>|\x00-\x1F]+"#, with: "-", options: .regularExpression)
+        .trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+      let stem = Self.prefix(of: safeTitle, fitting: Int(NAME_MAX) - suffix.utf8.count)
+      return (stem.isEmpty ? "Meeting Transcript" : stem) + suffix
     }
   }
 
@@ -94,7 +131,7 @@ public actor MeetingTranscriptArchive {
 
   public func save(
     id: UUID, applicationName: String, startedAt: Date, duration: TimeInterval, text: String,
-    turns: [MeetingTranscriptLine]? = nil
+    turns: [MeetingTranscriptLine]? = nil, title: String? = nil
   ) throws -> Entry? {
     guard text.contains(where: { !$0.isWhitespace }) else { return nil }
     let transcript = Data(text.utf8)
@@ -111,7 +148,7 @@ public actor MeetingTranscriptArchive {
       }
     }
     let entry = Entry(id: id, applicationName: applicationName, startedAt: startedAt, duration: duration,
-      byteCount: transcript.count, timedTurnsByteCount: timing?.count)
+      byteCount: transcript.count, timedTurnsByteCount: timing?.count, title: title)
     guard Self.isValid(entry) else { throw ArchiveError.invalidMetadata }
     let metadata = try encoder.encode(entry)
     guard metadata.count <= Self.maximumMetadataBytes else { throw ArchiveError.invalidMetadata }
@@ -207,6 +244,28 @@ public actor MeetingTranscriptArchive {
     return try Self.readTimedTurns(for: entry, in: fd)
   }
 
+  public func rename(_ entry: Entry, to title: String) throws -> Entry {
+    guard let archive = try openArchive(create: false) else { throw ArchiveError.unavailableEntry }
+    defer { try? archive.close() }
+    let root = archive.fileDescriptor
+    let (stored, _) = try Self.openEntryDirectory(entry.id.uuidString, in: root)
+    defer { try? stored.close() }
+    let fd = stored.fileDescriptor
+    var updated = try Self.readEntry(entry.id, inEntry: fd)
+    guard updated == entry else { throw ArchiveError.unavailableEntry }
+    updated.title = Entry.normalizedTitle(title, applicationName: entry.applicationName)
+    guard updated != entry else { return entry }
+    let metadata = try JSONEncoder().encode(updated)
+    guard metadata.count <= Self.maximumMetadataBytes else { throw ArchiveError.invalidMetadata }
+
+    // Stage outside the entry so an interrupted rename can't leave a file that blocks deletion.
+    let temporary = ".renaming-\(UUID().uuidString)"
+    defer { _ = unlinkat(root, temporary, 0) }
+    try Self.write(metadata, named: temporary, in: root)
+    guard renameat(root, temporary, fd, Self.metadataFile) == 0 else { throw Self.posixError(errno) }
+    return updated
+  }
+
   public func delete(_ entry: Entry) throws {
     guard let archive = try openArchive(create: false) else { return }
     defer { try? archive.close() }
@@ -258,7 +317,10 @@ public actor MeetingTranscriptArchive {
     defer { try? stored.close() }
     let fd = stored.fileDescriptor
     let saved = try Self.readMetadata(for: entry.id, in: fd)
-    guard saved == entry, try Self.readTranscript(for: saved, in: fd) == transcript,
+    // A retry may arrive after the user renamed this recording.
+    var expected = entry
+    expected.title = saved.title
+    guard saved == expected, try Self.readTranscript(for: saved, in: fd) == transcript,
       try Self.readTimedTurns(for: saved, in: fd) == turns
     else {
       throw ArchiveError.conflictingEntry

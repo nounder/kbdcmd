@@ -4,7 +4,7 @@ import Testing
 @testable import Core
 
 struct SpeechRecognitionTests {
-  @Test func independentSelectionsPreserveExistingDefaultsAndFreezeDuringCapture() throws {
+  @Test func selectionsUseFeatureDefaultsAndFreezeDuringCapture() throws {
     let suite = UUID().uuidString
     let preferences = try #require(UserDefaults(suiteName: suite))
     defer { preferences.removePersistentDomain(forName: suite) }
@@ -12,8 +12,10 @@ struct SpeechRecognitionTests {
     let meeting = SpeechUse.liveTranscribe
     #expect(SpeechModel.allCases == [.parakeetV3, .parakeetUltra, .cohereNano, .apple])
     #expect(dictation.selection(in: preferences).model == .parakeetV3)
-    #expect(meeting.selection(in: preferences).model == .parakeetV3)
+    #expect(meeting.selection(in: preferences) == SpeechSelection(model: .cohereNano, cohereMode: .verbatim))
 
+    preferences.set(SpeechModel.parakeetV3.rawValue, forKey: meeting.modelKey)
+    #expect(meeting.selection(in: preferences).model == .parakeetV3)
     preferences.set(SpeechModel.cohereNano.rawValue, forKey: dictation.modelKey)
     preferences.set(SpeechModel.apple.rawValue, forKey: meeting.modelKey)
     preferences.set("en-GB", forKey: meeting.languageKey)
@@ -26,13 +28,47 @@ struct SpeechRecognitionTests {
 
     let retiredModel = "nemotron-3.5-asr-streaming-0.6b"
     preferences.set(retiredModel, forKey: meeting.modelKey)
-    #expect(meeting.selection(in: preferences).model == .parakeetV3)
+    #expect(meeting.selection(in: preferences).model == .cohereNano)
     #expect(dictation.selection(in: preferences).model == .cohereNano)
     preferences.set(retiredModel, forKey: dictation.modelKey)
     #expect(dictation.selection(in: preferences).model == .parakeetV3)
 
     preferences.set("unknown-model", forKey: dictation.modelKey)
     #expect(dictation.selection(in: preferences).model == .parakeetV3)
+  }
+
+  @Test func cohereModesAreIndependentAndCapturedWhenRecordingStarts() throws {
+    let suite = UUID().uuidString
+    let preferences = try #require(UserDefaults(suiteName: suite))
+    defer { preferences.removePersistentDomain(forName: suite) }
+    let dictation = SpeechUse.dictation
+    let live = SpeechUse.liveTranscribe
+    for use in [dictation, live] {
+      preferences.set(SpeechModel.cohereNano.rawValue, forKey: use.modelKey)
+    }
+    let original = dictation.selection(in: preferences)
+    #expect(original.cohereMode == .clean)
+    #expect(live.selection(in: preferences).cohereMode == .verbatim)
+
+    preferences.set("verbatim", forKey: dictation.cohereModeKey)
+    preferences.set("clean", forKey: live.cohereModeKey)
+    #expect(dictation.selection(in: preferences).cohereMode == .verbatim)
+    #expect(live.selection(in: preferences).cohereMode == .clean)
+    #expect(original.cohereMode == .clean)
+
+    preferences.set(SpeechModel.parakeetUltra.rawValue, forKey: live.modelKey)
+    #expect(live.selection(in: preferences) == SpeechSelection(model: .parakeetUltra))
+    preferences.set(SpeechModel.cohereNano.rawValue, forKey: live.modelKey)
+    #expect(live.selection(in: preferences).cohereMode == .clean)
+    for use in [dictation, live] {
+      preferences.set("unknown", forKey: use.cohereModeKey)
+      #expect(use.selection(in: preferences).cohereMode == use.defaultCohereMode)
+    }
+  }
+
+  @Test func coherePromptsKeepPunctuationAndAutomaticLanguageDetection() {
+    #expect(CohereNanoRecognizer.prompt(for: .clean) == [13764, 7, 4, 5, 222, 21])
+    #expect(CohereNanoRecognizer.prompt(for: .verbatim) == [13764, 7, 4, 5, 221, 21])
   }
 
   @Test func downloadsArePinnedAndIsolatedFromEachOtherAndSystemAssets() throws {
@@ -196,11 +232,14 @@ struct SpeechRecognitionTests {
     let remote = try firstSixSeconds("playback-only-playback.wav")
     let audio = MeetingAudioWindow(tracks: [.call: remote], playbackHistory: [], microphoneHistory: [],
       coverage: [:], captureStartSample: 0, bufferStartSample: 0, frameCount: remote.count, revision: 1)
-    let choice = SpeechSelection(model: model)
+    let dictation = SpeechSelection(model: model, cohereMode: .clean)
+    let live = SpeechSelection(model: model, cohereMode: .verbatim)
     let transcriber = ParakeetTranscriber()
-    await transcriber.setSessionActive(true, selection: choice)
-    await transcriber.setMeetingActive(true, selection: choice)
-    try await transcriber.prepare(choice)
+    await transcriber.setSessionActive(true, selection: dictation)
+    await transcriber.setMeetingActive(true, selection: live)
+    async let prepareDictation: Void = transcriber.prepare(dictation)
+    async let prepareLive: Void = transcriber.prepare(live, meetingOptions: [])
+    _ = try await (prepareDictation, prepareLive)
     try await transcriber.beginPreviewSession(generation: 1)
     async let preview = transcriber.previewUpdate(samples: local, generation: 1)
     async let meeting = transcriber.transcribeMeetingAudio(audio, finishing: true)
@@ -359,6 +398,42 @@ struct SpeechRecognitionTests {
     #expect(await recognizer.requests.isEmpty)
     #expect(await !transcriber.unloadIfIdle(.cohereNano))
     await transcriber.setSessionActive(false)
+  }
+
+  private struct ModeReporter: TimedSpeechRecognizer {
+    let mode: CohereTranscriptMode
+
+    func configured(for selection: SpeechSelection) -> Self {
+      Self(mode: selection.cohereMode)
+    }
+
+    func recognize(_ samples: [Float], timed: Bool) async throws -> SpeechRecognitionResult {
+      let text = mode.rawValue
+      return SpeechRecognitionResult(text: text, words: timed ? [.init(text: text, start: 0.1, end: 0.6)] : [])
+    }
+  }
+
+  @Test(arguments: CohereTranscriptMode.allCases)
+  func cohereSharesOneEngineAcrossDifferentPreviewAndMeetingModes(_ mode: CohereTranscriptMode) async throws {
+    let dictation = SpeechSelection(model: .cohereNano, cohereMode: mode)
+    let live = SpeechSelection(model: .cohereNano, cohereMode: mode == .clean ? .verbatim : .clean)
+    let transcriber = ParakeetTranscriber(engines: [dictation: .timed(ModeReporter(mode: mode))])
+    await transcriber.setSessionActive(true, selection: dictation)
+    await transcriber.setMeetingActive(true, selection: live)
+    let samples = [Float](repeating: 0.25, count: 16_000)
+    try await transcriber.beginPreviewSession(generation: 1)
+    let preview = try await transcriber.previewUpdate(samples: samples, generation: 1)
+    #expect(preview.volatile == mode.rawValue)
+    let audio = MeetingAudioWindow(tracks: [.call: samples], playbackHistory: [], microphoneHistory: [],
+      coverage: [:], captureStartSample: 0, bufferStartSample: 0, frameCount: samples.count, revision: 1)
+    let result = try await transcriber.transcribeMeetingAudio(audio, finishing: true)
+    #expect(result.lines.first?.timedWords.first?.text == live.cohereMode.rawValue)
+    #expect(try await transcriber.finishPreviewSession(samples: samples, generation: 1) == mode.rawValue)
+    #expect(try await transcriber.transcribe(samples) == mode.rawValue)
+    await transcriber.setSessionActive(false)
+    #expect(await !transcriber.unloadIfIdle(.cohereNano))
+    await transcriber.setMeetingActive(false)
+    #expect(await transcriber.unloadIfIdle(.cohereNano))
   }
 
   @Test func differentAppleLanguagesRemainIndependentDuringPauseAndResume() async throws {

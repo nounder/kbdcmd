@@ -55,6 +55,14 @@ public final class MeetingModelStatus: ObservableObject, @unchecked Sendable {
 }
 
 public enum MeetingModelSettings {
+  public static let neuralEchoKey = "meetingTranscript.neuralEcho"
+  public static let speakerLabelsKey = "meetingTranscript.speakerLabels"
+  public static let defaultNeuralEcho = true
+
+  public static func neuralEchoEnabled(in defaults: UserDefaults = .standard) -> Bool {
+    defaults.object(forKey: neuralEchoKey) as? Bool ?? defaultNeuralEcho
+  }
+
   public static func unloadDelay(for model: MeetingOptionalModel) -> DictationSettings.ModelUnloadDelay {
     let value = UserDefaults.standard.object(forKey: unloadDelayKey(for: model)) as? Int
     return value.flatMap(DictationSettings.ModelUnloadDelay.init(rawValue:)) ?? .fiveMinutes

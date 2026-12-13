@@ -74,7 +74,10 @@ extension MeetingTranscriptArchive {
         matchedDay.rows = []
         for row in day.rows {
           try Task.checkCancellation()
-          if row.entry.applicationName.localizedStandardContains(query) || row.startTime.localizedStandardContains(query) {
+          if row.entry.title?.localizedStandardContains(query) == true
+            || row.entry.applicationName.localizedStandardContains(query)
+            || row.startTime.localizedStandardContains(query)
+          {
             matchedDay.rows.append(row)
           } else if includeText {
             matches.textCandidates.append(row.entry)

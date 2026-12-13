@@ -137,7 +137,9 @@ final class WorkspaceWindow: NSObject, ObservableObject, NSWindowDelegate {
     guard destination == .liveTranscript else { return nil }
     switch key {
     case "s": return meeting.startOrStop
-    case "c": return meeting.copy
+    case "c":
+      if let editor = window?.firstResponder as? NSTextView, editor.isEditable { return nil }
+      return meeting.copy
     case "t":
       guard meeting.phase == .idle else { return nil }
       return { self.meeting.showsTimestamps.toggle() }

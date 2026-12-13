@@ -1,11 +1,7 @@
 import AppKit
+import Combine
 import Core
 import SwiftUI
-
-enum MeetingTranscriptPreferences {
-  static let neuralEchoKey = "meetingTranscript.neuralEcho"
-  static let speakerLabelsKey = "meetingTranscript.speakerLabels"
-}
 
 enum MeetingTranscriptStyle {
   static let horizontalPadding: CGFloat = 15
@@ -33,23 +29,6 @@ enum MeetingTranscriptStyle {
     func resolve(in environment: EnvironmentValues) -> Color.Resolved {
       source.tint(in: environment.colorScheme).resolve(in: environment)
     }
-  }
-}
-
-struct TranscriptSourceLabel: View {
-  let application: String
-  let details: String
-  @Environment(\.colorScheme) private var colorScheme
-
-  var body: some View {
-    HStack(alignment: .firstTextBaseline, spacing: 6) {
-      Text(application).fontWeight(.semibold)
-      Text(details)
-        .font(.caption)
-        .foregroundStyle(DesktopWindowPalette(colorScheme: colorScheme).secondaryText)
-        .layoutPriority(1)
-    }
-    .lineLimit(1)
   }
 }
 
@@ -92,6 +71,7 @@ final class MeetingTranscription: ObservableObject {
     let neuralEchoFallback: Bool
     let refinementRequested: Bool
     let refinementAudio: MeetingRefinementAudio?
+    var title: String?
     var startedAt: Date?
     var stopRequested = false
     var optionalPreparationCompleted = false
@@ -102,7 +82,9 @@ final class MeetingTranscription: ObservableObject {
   @Published private(set) var error: String?
   @Published private(set) var processingNotice: String?
   @Published private(set) var preparingProcessing = false
-  @Published private(set) var lastArchivedTranscriptID: UUID?
+  @Published private(set) var savedTranscript: MeetingTranscriptArchive.Entry?
+  @Published var liveTitleDraft: String?
+  let archiveDidChange = PassthroughSubject<MeetingTranscriptArchive.Entry, Never>()
   @Published var microphone = true
   @Published var refineAfterStop = false
   @Published var selectedApplication: NSRunningApplication?
@@ -131,6 +113,25 @@ final class MeetingTranscription: ObservableObject {
   var hasTranscript: Bool { !transcript.committed.isEmpty || !transcript.preview.isEmpty }
   var isRefining: Bool { refinementTask != nil }
   var activeApplicationName: String? { session?.applicationName }
+  var activeTitle: String? { session?.title }
+
+  func commitLiveTitle() {
+    guard let draft = liveTitleDraft, let application = activeApplicationName else { return }
+    session?.title = MeetingTranscriptArchive.Entry.normalizedTitle(draft, applicationName: application)
+    liveTitleDraft = nil
+  }
+
+  func rename(_ entry: MeetingTranscriptArchive.Entry, to title: String) async throws {
+    let updated = try await archive.rename(entry, to: title)
+    if savedTranscript?.id == entry.id { savedTranscript = updated }
+    archiveDidChange.send(updated)
+  }
+
+  func delete(_ entry: MeetingTranscriptArchive.Entry) async throws {
+    try await archive.delete(entry)
+    if savedTranscript?.id == entry.id { savedTranscript = nil }
+  }
+
   var activeElapsedSeconds: Int? {
     guard session?.startedAt != nil else { return nil }
     return (capture?.endSample ?? resumeAtSample) / MeetingAudioCapture.sampleRate
@@ -177,7 +178,7 @@ final class MeetingTranscription: ObservableObject {
     do {
       let microphoneUID = microphone ? try MicrophoneDevices.selectedUID() : nil
       let defaults = UserDefaults.standard
-      let neuralEchoFallback = defaults.bool(forKey: MeetingTranscriptPreferences.neuralEchoKey)
+      let neuralEchoFallback = MeetingModelSettings.neuralEchoEnabled(in: defaults)
       var processing: MeetingProcessingOptions = []
       if let microphoneUID {
         let route = MeetingEchoRoute.current(application: application, microphoneUID: microphoneUID)
@@ -192,7 +193,7 @@ final class MeetingTranscription: ObservableObject {
           processing.insert(.neuralEcho)
         }
       }
-      if defaults.bool(forKey: MeetingTranscriptPreferences.speakerLabelsKey) {
+      if defaults.bool(forKey: MeetingModelSettings.speakerLabelsKey) {
         processing.insert(.speakerLabels)
       }
       beginCapture(Session(
@@ -317,6 +318,7 @@ final class MeetingTranscription: ObservableObject {
         try Task.checkCancellation()
         speechPrepared = true
         if !resuming {
+          savedTranscript = nil
           self.session?.startedAt = capturedAt
           UserDefaults.standard.set(Self.applicationIdentity(session.application), forKey: Self.lastApplicationKey)
         }
@@ -432,6 +434,7 @@ final class MeetingTranscription: ObservableObject {
   }
 
   func stop() {
+    commitLiveTitle()
     if phase.canStop { session?.stopRequested = true }
     switch phase {
     case .preparing, .resuming:
@@ -473,15 +476,17 @@ final class MeetingTranscription: ObservableObject {
         let text = Self.plainText(transcript.committed, includingTimestamps: true)
         if let entry = try await archive.save(
           id: id, applicationName: session.applicationName, startedAt: startedAt, duration: duration, text: text,
-          turns: transcript.committed)
+          turns: transcript.committed, title: session.title)
         {
-          lastArchivedTranscriptID = entry.id
+          savedTranscript = entry
+          archiveDidChange.send(entry)
         }
       } catch {
         let failure = "Couldn’t save the transcript. \(error.localizedDescription) Use Copy Transcript to keep a copy."
         self.error = [self.error, failure].compactMap { $0 }.joined(separator: "\n")
       }
     }
+    liveTitleDraft = nil
     self.session = nil
     phase = .idle
     let reply = replyAfterRefinementArchive
@@ -603,8 +608,11 @@ struct MeetingTranscriptView: View {
   }
 
   @ObservedObject var meeting: MeetingTranscription
-  @AppStorage(MeetingTranscriptPreferences.neuralEchoKey) private var neuralEcho = false
-  @AppStorage(MeetingTranscriptPreferences.speakerLabelsKey) private var speakerLabels = false
+  let onOpen: (ArchivedMeetingTranscript) -> Void
+  @ViewState private var editingSavedID: UUID?
+  @ViewState private var openError: String?
+  @AppStorage(MeetingModelSettings.neuralEchoKey) private var neuralEcho = MeetingModelSettings.defaultNeuralEcho
+  @AppStorage(MeetingModelSettings.speakerLabelsKey) private var speakerLabels = false
   @ViewState private var applications: [NSRunningApplication] = []
   @ViewState private var showsOptions = false
   @ViewState private var pendingEchoTestTarget: EchoTestTarget?
@@ -639,6 +647,7 @@ struct MeetingTranscriptView: View {
       if meeting.phase == .idle { refreshApplications() }
     }
     .onChange(of: meeting.phase) { _, phase in
+      openError = nil
       if phase == .idle {
         refreshApplications()
       } else {
@@ -666,35 +675,76 @@ struct MeetingTranscriptView: View {
     }
   }
 
+  @ViewBuilder
   private var header: some View {
-    let isIdle = meeting.phase == .idle
-    return HStack(spacing: 8) {
-      if isIdle {
+    if meeting.phase == .idle {
+      toolbar {
         sourcePicker
         WorkspaceOptionsButton(isPresented: $showsOptions) {
           optionsContent
         }
-      } else {
-        captureSource
-      }
-      readingControls
-      if isIdle {
+        if meeting.savedTranscript == nil { readingControls }
         Button("Start", action: meeting.startSelectedApplication)
           .buttonStyle(.borderedProminent)
           .disabled(meeting.selectedApplication == nil)
       }
+      if let entry = meeting.savedTranscript {
+        toolbar {
+          if editingSavedID == entry.id {
+            TranscriptTitleEditor(meeting: meeting, entry: entry) { editingSavedID = nil }
+          } else {
+            TranscriptTitleButton(title: entry.displayTitle, details: entry.sourceDetails) {
+              editingSavedID = entry.id
+            }
+            sourceDetail(entry.title == nil ? "·" : "· \(entry.applicationName) ·")
+            Button("Saved to Transcripts") { openSavedTranscript(entry) }
+              .buttonStyle(.link)
+              .font(.caption)
+              .fixedSize()
+              .help("Open the saved transcript")
+            Spacer(minLength: 0)
+            readingControls
+          }
+        }
+      }
+    } else {
+      toolbar {
+        if meeting.liveTitleDraft != nil {
+          TranscriptTitleEditor(meeting: meeting) { meeting.liveTitleDraft = nil }
+        } else {
+          captureSource
+          readingControls
+        }
+      }
     }
-    .frame(minHeight: toolbarHeight)
-    .padding(.horizontal, MeetingTranscriptStyle.horizontalPadding)
-    .padding(.vertical, MeetingTranscriptStyle.toolbarVerticalPadding)
-    .overlay(alignment: .bottom) { WorkspaceDivider() }
+  }
+
+  private func toolbar(@ViewBuilder content: () -> some View) -> some View {
+    HStack(spacing: 8, content: content)
+      .frame(minHeight: toolbarHeight)
+      .padding(.horizontal, MeetingTranscriptStyle.horizontalPadding)
+      .padding(.vertical, MeetingTranscriptStyle.toolbarVerticalPadding)
+      .overlay(alignment: .bottom) { WorkspaceDivider() }
+  }
+
+  private func openSavedTranscript(_ entry: MeetingTranscriptArchive.Entry) {
+    openError = nil
+    Task {
+      do {
+        let data = try await meeting.archive.textData(for: entry)
+        guard meeting.phase == .idle, meeting.savedTranscript == entry, isEnabled else { return }
+        onOpen(ArchivedMeetingTranscript(entry: entry, data: data))
+      } catch {
+        openError = "Couldn’t open the saved transcript. \(error.localizedDescription)"
+      }
+    }
   }
 
   @ViewBuilder
   private var feedback: some View {
-    if meeting.error != nil || meeting.processingNotice != nil {
+    if meeting.error != nil || meeting.processingNotice != nil || openError != nil {
       VStack(alignment: .leading, spacing: 8) {
-        if let error = meeting.error {
+        if let error = meeting.error ?? openError {
           Label(error, systemImage: "exclamationmark.triangle")
         }
         if let notice = meeting.processingNotice {
@@ -785,10 +835,22 @@ struct MeetingTranscriptView: View {
   private var captureSource: some View {
     let application = meeting.activeApplicationName ?? "Selected app"
     let source = meeting.includesMicrophone ? "Speaker audio and microphone" : "Speaker audio"
-    return TranscriptSourceLabel(application: application, details: "· \(source)")
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .accessibilityElement(children: .combine)
-      .help("\(application) · \(source)")
+    let title = meeting.activeTitle ?? application
+    let details = "\(application) · \(source)"
+    return HStack(spacing: 8) {
+      TranscriptTitleButton(title: title, details: details) { meeting.liveTitleDraft = title }
+        .disabled(meeting.phase == .finishing)
+      sourceDetail(meeting.activeTitle == nil ? "· \(source)" : "· \(details)")
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+  }
+
+  private func sourceDetail(_ details: String) -> some View {
+    Text(details)
+      .font(.caption)
+      .foregroundStyle(palette.secondaryText)
+      .lineLimit(1)
+      .layoutPriority(1)
   }
 
   private var readingControls: some View {

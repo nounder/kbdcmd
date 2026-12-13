@@ -64,6 +64,7 @@ struct ModelTableRow<Columns: View>: View {
   let inUse: Bool
   var assignedFeatures: String?
   var appleOptions: AppleSpeechOptions?
+  var cohereOptions: CohereSpeechOptions?
   var unloadDelay: Binding<DictationSettings.ModelUnloadDelay>?
   let perform: (ModelOperation) -> Void
   @ViewBuilder var columns: () -> Columns
@@ -197,6 +198,11 @@ struct ModelTableRow<Columns: View>: View {
         }
       }
       if model.unavailableReason == nil { descriptionText(model.detail) }
+    }
+    if let cohereOptions {
+      Divider()
+      cohereOptions
+      descriptionText("Clean can omit fillers and repeated words. Verbatim aims to keep them. Results vary by language.")
     }
     if let reason = model.unavailableReason {
       Divider()

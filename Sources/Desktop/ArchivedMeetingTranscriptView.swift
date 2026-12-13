@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 
 struct ArchivedMeetingTranscript: Identifiable {
   let id = UUID()
-  let entry: MeetingTranscriptArchive.Entry
+  var entry: MeetingTranscriptArchive.Entry
   let data: Data
   let text: String
 
@@ -18,13 +18,6 @@ struct ArchivedMeetingTranscript: Identifiable {
 
 @MainActor
 struct ArchivedMeetingTranscriptView: View {
-  private static let filenameDate: DateFormatter = {
-    let formatter = DateFormatter()
-    formatter.locale = Locale(identifier: "en_US_POSIX")
-    formatter.dateFormat = "yyyy-MM-dd HHmmss"
-    return formatter
-  }()
-
   private enum Page: Int {
     case transcript, summary
   }
@@ -37,17 +30,20 @@ struct ArchivedMeetingTranscriptView: View {
     case unavailable(String)
   }
 
+  let meeting: MeetingTranscription
   let transcript: ArchivedMeetingTranscript
   var isVisible = true
   let onBack: () -> Void
 
   @ViewState private var isExporting = false
+  @ViewState private var downloadFilename: String?
   @ViewState private var downloadError: String?
   @ViewState private var page: Page = .transcript
   @ViewState private var summaryState: SummaryState = .idle
   @ViewState private var sources: [MeetingSummarySource] = []
   @ViewState private var transcriptJump: ArchivedTranscriptJump?
   @ViewState private var isBackHovered = false
+  @ViewState private var editingTitle = false
   @Environment(\.colorScheme) private var colorScheme
   @ScaledMetric(relativeTo: .body) private var toolbarHeight = MeetingTranscriptStyle.toolbarContentHeight
   @ScaledMetric(relativeTo: .caption) private var timestampGlyphWidth = MeetingTranscriptStyle.timestampGlyphWidth
@@ -67,10 +63,17 @@ struct ArchivedMeetingTranscriptView: View {
   var body: some View {
     let requestID = isVisible ? generationID : nil
     VStack(spacing: 0) {
-      archiveToolbar(unavailableReason: AppleMeetingSummarizer.unavailableReason)
-        .padding(.horizontal, MeetingTranscriptStyle.horizontalPadding)
-        .padding(.vertical, MeetingTranscriptStyle.toolbarVerticalPadding)
-        .overlay(alignment: .bottom) { WorkspaceDivider() }
+      Group {
+        if editingTitle {
+          TranscriptTitleEditor(meeting: meeting, entry: transcript.entry) { editingTitle = false }
+            .frame(height: toolbarHeight)
+        } else {
+          archiveToolbar(unavailableReason: AppleMeetingSummarizer.unavailableReason)
+        }
+      }
+      .padding(.horizontal, MeetingTranscriptStyle.horizontalPadding)
+      .padding(.vertical, MeetingTranscriptStyle.toolbarVerticalPadding)
+      .overlay(alignment: .bottom) { WorkspaceDivider() }
 
       ZStack {
         ArchivedTranscriptTextView(text: transcript.text, colorScheme: colorScheme,
@@ -92,7 +95,7 @@ struct ArchivedMeetingTranscriptView: View {
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .fileExporter(isPresented: $isExporting, document: ArchiveTranscriptExport(data: transcript.data),
       contentType: .plainText,
-      defaultFilename: "Meeting Transcript \(Self.filenameDate.string(from: transcript.entry.startedAt)).txt"
+      defaultFilename: downloadFilename
     ) { result in
       if case .failure(let error) = result { downloadError = error.localizedDescription }
     }
@@ -146,19 +149,26 @@ struct ArchivedMeetingTranscriptView: View {
 
   private var archiveIdentity: some View {
     let entry = transcript.entry
-    let description = "\(entry.applicationName) · \(entry.archiveDetails)"
-    return ViewThatFits(in: .horizontal) {
-      TranscriptSourceLabel(application: entry.applicationName, details: entry.archiveDetails)
-        .fixedSize(horizontal: true, vertical: false)
-      TranscriptSourceLabel(application: entry.applicationName, details: entry.displayDate)
-        .fixedSize(horizontal: true, vertical: false)
-      TranscriptSourceLabel(application: entry.applicationName,
-        details: entry.startedAt.formatted(date: .numeric, time: .shortened))
+    let separator = entry.title == nil ? "" : "· "
+    return HStack(spacing: 6) {
+      TranscriptTitleButton(title: entry.displayTitle, details: entry.sourceDetails) { editingTitle = true }
+        .layoutPriority(1)
+      if entry.title != nil {
+        Text("· \(entry.applicationName)")
+          .lineLimit(1)
+          .layoutPriority(2)
+          .accessibilityHidden(true)
+      }
+      ViewThatFits(in: .horizontal) {
+        Text(separator + entry.archiveDetails).fixedSize()
+        Text(separator + entry.displayDate).fixedSize()
+        Text(separator + entry.startedAt.formatted(date: .numeric, time: .shortened)).fixedSize()
+        Color.clear.frame(width: 0, height: 0)
+      }
+      .accessibilityHidden(true)
     }
-    .help(description)
-    .accessibilityElement(children: .ignore)
-    .accessibilityLabel(description)
-    .accessibilityAddTraits(.isHeader)
+    .font(.caption)
+    .foregroundStyle(palette.secondaryText)
   }
 
   private var backButton: some View {
@@ -190,7 +200,10 @@ struct ArchivedMeetingTranscriptView: View {
           .fixedSize(horizontal: true, vertical: false)
           .accessibilityLabel("Copy Transcript")
           .help("Copy Transcript")
-        Button("Download") { isExporting = true }
+        Button("Download") {
+          downloadFilename = transcript.entry.downloadFilename()
+          isExporting = true
+        }
           .fixedSize(horizontal: true, vertical: false)
           .disabled(isExporting)
           .accessibilityLabel("Download Transcript")

@@ -206,7 +206,7 @@ public actor ModelHardwareBenchmark {
       optionals[model] = try await MeetingModelLifecycle.loadModel(model, from: url, policy: policy)
     }
     let loadTime = seconds(started.duration(to: .now))
-    let transcriber = ParakeetTranscriber(benchmarkSpeech: models, optionals: optionals)
+    let transcriber = ParakeetTranscriber(benchmarkSpeech: models, selection: workload.selection, optionals: optionals)
     let warmup = try await transcriber.runBenchmarkReplay(audio, options: workload.options)
     let words = words(in: warmup)
     guard Set(words.map(\.source)).count == MeetingAudioSource.allCases.count else {

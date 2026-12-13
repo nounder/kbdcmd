@@ -30,9 +30,9 @@ public actor ParakeetTranscriber {
 
   private var engines: [SpeechSelection: SpeechEngine] = [:]
   private var loading: [SpeechSelection: Task<Void, Error>] = [:]
-  private var dictationSelection = SpeechSelection(model: .parakeetV3)
-  private var meetingSelection = SpeechSelection(model: .parakeetV3)
-  private var dictationSpeech: SpeechEngine? { engines[dictationSelection] }
+  private var dictationSelection = SpeechSelection(model: SpeechUse.dictation.defaultModel)
+  private var meetingSelection = SpeechSelection(model: SpeechUse.liveTranscribe.defaultModel)
+  private var dictationSpeech: SpeechEngine? { speech(for: dictationSelection) }
   private let publishesStatus: Bool
   private var tunedMeetingSpeech: TunedMeetingSpeech?
   private var meetingWorkload: ModelHardwareBenchmark.Workload?
@@ -60,22 +60,32 @@ public actor ParakeetTranscriber {
 
   init(engines: [SpeechSelection: SpeechEngine]) {
     self.publishesStatus = false
-    self.engines = engines
+    for (selection, engine) in engines { self.engines[selection.engineKey] = engine }
     self.meetingModels = MeetingModelLifecycle()
   }
 
-  init(benchmarkSpeech: SpeechEngine, optionals: [MeetingOptionalModel: MeetingModelLifecycle.LoadedModel]) {
+  init(
+    benchmarkSpeech: SpeechEngine, selection: SpeechSelection,
+    optionals: [MeetingOptionalModel: MeetingModelLifecycle.LoadedModel]
+  ) {
     self.publishesStatus = false
-    self.engines = [meetingSelection: benchmarkSpeech]
+    self.meetingSelection = selection
+    self.engines = [selection.engineKey: benchmarkSpeech]
     self.meetingModels = MeetingModelLifecycle(loaded: optionals)
     self.meetingActive = true
+  }
+
+  private func speech(for selection: SpeechSelection) -> SpeechEngine? {
+    let engine = engines[selection.engineKey]
+    guard case .timed(let recognizer) = engine else { return engine }
+    return .timed(recognizer.configured(for: selection))
   }
 
   /// Prepare an installed recognizer ahead of capture. An actual recording
   /// can join the same load and takes priority over a warm-up pass.
   public func preload(_ selection: SpeechSelection, meetingOptions: MeetingProcessingOptions? = nil) async throws {
     guard !Task.isCancelled, DictationSettings.modelUnloadDelay != .immediately,
-      engines[selection] == nil, loading[selection] == nil, !isUsing(selection.model),
+      engines[selection.engineKey] == nil, loading[selection.engineKey] == nil, !isUsing(selection.model),
       selection.canPrepare
     else { return }
     if let meetingOptions, selection.model.isParakeet {
@@ -119,7 +129,8 @@ public actor ParakeetTranscriber {
       }
       meetingPolicy = .standard
     }
-    guard engines[selection] == nil else {
+    let key = selection.engineKey
+    guard engines[key] == nil else {
       scheduleIdleUnload(selection.model)
       return
     }
@@ -127,11 +138,11 @@ public actor ParakeetTranscriber {
     // Startup, Fn and a meeting can request the same model while Core ML
     // specializes it. A cancelled preview must not cancel another caller's load.
     let task: Task<Void, Error>
-    if let pending = loading[selection] {
+    if let pending = loading[key] {
       task = pending
     } else {
-      task = Task { try await self.loadEngine(selection) }
-      loading[selection] = task
+      task = Task { try await self.loadEngine(key) }
+      loading[key] = task
     }
     try await task.value
     try Task.checkCancellation()
@@ -384,7 +395,7 @@ public actor ParakeetTranscriber {
   }
 
   public func warmUp(_ selection: SpeechSelection) async throws {
-    guard let speech = engines[selection] else { return }
+    guard let speech = speech(for: selection) else { return }
     let silence = [Float](repeating: 0, count: ParakeetConstants.sampleRate)
     _ = try await decodeUtterance(silence, speech: speech)
   }
@@ -527,7 +538,7 @@ public actor ParakeetTranscriber {
     {
       return .parakeet(tunedMeetingSpeech.models)
     }
-    return engines[meetingSelection]
+    return speech(for: meetingSelection)
   }
 
   private func refineMeetingAudio(

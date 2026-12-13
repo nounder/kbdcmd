@@ -11,6 +11,7 @@ struct CohereNanoRecognizer: TimedSpeechRecognizer {
   private let decoder: MLModel
   private let alignment: CohereWordAlignment
   private let vocabulary: [String]
+  private var prompt = Self.prompt(for: .verbatim)
 
   init(snapshot: ParakeetModelCache.LoadSnapshot) async throws {
     self.snapshot = snapshot
@@ -18,6 +19,12 @@ struct CohereNanoRecognizer: TimedSpeechRecognizer {
     encoder = try await snapshot.speechNetwork("cohere_encoder_v3.mlmodelc")
     decoder = try await snapshot.speechNetwork("cohere_decoder_cache_external_v4.mlmodelc")
     alignment = try await CohereWordAlignment(snapshot: snapshot)
+  }
+
+  func configured(for selection: SpeechSelection) -> Self {
+    var session = self
+    session.prompt = Self.prompt(for: selection.cohereMode)
+    return session
   }
 
   func recognize(_ samples: [Float], timed: Bool) async throws -> SpeechRecognitionResult {
@@ -69,12 +76,15 @@ struct CohereNanoRecognizer: TimedSpeechRecognizer {
       .trimmingCharacters(in: .whitespacesAndNewlines)
   }
 
-  // Word boundary, context, transcript, punctuation, verbatim, auto language.
-  private static let prompt = [13764, 7, 4, 5, 221, 21]
+  // Word boundary, context, transcript, punctuation, style, auto language.
+  static func prompt(for mode: CohereTranscriptMode) -> [Int] {
+    [13764, 7, 4, 5, mode == .clean ? 222 : 221, 21]
+  }
+
   private static let cacheKeys = (0..<4).flatMap { ["k_cache_\($0)", "v_cache_\($0)"] }
 
   private func decode(_ hidden: MLMultiArray, valid: Int, budget: Int, retry: Bool) throws -> [Int]? {
-    let token = try MLMultiArray.speechInteger(Self.prompt[0], shape: [1, 1])
+    let token = try MLMultiArray.speechInteger(prompt[0], shape: [1, 1])
     let position = try MLMultiArray.speechInteger(0, shape: [1, 1])
     let crossMask = try MLMultiArray.speechZeros([1, 1, 1, 438], type: .float16)
     let mask = try MLMultiArray.speechZeros([1, 1, 1, 256], type: .float16)
@@ -90,8 +100,8 @@ struct CohereNanoRecognizer: TimedSpeechRecognizer {
     let outputs = try [CacheBank(clear: false).options, initial.options]
     for (key, tensor) in initial.inputs { inputs[key] = tensor }
     var history: [Int] = []
-    var current = Self.prompt[0]
-    for step in 0..<min(256, budget + Self.prompt.count - 1) {
+    var current = prompt[0]
+    for step in 0..<min(256, budget + prompt.count - 1) {
       try Task.checkCancellation()
       token[0] = NSNumber(value: current)
       position[0] = NSNumber(value: step)
@@ -101,7 +111,7 @@ struct CohereNanoRecognizer: TimedSpeechRecognizer {
         let result = try decoder.prediction(from: input, options: outputs[step % 2])
         // Core ML can choose its own backing. Always take the returned tensors.
         for key in Self.cacheKeys { inputs[key] = try result.speechOutput(key + "_out") }
-        if step + 1 < Self.prompt.count { return Self.prompt[step + 1] }
+        if step + 1 < prompt.count { return prompt[step + 1] }
         let logits = try result.speechOutput("logits")
         return try logits.speechToken(count: vocabulary.count, model: .cohereNano) { scores in
           if !retry { return Int(vDSP.indexOfMaximum(scores).0) }
@@ -109,7 +119,7 @@ struct CohereNanoRecognizer: TimedSpeechRecognizer {
         }
       }
       history.append(current)
-      if next == 3 { return Array(history.dropFirst(Self.prompt.count)) }
+      if next == 3 { return Array(history.dropFirst(prompt.count)) }
       current = next
     }
     return nil

@@ -4,8 +4,11 @@ import SwiftUI
 extension MeetingTranscriptArchive.Entry {
   var displayDate: String { startedAt.formatted(date: .abbreviated, time: .shortened) }
 
-  var archiveDetails: String {
-    "\(displayDate) · \(durationAndSize)"
+  var archiveDetails: String { "\(displayDate) · \(durationAndSize)" }
+  var sourceDetails: String { detailsWithSource(archiveDetails) }
+
+  func detailsWithSource(_ details: String) -> String {
+    title == nil ? details : "\(applicationName) · \(details)"
   }
 
   fileprivate var durationAndSize: String {
@@ -21,7 +24,7 @@ struct MeetingTranscriptArchiveList: View {
   private typealias Entry = MeetingTranscriptArchive.Entry
 
   private enum TranscriptAction {
-    case view, delete
+    case view, resetTitle, delete
   }
 
   private typealias Catalog = MeetingTranscriptArchive.Catalog
@@ -62,6 +65,7 @@ struct MeetingTranscriptArchiveList: View {
   @ViewState private var slowSearch: SearchRequest?
   @ViewState private var referenceDate = Date.now
   @ViewState private var entryToDelete: UUID?
+  @ViewState private var editingID: UUID?
   @ViewState private var loadError: String?
   @ViewState private var actionError: String?
   @ViewState private var isPerformingAction = false
@@ -82,7 +86,8 @@ struct MeetingTranscriptArchiveList: View {
     let search = snapshot.flatMap { snapshot in
       query.isEmpty || snapshot.catalog.days.isEmpty ? nil : SearchRequest(catalog: snapshot.request, query: query)
     }
-    let result = search.flatMap { searchResult?.request.catalog == $0.catalog ? searchResult : nil }
+    // Keep the filtered list in place while a rename refreshes the catalog.
+    let result = search == nil ? nil : searchResult
     let pending = search.flatMap { result?.request == $0 && result?.isComplete == true ? nil : $0 }
 
     LazyVStack(alignment: .leading, spacing: 16) {
@@ -110,7 +115,7 @@ struct MeetingTranscriptArchiveList: View {
           WorkspaceStatusMessage(title: "No matching transcripts",
             detail: Text(result.request.query.count < MeetingTranscriptArchive.minimumTextQueryLength
               ? "Enter at least 4 characters to search transcript text."
-              : "Try a different app, date, start time, or phrase."))
+              : "Try a different title, app, date, start time, or phrase."))
             .padding(.horizontal, WorkspaceDocumentStyle.cardContentInset)
         }
       } else if loadError == nil {
@@ -133,7 +138,7 @@ struct MeetingTranscriptArchiveList: View {
       try? await Task.sleep(for: .milliseconds(400))
       if !Task.isCancelled { slowSearch = pending }
     }
-    .onReceive(meeting.$lastArchivedTranscriptID.removeDuplicates().dropFirst()) { _ in
+    .onReceive(meeting.archiveDidChange) { _ in
       archiveRevision = UUID()
     }
     .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)
@@ -141,11 +146,6 @@ struct MeetingTranscriptArchiveList: View {
       referenceDate = .now
     }
     // A change to the user's time format can leave the locale identifier unchanged.
-    .onReceive(NotificationCenter.default.publisher(for: NSLocale.currentLocaleDidChangeNotification)
-      .merge(with: NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange))) { _ in
-      referenceDate = .now
-      archiveRevision = UUID()
-    }
     .onReceive(NotificationCenter.default.publisher(for: NSLocale.currentLocaleDidChangeNotification)
       .merge(with: NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange))) { _ in
       referenceDate = .now
@@ -159,10 +159,11 @@ struct MeetingTranscriptArchiveList: View {
       Spacer(minLength: 0)
       HStack(spacing: 6) {
         TextField("Search transcripts", text: $searchText,
-          prompt: Text("Search app, date, time, or text").foregroundStyle(palette.secondaryText))
+          prompt: Text("Search titles, apps, dates, text").foregroundStyle(palette.secondaryText))
           .textFieldStyle(.plain)
           .font(.body)
           .focused($searchFocused)
+          .onChange(of: searchText) { editingID = nil }
           .accessibilityHint("Enter at least 4 characters to search transcript text.")
         ZStack {
           if isSearching {
@@ -176,7 +177,7 @@ struct MeetingTranscriptArchiveList: View {
       .padding(.horizontal, 10)
       .frame(minWidth: 170, idealWidth: 230, maxWidth: 230, minHeight: WorkspaceDocumentStyle.sectionHeaderHeight)
       .modifier(WorkspaceFieldStyle(focused: $searchFocused))
-      .help("Search by app, date, or start time. Enter at least 4 characters to search transcript text.")
+      .help("Search by title, app, date, or start time. Enter at least 4 characters to search transcript text.")
     }
   }
 
@@ -197,51 +198,73 @@ struct MeetingTranscriptArchiveList: View {
 
   private func transcriptRow(_ row: Catalog.Row) -> some View {
     let entry = row.entry
-    let date = entry.displayDate
-    let durationAndSize = entry.durationAndSize
-    let fullDetails = "\(date) · \(durationAndSize)"
-    return HStack(spacing: 12) {
-      Button {
-        run(.view, for: entry)
-      } label: {
-        HStack(spacing: 12) {
-          HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(entry.applicationName)
-              .fontWeight(.medium)
-            Text("\(row.startTime) · \(durationAndSize)")
-              .font(.caption)
-              .foregroundStyle(palette.secondaryText)
-              .layoutPriority(1)
-          }
-          .lineLimit(1)
-          Spacer(minLength: 0)
-          Image(systemName: "chevron.right")
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(palette.secondaryText)
-            .accessibilityHidden(true)
+    return HStack(spacing: 10) {
+      if editingID == entry.id {
+        TranscriptTitleEditor(meeting: meeting, entry: entry, rowTime: row.startTime) {
+          if editingID == entry.id { editingID = nil }
         }
-        .padding(.vertical, 12)
-        .contentShape(Rectangle())
+      } else {
+        Button {
+          run(.view, for: entry)
+        } label: {
+          HStack(spacing: 12) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+              Text(entry.displayTitle).fontWeight(.medium)
+              Text(entry.detailsWithSource("\(row.startTime) · \(entry.durationAndSize)"))
+                .font(.caption)
+                .foregroundStyle(palette.secondaryText)
+                .layoutPriority(1)
+            }
+            .lineLimit(1)
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right")
+              .font(.caption.weight(.semibold))
+              .foregroundStyle(palette.secondaryText)
+              .accessibilityHidden(true)
+          }
+          .padding(.vertical, 12)
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("View \(entry.displayTitle) transcript, \(entry.sourceDetails)")
+        .help("Open \(entry.displayTitle) · \(entry.sourceDetails)")
+        .contextMenu { rowActions(for: entry) }
+        Menu {
+          rowActions(for: entry)
+        } label: {
+          Image(systemName: "ellipsis")
+            .frame(width: 26, height: 24)
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel("Actions for \(entry.displayTitle), \(entry.displayDate)")
+        .help("Transcript actions")
       }
-      .buttonStyle(.plain)
-      .accessibilityLabel("View \(entry.applicationName) transcript, \(fullDetails)")
-      .help("Open \(entry.applicationName) · \(fullDetails)")
-      Button("Delete…", role: .destructive) { entryToDelete = entry.id }
-        .fixedSize(horizontal: true, vertical: false)
-        .accessibilityLabel("Delete \(entry.applicationName) transcript from \(date)")
-        .help("Delete this saved transcript")
     }
+    .frame(minHeight: 40)
     .padding(.horizontal, WorkspaceDocumentStyle.cardContentInset)
     .disabled(isPerformingAction)
-    .confirmationDialog("Delete \(entry.applicationName) transcript?", isPresented: Binding(
+    .confirmationDialog("Delete \(entry.displayTitle) transcript?", isPresented: Binding(
       get: { entryToDelete == entry.id },
       set: { if !$0 && entryToDelete == entry.id { entryToDelete = nil } }
     ), titleVisibility: .visible) {
       Button("Delete Transcript", role: .destructive) { run(.delete, for: entry) }
       Button("Cancel", role: .cancel) {}
     } message: {
-      Text("The transcript from \(date) will be permanently deleted.")
+      Text("The transcript from \(entry.displayDate) will be permanently deleted.")
     }
+  }
+
+  @ViewBuilder
+  private func rowActions(for entry: Entry) -> some View {
+    Button("Rename…", systemImage: "pencil") { editingID = entry.id }
+    if entry.title != nil {
+      Button("Use App Name", systemImage: "arrow.uturn.backward") { run(.resetTitle, for: entry) }
+    }
+    Divider()
+    Button("Delete…", systemImage: "trash", role: .destructive) { entryToDelete = entry.id }
   }
 
   private func archiveErrorMessage(_ message: String) -> some View {
@@ -280,7 +303,7 @@ struct MeetingTranscriptArchiveList: View {
         searchResult = SearchResult(request: request, days: metadataDays)
         return
       }
-      // Show quick app/date matches immediately unless doing so would drop transcript
+      // Show quick metadata matches immediately unless doing so would drop transcript
       // text matches that the next scan may confirm again.
       if !metadataDays.isEmpty, searchResult?.includesTextMatches != true {
         searchResult = SearchResult(request: request, days: metadataDays, isComplete: false)
@@ -308,8 +331,10 @@ struct MeetingTranscriptArchiveList: View {
         case .view:
           let data = try await meeting.archive.textData(for: entry)
           onOpen(ArchivedMeetingTranscript(entry: entry, data: data))
+        case .resetTitle:
+          try await meeting.rename(entry, to: "")
         case .delete:
-          try await meeting.archive.delete(entry)
+          try await meeting.delete(entry)
           onDelete(entry.id)
           archiveRevision = UUID()
         }
@@ -317,6 +342,7 @@ struct MeetingTranscriptArchiveList: View {
         if action == .delete { archiveRevision = UUID() }
         let operation = switch action {
         case .view: "open"
+        case .resetTitle: "rename"
         case .delete: "delete"
         }
         actionError = "Couldn’t \(operation) the transcript. \(error.localizedDescription)"

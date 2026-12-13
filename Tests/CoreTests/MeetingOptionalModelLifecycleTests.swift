@@ -7,6 +7,18 @@ import Testing
 struct MeetingOptionalModelLifecycleTests {
   private enum TransferFailure: Error { case unavailable }
 
+  @Test func neuralEchoDefaultsOnAndRespectsAnExplicitOptOut() throws {
+    let suite = UUID().uuidString
+    let preferences = try #require(UserDefaults(suiteName: suite))
+    defer { preferences.removePersistentDomain(forName: suite) }
+
+    #expect(MeetingModelSettings.neuralEchoEnabled(in: preferences))
+    preferences.set(false, forKey: "meetingTranscript.neuralEcho")
+    #expect(!MeetingModelSettings.neuralEchoEnabled(in: preferences))
+    preferences.set(true, forKey: MeetingModelSettings.neuralEchoKey)
+    #expect(MeetingModelSettings.neuralEchoEnabled(in: preferences))
+  }
+
   @Test func speakerLabelsUseOneCommunityModelDownload() {
     let labels = MeetingOptionalModel.speakerDiarization
     #expect(labels.displayName == "pyannote Community-1")

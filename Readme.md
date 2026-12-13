@@ -47,7 +47,7 @@ Open **Settings…** from the Kbdcmd menu bar icon. Under **General**, turn on *
 
 ## Dictation
 
-Kbdcmd recognizes speech on this Mac. Choose **Dictation** and **Live Transcribe** independently under **Settings → Speech models**. Both default to Parakeet TDT v3. A recording keeps its recognizer through pause, resume, and the final pass. If both features use the same model, Kbdcmd shares the downloaded files and reuses the loaded model when the language and compute settings match.
+Kbdcmd recognizes speech on this Mac. **Dictation** defaults to Parakeet TDT v3 and **Live Transcribe** defaults to Cohere Transcribe 2 Nano in Verbatim mode. Choose each model independently under **Settings → Speech models**. A recording keeps its recognizer through pause, resume, and the final pass. If both features use the same model, Kbdcmd shares the downloaded files and reuses the loaded model when the language and compute settings match.
 
 | Recognizer | When to use it | Setup |
 | --- | --- | --- |
@@ -103,6 +103,8 @@ In **Settings → Speech models**, select one model in each column. You can sele
 
 Under **Custom vocabulary**, enter one name, acronym, or phrase per line. Both Parakeet models share this list. The hint shows which features use it for recognition. Increasing **Recognition strength** makes those phrases more likely to appear, including when you say something similar.
 
+Open **Options** on the **Cohere Transcribe 2 Nano** row to choose a mode for each feature. **Clean** (the Dictation default) can omit fillers and repeated words. **Verbatim** (the Live Transcribe default) aims to keep them. Results vary by language. Both modes share one local model and detect the language automatically. You can set these preferences before selecting Cohere.
+
 Open **Options** on the **Apple Speech Analyzer** row to see installed and available languages. You can choose a language and region for **Dictation** and **Live Transcribe** independently, even before selecting Apple in the table. Click **Download** to install a missing language on this Mac. Changing a language keeps your current speech model selected.
 
 - **Download** shows progress and checks file sizes and SHA-256 checksums against the pinned model revision before installing. Kbdcmd reuses verified files that are already on disk.
@@ -119,7 +121,7 @@ Kbdcmd prepares an installed dictation model at launch when dictation is enabled
 
 ### Live meeting transcription
 
-Open **Live Transcribe…** from the Kbdcmd menu bar, select the browser or app playing the call, and click **Start**. **Include microphone** is on by default so the transcript includes your voice as well as the call audio. On first use, grant Screen & System Audio Recording and Microphone access when macOS asks.
+Before your first meeting, download Cohere Transcribe 2 Nano under **Settings → Speech models** or select another available model in the **Live Transcribe** column. Open **Live Transcribe…** from the Kbdcmd menu bar, select the browser or app playing the call, and click **Start**. **Include microphone** is on by default so the transcript includes your voice as well as the call audio. On first use, grant Screen & System Audio Recording and Microphone access when macOS asks.
 
 Press <kbd>Fn</kbd> + <kbd>M</kbd> to open **Live Transcribe**. With its window focused, use <kbd>⌘S</kbd> to start or stop, <kbd>⌘C</kbd> to copy the whole transcript, <kbd>⌘T</kbd> to toggle timestamps, <kbd>⌘P</kbd> to pause, or <kbd>⌘R</kbd> to resume. Use left Command when Right Command is reserved for app switching.
 
@@ -127,7 +129,11 @@ Kbdcmd captures playback from the selected app, including audible tabs in the sa
 
 The transcript updates locally as people speak. Capture buffers audio while the models load and pauses if that buffer fills. **You** labels microphone speech and **Speaker** labels speech from the selected app. Each source has its own live waveform in the transcript panel. By default, everyone heard through the app shares the **Speaker** label. Click **Stop**, then **Copy Transcript** to copy the labeled transcript as plain text. Closing the window keeps the session running, and the menu bar shows a recording icon while capture is active.
 
-**Stop** automatically saves nonempty transcripts under `~/Library/Application Support/kbdcmd/meeting-transcripts`. Open the **Transcripts** tab or choose **Transcripts…** from the menu bar to see the captured app, start time, recorded duration, and file size for each meeting. Select an entry to read it, then choose **Copy Transcript** or **Download** to keep a copy. Use **Delete…** in the list to remove a saved transcript after confirmation. Saved transcripts include the text, word timings, and speaker labels.
+Click the app name or pencil above the transcript to name a meeting while recording, while paused, or after **Stop**. Press <kbd>Return</kbd> to save or <kbd>Esc</kbd> to cancel. Stopping while you type keeps the name you entered. Clear the name to show the app name again.
+
+**Stop** automatically saves nonempty transcripts under `~/Library/Application Support/kbdcmd/meeting-transcripts`. Click **Saved to Transcripts** to open the saved copy, or open **Transcripts** to search by title, app, date, or start time. With four or more characters, search also checks the transcript text.
+
+In **Transcripts**, use **… → Rename…** or click the title in an open transcript. Renaming keeps the source app, date, text, word timings, and speaker labels intact. **Download** suggests a filename with the meeting title and timestamp. **Copy Transcript** copies just the transcript. Use **… → Delete…** to remove a saved transcript after confirmation.
 
 In the archive viewer, choose **Summarize → Apple Intelligence** to generate an English draft on this Mac. This requires macOS 26 or later and Apple Intelligence. Click a time or turn link to check a claim in the transcript, or choose **Copy Summary** to keep the draft. The archive stores the transcript independently of the summary.
 
@@ -135,7 +141,9 @@ Use **Pause** to stop capturing both sources and keep the transcript so far. **R
 
 Turn on **Timestamps** in **Options** before recording to show elapsed recording time beside each turn and include it in copied transcripts. Elapsed time counts only recorded audio.
 
-Before pressing **Start**, enable **Neural echo on untested setups** to use LocalVQE before calibrating your microphone and speakers. Enable **Label speakers** to group voices from the selected app as Speaker 1, Speaker 2, and so on. The options can run independently. Kbdcmd downloads these optional models on first use and runs them locally. You can download and load a model in Settings before the meeting to reduce startup time. Text appears while the speaker model processes the latest words. **Stop** settles any remaining labels before saving. The transcript uses **Speaker** for uncertain sections. If an optional model fails to load, the meeting can continue with standard processing.
+**Neural echo on untested setups** is on by default. When you include the microphone, Kbdcmd uses LocalVQE unless **Test echo setup** has saved a filter choice for that microphone and speaker combination. You can turn off this default in **Options** before pressing **Start**.
+
+Enable **Label speakers** to group voices from the selected app as Speaker 1, Speaker 2, and so on. The options can run independently. Kbdcmd downloads these optional models on first use and runs them locally. You can download and load a model in Settings before the meeting to reduce startup time. Text appears while the speaker model processes the latest words. **Stop** settles any remaining labels before saving. The transcript uses **Speaker** for uncertain sections. If an optional model fails to load, the meeting can continue with standard processing.
 
 Enable **Refine after Stop** before starting a meeting to check difficult joins in the transcript. Kbdcmd temporarily keeps the first hour of cleaned audio on this Mac and uses the selected Live Transcribe recognizer after **Stop**. The live transcript stays available to copy during this step. **Cancel refinement** saves the live transcript. Kbdcmd discards temporary audio when refinement finishes or is canceled.
 

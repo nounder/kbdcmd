@@ -100,7 +100,7 @@ public actor MeetingQualityReplay {
     self.chunkContext = chunkContext
     self.refineAfterStop = refineAfterStop
     modelRevisions = revisions
-    transcriber = ParakeetTranscriber(benchmarkSpeech: speech, optionals: loaded)
+    transcriber = ParakeetTranscriber(benchmarkSpeech: speech, selection: selection, optionals: loaded)
   }
 
   /// Tracks share a 16 kHz sample clock. A pause drains the current capture

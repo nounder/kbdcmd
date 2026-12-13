@@ -27,18 +27,29 @@ public enum SpeechModel: String, CaseIterable, Identifiable, Codable, Sendable {
   }
 }
 
+public enum CohereTranscriptMode: String, CaseIterable, Sendable {
+  case clean
+  case verbatim
+}
+
 public enum SpeechUse: String, Sendable {
   case dictation
   case liveTranscribe
 
   public var modelKey: String { "\(rawValue).speechModel" }
+  public var defaultModel: SpeechModel { self == .dictation ? .parakeetV3 : .cohereNano }
   public var languageKey: String { "\(rawValue).appleSpeechLanguage" }
+  public var cohereModeKey: String { "\(rawValue).cohereMode" }
+  public var defaultCohereMode: CohereTranscriptMode { self == .dictation ? .clean : .verbatim }
 
   public func selection(in defaults: UserDefaults = .standard) -> SpeechSelection {
-    SpeechSelection(
-      model: SpeechModel(rawValue: defaults.string(forKey: modelKey) ?? "") ?? .parakeetV3,
+    let model = SpeechModel(rawValue: defaults.string(forKey: modelKey) ?? "") ?? defaultModel
+    let mode = model == .cohereNano ? defaults.string(forKey: cohereModeKey).flatMap(CohereTranscriptMode.init) : nil
+    return SpeechSelection(
+      model: model,
       precision: ParakeetEncoderPrecision(rawValue: defaults.string(forKey: DictationSettings.encoderPrecisionKey) ?? "") ?? .int8,
-      appleLanguage: defaults.string(forKey: languageKey) ?? "")
+      appleLanguage: defaults.string(forKey: languageKey) ?? "",
+      cohereMode: mode ?? defaultCohereMode)
   }
 }
 
@@ -48,11 +59,21 @@ public struct SpeechSelection: Hashable, Sendable {
   public let model: SpeechModel
   public let precision: ParakeetEncoderPrecision
   public let appleLanguage: String
+  public let cohereMode: CohereTranscriptMode
 
-  public init(model: SpeechModel, precision: ParakeetEncoderPrecision = .int8, appleLanguage: String = "") {
+  public init(
+    model: SpeechModel, precision: ParakeetEncoderPrecision = .int8, appleLanguage: String = "",
+    cohereMode: CohereTranscriptMode = .verbatim
+  ) {
     self.model = model
     self.precision = model == .parakeetV3 ? precision : .int8
     self.appleLanguage = model == .apple ? appleLanguage : ""
+    self.cohereMode = model == .cohereNano ? cohereMode : .verbatim
+  }
+
+  /// Cohere's two prompts share the same loaded networks and in-flight preparation.
+  var engineKey: Self {
+    model == .cohereNano ? Self(model: model) : self
   }
 
   /// System language installation is checked asynchronously during preparation.

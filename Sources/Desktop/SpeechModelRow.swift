@@ -42,6 +42,7 @@ struct SpeechModelRow: View {
       model: .speech(model), subtitle: subtitle, state: status.state,
       availability: status.fileAvailability(for: precision), inUse: inUse,
       assignedFeatures: assignedFeatures, appleOptions: model == .apple ? appleOptions : nil,
+      cohereOptions: model == .cohereNano ? .init(dictationLocked: dictationLocked, liveLocked: liveLocked) : nil,
       perform: perform
     ) {
       choice(.dictation, selection: $dictation, locked: dictationLocked)
@@ -91,6 +92,32 @@ private extension SpeechModel {
     case .cohereNano: return "14 languages"
     case .apple: return "Managed by macOS"
     }
+  }
+}
+
+struct CohereSpeechOptions: View {
+  let dictationLocked: Bool
+  let liveLocked: Bool
+  @AppStorage(SpeechUse.dictation.cohereModeKey) private var dictationMode = SpeechUse.dictation.defaultCohereMode
+  @AppStorage(SpeechUse.liveTranscribe.cohereModeKey) private var liveMode = SpeechUse.liveTranscribe.defaultCohereMode
+
+  var body: some View {
+    picker("Dictation", mode: $dictationMode, locked: dictationLocked)
+    picker("Live Transcribe", mode: $liveMode, locked: liveLocked)
+  }
+
+  private func picker(_ title: String, mode: Binding<CohereTranscriptMode>, locked: Bool) -> some View {
+    HStack(spacing: 8) {
+      Text(title)
+      Spacer()
+      Picker("\(title) mode", selection: mode) {
+        Text("Clean").tag(CohereTranscriptMode.clean)
+        Text("Verbatim").tag(CohereTranscriptMode.verbatim)
+      }
+      .settingsMenu()
+    }
+    .disabled(locked)
+    .help(locked ? "Finish recording or testing to change this mode." : "Choose how Cohere transcribes \(title).")
   }
 }
 

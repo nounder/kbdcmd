@@ -192,8 +192,8 @@ private struct SpeechMenuStatus: View {
 }
 
 private struct MenuBarContent: View {
-  @AppStorage(SpeechUse.dictation.modelKey) private var dictationModel = SpeechModel.parakeetV3
-  @AppStorage(SpeechUse.liveTranscribe.modelKey) private var liveModel = SpeechModel.parakeetV3
+  @AppStorage(SpeechUse.dictation.modelKey) private var dictationModel = SpeechUse.dictation.defaultModel
+  @AppStorage(SpeechUse.liveTranscribe.modelKey) private var liveModel = SpeechUse.liveTranscribe.defaultModel
   @ObservedObject var meeting: MeetingTranscription
   let workspace: WorkspaceWindow
 

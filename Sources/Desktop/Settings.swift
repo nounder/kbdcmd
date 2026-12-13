@@ -254,8 +254,8 @@ struct SettingsView: View {
   @ObservedObject private var ultraStatus = DictationModelStatus.forModel(.parakeetUltra)
   @ObservedObject private var nanoStatus = DictationModelStatus.forModel(.cohereNano)
   @ObservedObject private var appleStatus = DictationModelStatus.forModel(.apple)
-  @AppStorage(SpeechUse.dictation.modelKey) private var dictationModel = SpeechModel.parakeetV3
-  @AppStorage(SpeechUse.liveTranscribe.modelKey) private var liveModel = SpeechModel.parakeetV3
+  @AppStorage(SpeechUse.dictation.modelKey) private var dictationModel = SpeechUse.dictation.defaultModel
+  @AppStorage(SpeechUse.liveTranscribe.modelKey) private var liveModel = SpeechUse.liveTranscribe.defaultModel
   @AppStorage(SpeechUse.dictation.languageKey) private var dictationLanguage = ""
   @AppStorage(SpeechUse.liveTranscribe.languageKey) private var liveLanguage = ""
   @ViewState private var appleLanguages: AppleSpeechLanguages?
@@ -263,8 +263,8 @@ struct SettingsView: View {
   @ViewState private var echoTestIsRunning = false
   @ObservedObject private var meetingModelStatus = MeetingModelStatus.shared
   @AppStorage(DictationSettings.encoderPrecisionKey) private var encoderPrecision = ParakeetEncoderPrecision.int8
-  @AppStorage(MeetingTranscriptPreferences.neuralEchoKey) private var neuralEcho = false
-  @AppStorage(MeetingTranscriptPreferences.speakerLabelsKey) private var speakerLabels = false
+  @AppStorage(MeetingModelSettings.neuralEchoKey) private var neuralEcho = MeetingModelSettings.defaultNeuralEcho
+  @AppStorage(MeetingModelSettings.speakerLabelsKey) private var speakerLabels = false
   @StateObject private var loginItem = LoginItemSettings()
   @StateObject private var shortcutRecorder = TranscribeShortcutRecorder()
   @ViewState private var meetingPhase: MeetingTranscription.Phase
@@ -313,6 +313,9 @@ struct SettingsView: View {
     }
     .onReceive(meeting.$phase.removeDuplicates()) { phase in
       meetingPhase = phase
+    }
+    .onReceive(meeting.archiveDidChange) { entry in
+      if archivedTranscript?.entry.id == entry.id { archivedTranscript?.entry = entry }
     }
     .onChange(of: settings.dictationEnabled) { _, enabled in
       if !enabled { shortcutRecorder.stop() }
@@ -462,8 +465,12 @@ struct SettingsView: View {
           .workspacePageVisible(destination == .archive)
       }
       if hasVisited(.liveTranscript) {
-        MeetingTranscriptView(meeting: meeting)
-          .workspacePageVisible(destination == .liveTranscript)
+        MeetingTranscriptView(meeting: meeting) { transcript in
+          guard destination == .liveTranscript else { return }
+          archivedTranscript = transcript
+          destination = .archive
+        }
+        .workspacePageVisible(destination == .liveTranscript)
       }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -511,7 +518,7 @@ struct SettingsView: View {
         .workspacePageVisible(archivedTranscript == nil)
       if let archivedTranscript {
         ArchivedMeetingTranscriptView(
-          transcript: archivedTranscript, isVisible: destination == .archive
+          meeting: meeting, transcript: archivedTranscript, isVisible: destination == .archive
         ) {
           showArchiveList()
         }

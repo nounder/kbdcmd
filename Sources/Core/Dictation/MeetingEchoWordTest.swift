@@ -103,7 +103,8 @@ struct MeetingEchoWordTest {
     try Task.checkCancellation()
     guard selection.canPrepare else { return nil }
     let models = try await SpeechEngine.load(selection)
-    let transcriber = ParakeetTranscriber(benchmarkSpeech: models, optionals: [.neuralEcho: .echo(neuralFilter)])
+    let transcriber = ParakeetTranscriber(
+      benchmarkSpeech: models, selection: selection, optionals: [.neuralEcho: .echo(neuralFilter)])
     let windows = [quiet, overlap, tail]
     let standard = try await transcriber.runEchoCalibration(windows, strategy: .classic,
       preferredDelaySamples: preferredDelaySamples)
