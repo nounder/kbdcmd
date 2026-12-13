@@ -4,6 +4,57 @@ import Testing
 @testable import Core
 
 struct LiveMeetingTranscriptTests {
+  @Test func changingARuleAffectsOnlyNewRecordings() throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let store = WordReplacementStore(defaults: defaults)
+    var rule = WordReplacement(variants: ["project atlas"], replacement: "Atlas", liveTranscribe: true)
+    try store.save(rule)
+    var current = LiveMeetingTranscript(replacements: store.liveTranscribe) { AttributedString($0.formattedText) }
+    current.append([turn("project atlas", at: 0)])
+    rule.replacement = "Atlas Pro"
+    try store.save(rule)
+    current.append([turn("project atlas", at: 16_000)])
+    #expect(current.plainText(includingTimestamps: false) == "Speaker: Atlas\n\nSpeaker: Atlas")
+    let reopened = WordReplacementStore(defaults: defaults)
+    var next = LiveMeetingTranscript(replacements: reopened.liveTranscribe) { AttributedString($0.formattedText) }
+    next.append([turn("project atlas", at: 0)])
+    #expect(next.plainText(includingTimestamps: false) == "Speaker: Atlas Pro")
+  }
+
+  @Test func replacementsFollowPreviewSpeakerRevisionsAndRefinementWithoutEditingSourceWords() {
+    let rules = [
+      WordReplacement(variants: ["git hub"], replacement: "GitHub", liveTranscribe: true),
+      WordReplacement(variants: ["GitHub"], replacement: "second pass", liveTranscribe: true),
+      WordReplacement(variants: ["gonna"], replacement: "going to"),
+      WordReplacement(variants: ["Speaker", "You"], replacement: "person", liveTranscribe: true),
+    ]
+    var transcript = LiveMeetingTranscript(replacements: WordReplacements(rules, for: .liveTranscribe)) {
+      AttributedString($0.formattedText)
+    }
+    let id = UUID()
+    var tentative = turn("git hub", at: 0)
+    tentative.chunkID = id
+    transcript.setPreview([tentative])
+    #expect(String(transcript.previewText.characters) == "Speaker: GitHub")
+    #expect(transcript.plainText(includingTimestamps: false, includingPreview: true) == "Speaker: GitHub")
+    transcript.append(transcript.preview)
+    transcript.setPreview([])
+    #expect(String(transcript.committedText.characters) == "Speaker: GitHub")
+    #expect(transcript.committed == [tentative])
+
+    let split = [turn("git", at: 0, speaker: 0), turn("hub", at: 16_000, speaker: 1)]
+    transcript.apply([.init(chunkID: id, lines: split)])
+    #expect(transcript.plainText(includingTimestamps: true) == "00:00 Speaker 1: git\n\n00:01 Speaker 2: hub")
+
+    let mic = MeetingTranscriptLine(source: .microphone, text: "I'm gonna try Git Hub.",
+      encoderFrame: 0, lastEncoderFrame: 1, elapsedSample: 32_000)
+    transcript.setCommitted([turn("Git hub", at: 0, speaker: 1), mic])
+    #expect(transcript.rows.map { String($0.text.characters) } == ["Speaker 2: GitHub", "You: I'm gonna try GitHub."])
+    #expect(transcript.committed.last == mic)
+  }
+
   @Test func lateSpeakerCorrectionPreservesEarlierReadingPosition() {
     var formatted: [String] = []
     var transcript = LiveMeetingTranscript { line in

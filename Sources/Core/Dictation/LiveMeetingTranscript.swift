@@ -18,6 +18,7 @@ public struct LiveMeetingTranscript {
     public let isPreview: Bool
     public let timestamp: String
     public let text: AttributedString
+    fileprivate let displayedLine: MeetingTranscriptLine
   }
 
   /// A single row identity survives the transition from preview to committed,
@@ -41,13 +42,24 @@ public struct LiveMeetingTranscript {
   private var committedRows: [Row] = []
   private var previewRows: [Row] = []
   private var occurrences: [Row.Start: Int] = [:]
+  private let replacements: WordReplacements
   private let formatLine: (MeetingTranscriptLine) -> AttributedString
 
-  public init(formatLine: @escaping (MeetingTranscriptLine) -> AttributedString) {
+  public init(replacements: WordReplacements = .empty,
+    formatLine: @escaping (MeetingTranscriptLine) -> AttributedString
+  ) {
+    self.replacements = replacements
     self.formatLine = formatLine
   }
 
   public var rows: Rows { Rows(committed: committedRows, preview: previewRows) }
+  public var archiveTurns: [MeetingTranscriptLine] { committedRows.map(\.displayedLine) }
+
+  public func plainText(includingTimestamps: Bool, includingPreview: Bool = false) -> String {
+    rows.prefix(includingPreview ? rows.count : committedRows.count)
+      .map { $0.displayedLine.plainText(includingTimestamp: includingTimestamps) }
+      .joined(separator: "\n\n")
+  }
 
   public mutating func setPreview(_ lines: [MeetingTranscriptLine]) {
     preview = lines
@@ -146,7 +158,12 @@ public struct LiveMeetingTranscript {
 
   private func row(for line: MeetingTranscriptLine, isPreview: Bool = false) -> Row {
     let start = Row.Start(source: line.source, sample: line.startSample)
-    return Row(id: Row.ID(start: start, occurrence: 0), isPreview: isPreview, timestamp: line.timestamp, text: formatLine(line))
+    // Keep the recognizer's words and original lines intact for speaker
+    // revisions, preview promotion and Refine after Stop.
+    var displayed = line
+    displayed.text = replacements.applying(to: line.text).text
+    return Row(id: Row.ID(start: start, occurrence: 0), isPreview: isPreview,
+      timestamp: line.timestamp, text: formatLine(displayed), displayedLine: displayed)
   }
 
   private mutating func appendRow(_ row: Row) {

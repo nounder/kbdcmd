@@ -81,6 +81,34 @@ struct WorkspaceDivider: View {
   }
 }
 
+struct WorkspaceBackButton: View {
+  let title: String
+  let destination: String
+  let action: () -> Void
+  @State private var hovered = false
+  @Environment(\.colorScheme) private var colorScheme
+  @ScaledMetric(relativeTo: .body) private var height = MeetingTranscriptStyle.toolbarContentHeight
+
+  var body: some View {
+    Button(action: action) {
+      Label(title, systemImage: "chevron.left")
+        .foregroundStyle(hovered ? Color.primary : DesktopWindowPalette(colorScheme: colorScheme).secondaryText)
+        .frame(height: height)
+        .background {
+          RoundedRectangle(cornerRadius: 6)
+            .fill(hovered ? Color.primary.opacity(0.06) : Color.clear)
+            .padding(.horizontal, -4)
+        }
+        .contentShape(Rectangle())
+    }
+    .buttonStyle(.borderless)
+    .onHover { hovered = $0 }
+    .keyboardShortcut(.cancelAction)
+    .accessibilityLabel("Back to \(destination)")
+    .help("Back to \(destination)")
+  }
+}
+
 struct WorkspaceOptionsButton<Content: View>: View {
   @Binding var isPresented: Bool
   @ViewBuilder var content: () -> Content

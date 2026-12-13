@@ -39,7 +39,7 @@ public struct MeetingTranscriptLine: Equatable, Sendable {
   }
 
   public let source: MeetingAudioSource
-  public let text: String
+  public internal(set) var text: String
   let encoderFrame: Int
   let lastEncoderFrame: Int
   var elapsedSample = 0

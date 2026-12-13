@@ -5,6 +5,29 @@ import Testing
 
 struct TextInserterTests {
   @MainActor @Test(arguments: DictationSettings.InsertMode.allCases)
+  func replacementsKeepTheirSpellingAndRespectCursorSpacing(_ mode: DictationSettings.InsertMode) throws {
+    let (view, pasteboard, field) = nativeField()
+    defer { pasteboard.releaseGlobally() }
+    let rules = [
+      WordReplacement(variants: ["lukash", "lukasz"], replacement: "Łukasz"),
+      WordReplacement(variants: ["git hub", "get hub"], replacement: "GitHub"),
+      WordReplacement(variants: ["push"], replacement: "send", dictation: false, liveTranscribe: true),
+    ]
+    let formatting = DictationFormatting(smartSpacing: true, smartCapitalization: true,
+      replacements: WordReplacements(rules, for: .dictation))
+    view.string = "Ask|today"
+    view.setSelectedRange(NSRange(location: 3, length: 1))
+    #expect(try TextInserter.insert("LUKASH to push to get hub, not git hubble", to: field,
+      mode: mode, using: pasteboard, secureInputEnabled: { false }, formatting: formatting))
+    #expect(view.string == "Ask Łukasz to push to GitHub, not git hubble today")
+    view.string = "Then"
+    view.setSelectedRange(NSRange(location: 4, length: 0))
+    #expect(try TextInserter.insert("Ask lukasz.", to: field,
+      mode: mode, using: pasteboard, secureInputEnabled: { false }, formatting: formatting))
+    #expect(view.string == "Then ask Łukasz.")
+  }
+
+  @MainActor @Test(arguments: DictationSettings.InsertMode.allCases)
   func consecutiveDictationsAreSeparatedExactlyOnce(_ mode: DictationSettings.InsertMode) throws {
     let (view, pasteboard, field) = nativeField()
     defer { pasteboard.releaseGlobally() }
@@ -225,16 +248,23 @@ struct TextInserterTests {
       deleteBackward: { true }, selectTrigger: { $0 == "tdf" },
       replaceSelection: { inserted = $0; return true },
       selectedRange: { Issue.record("Unexpected context request"); return nil })
-    #expect(try TextInserter.insert("lowercase", to: field, mode: mode, using: pasteboard,
-      secureInputEnabled: { false }, formatting: .init(smartSpacing: false, smartCapitalization: false)))
-    #expect(inserted == "lowercase")
+    let rules = [
+      WordReplacement(variants: ["2026-12-13"], replacement: "today"),
+      WordReplacement(variants: ["gonna"], replacement: "going to"),
+    ]
+    let replacements = WordReplacements(rules, for: .dictation)
+    #expect(try TextInserter.insert("gonna try", to: field, mode: mode, using: pasteboard,
+      secureInputEnabled: { false },
+      formatting: .init(smartSpacing: false, smartCapitalization: false, replacements: replacements)))
+    #expect(inserted == "going to try")
     let first = "今日はいい天気です。明日もいい天気です。私の気分も良いです。早起きして散歩しました。"
     #expect(try TextInserter.insert(first + "家まで歩きました。", to: field, mode: mode, using: pasteboard,
       secureInputEnabled: { false },
       formatting: .init(smartSpacing: false, smartParagraphs: true, smartCapitalization: false)))
     #expect(inserted == first + "\n\n家まで歩きました。")
     #expect(try TextInserter.insert("2026-12-13", to: field, mode: mode, using: pasteboard,
-      secureInputEnabled: { false }, formatting: .init(smartSpacing: true, smartParagraphs: true, smartCapitalization: true),
+      secureInputEnabled: { false },
+      formatting: .init(smartSpacing: true, smartParagraphs: true, smartCapitalization: true, replacements: replacements),
       replacing: "tdf"))
     #expect(inserted == "2026-12-13")
   }

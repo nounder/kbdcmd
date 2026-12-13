@@ -42,7 +42,6 @@ struct ArchivedMeetingTranscriptView: View {
   @ViewState private var summaryState: SummaryState = .idle
   @ViewState private var sources: [MeetingSummarySource] = []
   @ViewState private var transcriptJump: ArchivedTranscriptJump?
-  @ViewState private var isBackHovered = false
   @ViewState private var editingTitle = false
   @Environment(\.colorScheme) private var colorScheme
   @ScaledMetric(relativeTo: .body) private var toolbarHeight = MeetingTranscriptStyle.toolbarContentHeight
@@ -172,25 +171,10 @@ struct ArchivedMeetingTranscriptView: View {
   }
 
   private var backButton: some View {
-    Button {
+    WorkspaceBackButton(title: "Back", destination: WorkspaceDestination.archive.title) {
       if generationID != nil { cancelSummary() }
       onBack()
-    } label: {
-      Label("Back", systemImage: "chevron.left")
-        .foregroundStyle(isBackHovered ? Color.primary : palette.secondaryText)
-        .frame(height: toolbarHeight)
-        .background {
-          RoundedRectangle(cornerRadius: 6)
-            .fill(isBackHovered ? Color.primary.opacity(0.06) : Color.clear)
-            .padding(.horizontal, -4)
-        }
-        .contentShape(Rectangle())
     }
-    .buttonStyle(.borderless)
-    .onHover { isBackHovered = $0 }
-    .keyboardShortcut(.cancelAction)
-    .accessibilityLabel("Back to \(WorkspaceDestination.archive.title)")
-    .help("Back to \(WorkspaceDestination.archive.title)")
   }
 
   private func headerActions(unavailableReason: String?, compact: Bool) -> some View {

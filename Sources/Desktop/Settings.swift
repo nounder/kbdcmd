@@ -250,10 +250,12 @@ struct SettingsView: View {
   @ViewState private var archiveNavigation = UUID()
   @ViewState private var visitedDestinations: Set<WorkspaceDestination> = []
   @ViewState private var hoveredDestination: WorkspaceDestination?
+  @ViewState private var showsWordReplacements = false
   @FocusState private var focusedDestination: WorkspaceDestination?
   @FocusState private var hotwordsFocused: Bool
   @Environment(\.colorScheme) private var colorScheme
   @ObservedObject private var settings = SettingsStore.shared
+  @ObservedObject private var replacements = WordReplacementStore.shared
   @ObservedObject private var modelStatus = DictationModelStatus.shared
   @ObservedObject private var ultraStatus = DictationModelStatus.forModel(.parakeetUltra)
   @ObservedObject private var nanoStatus = DictationModelStatus.forModel(.cohereNano)
@@ -462,7 +464,14 @@ struct SettingsView: View {
       if hasVisited(.settings) {
         settingsPage
           .padding(.top, documentTopPadding)
+          .workspacePageVisible(destination == .settings && !showsWordReplacements)
+        if showsWordReplacements {
+          WordReplacementSettings(store: replacements, meetingActive: meetingOptionsLocked) {
+            showsWordReplacements = false
+          }
+          .frame(maxWidth: Self.documentWidth)
           .workspacePageVisible(destination == .settings)
+        }
       }
       if hasVisited(.archive) {
         archivePage
@@ -572,6 +581,7 @@ struct SettingsView: View {
         case .speechModels:
           speechModelSettings
           customVocabularySettings
+          wordReplacementSettings
         case .dictation: dictationSettings
         case .meetingTranscript: meetingTranscriptSettings
         }
@@ -810,6 +820,29 @@ struct SettingsView: View {
     .disabled(!supportsHotwords)
     .onChange(of: hotwordsFocused && !supportsHotwords) { _, focusedWhileDisabled in
       if focusedWhileDisabled { hotwordsFocused = false }
+    }
+  }
+
+  private var wordReplacementSettings: some View {
+    settingsGroup("Text corrections") {
+      Button {
+        hotwordsFocused = false
+        shortcutRecorder.stop()
+        showsWordReplacements = true
+      } label: {
+        settingRow("Word replacements", detail: "Correct words and phrases after recognition with any speech model.") {
+          let count = replacements.rules.count
+          Text(count == 1 ? "1 rule" : "\(count) rules")
+            .font(.subheadline)
+            .foregroundStyle(palette.secondaryText)
+          Image(systemName: "chevron.right")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(palette.secondaryText)
+            .accessibilityHidden(true)
+        }
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
     }
   }
 

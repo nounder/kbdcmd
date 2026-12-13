@@ -250,8 +250,8 @@ final class MeetingTranscription: ObservableObject {
     var previousTranscript: LiveMeetingTranscript?
     if !resuming {
       previousTranscript = transcript
-      transcript.setCommitted([])
-      transcript.setPreview([])
+      transcript = LiveMeetingTranscript(replacements: WordReplacementStore.shared.liveTranscribe,
+        formatLine: MeetingTranscriptStyle.attributedLine)
       processingNotice = nil
     }
     phase = resuming ? .resuming : .preparing
@@ -473,10 +473,10 @@ final class MeetingTranscription: ObservableObject {
     if session.stopRequested, let startedAt = session.startedAt, !transcript.committed.isEmpty {
       do {
         let duration = Self.duration(through: endingAtSample)
-        let text = Self.plainText(transcript.committed, includingTimestamps: true)
+        let text = transcript.plainText(includingTimestamps: true)
         if let entry = try await archive.save(
           id: id, applicationName: session.applicationName, startedAt: startedAt, duration: duration, text: text,
-          turns: transcript.committed, title: session.title)
+          turns: transcript.archiveTurns, title: session.title)
         {
           savedTranscript = entry
           archiveDidChange.send(entry)
@@ -566,13 +566,9 @@ final class MeetingTranscription: ObservableObject {
 
   func copy() {
     guard hasTranscript else { return }
-    let text = Self.plainText(transcript.committed + transcript.preview, includingTimestamps: showsTimestamps)
+    let text = transcript.plainText(includingTimestamps: showsTimestamps, includingPreview: true)
     NSPasteboard.general.clearContents()
     NSPasteboard.general.setString(text, forType: .string)
-  }
-
-  private static func plainText(_ lines: [MeetingTranscriptLine], includingTimestamps: Bool) -> String {
-    lines.map { $0.plainText(includingTimestamp: includingTimestamps) }.joined(separator: "\n\n")
   }
 
   private static func duration(through sample: Int) -> TimeInterval {

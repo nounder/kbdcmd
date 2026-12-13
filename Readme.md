@@ -98,6 +98,18 @@ With **Clipboard paste**, the transcript replaces the general clipboard contents
 
 **Date snippets** use the same insertion setting, even when dictation is off. Type `tdf` for `YYYY-MM-DD` or `tds` for `YYMMDD`. **Clipboard paste** leaves the date on the clipboard. If another app has marked the clipboard contents as protected, Kbdcmd leaves the shortcut in place. **Direct insertion** replaces the shortcut only when the field lets Kbdcmd verify and select it.
 
+### Word replacements
+
+Open **Settings → Speech models → Word replacements** to correct recurring recognition mistakes with any speech model. Add original variants such as **git hub, get hub, git hubb** and enter **GitHub** as the replacement. Separate variants with commas or Return. Press Backspace in the empty input to edit the last variant.
+
+Use **Try a sentence** to preview the current rule for each feature. Click **Add** or press <kbd>⌘</kbd> + <kbd>S</kbd> to save. You can search saved rules by the replacement or any original variant.
+
+New rules apply to **Dictation** by default. Enable **Live Transcribe** on a rule to apply it to both sides of a meeting. You can use different replacements for the same phrase in the two features. Changes take effect on the next recording.
+
+Kbdcmd matches whole words and phrases without regard to case. The longest match wins. It inserts your spelling exactly once, so another rule cannot rewrite the result. Dictation applies replacements before smart formatting in both insertion modes. Date snippets are unaffected.
+
+Live Transcribe matches each speaker turn separately. The displayed, copied and saved transcript uses the corrected text. Existing transcripts stay unchanged. Original words remain in the local timing data for speaker attribution, so word replacements are unsuitable for redacting sensitive information.
+
 ### Model files and memory
 
 In **Settings → Speech models**, select one model in each column. You can select the same row for both **Dictation** and **Live Transcribe**. A recording locks its own column.

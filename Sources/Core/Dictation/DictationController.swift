@@ -29,6 +29,7 @@ public final class DictationController {
   private var sessionGeneration: UInt = 0
   private var sessionTarget: TextInserter.Target?
   private var sessionSelection = SpeechUse.dictation.selection()
+  private var sessionReplacements = WordReplacementStore.shared.dictation
   private var startCueGeneration = 0
   private var startCue: DispatchWorkItem?
   // Bumped per session so a cancelled preview loop that is already awaiting a
@@ -218,6 +219,7 @@ public final class DictationController {
     switch effect {
     case .startCapture:
       invalidateSession()
+      sessionReplacements = WordReplacementStore.shared.dictation
       sessionTarget = TextInserter.Target.capture()
       warmModelSoon()
       startCaptureSoon()
@@ -434,17 +436,20 @@ public final class DictationController {
         try Task.checkCancellation()
         try await MainActor.run {
           guard !Task.isCancelled, self.isCurrentSession(generation) else { return }
+          var formatting = DictationFormatting.current
+          formatting.replacements = self.sessionReplacements
           do {
             if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
               self.overlay.showErrorAndHide("No speech detected. Check your microphone.")
-            } else if try TextInserter.insert(text, into: target, mode: insertMode, formatting: .current) {
+            } else if try TextInserter.insert(text, into: target, mode: insertMode, formatting: formatting) {
               self.overlay.hide()
             } else {
-              self.overlay.showInsertionFailure(transcript: text)
+              self.overlay.showInsertionFailure(transcript: formatting.prepare(text).text)
             }
           } catch TextInserter.InsertionError.protectedClipboard {
             self.overlay.showInsertionFailure(
-              transcript: text, message: TextInserter.InsertionError.protectedClipboard.localizedDescription)
+              transcript: formatting.prepare(text).text,
+              message: TextInserter.InsertionError.protectedClipboard.localizedDescription)
           }
           self.invalidateSession()
           self.dispatch(.sessionCompleted)
@@ -476,7 +481,7 @@ public final class DictationController {
     previewTask = nil
     let generation = previewGeneration &+ 1
     previewGeneration = generation
-    previewTask = Task { [weak self] in
+    previewTask = Task { [weak self, replacements = sessionReplacements] in
       guard let self else { return }
       do {
         try await self.ensureModelsReady()
@@ -494,10 +499,11 @@ public final class DictationController {
         guard
           let update = try? await ParakeetTranscriber.shared.previewUpdate(samples: samples, generation: generation)
         else { continue }
+        let preview = [update.committed, update.volatile].filter { !$0.isEmpty }.joined(separator: " ")
+        let corrected = replacements.applying(to: preview).text
         await MainActor.run {
           guard self.isEnabled, self.isPreviewableState, self.previewGeneration == generation else { return }
-          self.overlay.model.committedText = update.committed
-          self.overlay.model.volatileText = update.volatile
+          self.overlay.model.preview = corrected
         }
       }
     }

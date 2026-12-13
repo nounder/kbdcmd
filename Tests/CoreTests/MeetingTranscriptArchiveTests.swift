@@ -6,6 +6,31 @@ import Testing
 struct MeetingTranscriptArchiveTests {
   private let start = Date(timeIntervalSince1970: 1_700_000_000.25)
 
+  @Test func savedReplacementsAreSearchableWhileSpeakerTimingStaysOriginal() async throws {
+    let directory = archiveDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let archive = MeetingTranscriptArchive(directory: directory)
+    let rule = WordReplacement(variants: ["ray cast"], replacement: "Raycast", liveTranscribe: true)
+    var transcript = LiveMeetingTranscript(replacements: WordReplacements([rule], for: .liveTranscribe)) {
+      AttributedString($0.formattedText)
+    }
+    var turn = timedLine(.call, text: "Ray cast", startSample: 16_000, speakerID: 1)
+    turn.timedWords = [
+      .init(text: "Ray", startSample: 16_000, endSample: 16_800, speakerID: 1, speakerLabelStatus: .assigned),
+      .init(text: "cast", startSample: 16_800, endSample: 17_600, speakerID: 1, speakerLabelStatus: .assigned),
+    ]
+    transcript.append([turn])
+    transcript.setPreview([timedLine(.microphone, text: "Pending", startSample: 19_200)])
+    let entry = try #require(try await archive.save(id: UUID(), applicationName: "Zoom", startedAt: start,
+      duration: 2, text: transcript.plainText(includingTimestamps: true), turns: transcript.archiveTurns))
+    #expect(try await archive.textData(for: entry) == Data("00:01 Speaker 2: Raycast".utf8))
+    #expect(try await archive.matchingTranscriptIDs(containing: "raycast", among: [entry]) == [entry.id])
+    let saved = try #require(try await archive.timedTurns(for: entry)?.first)
+    #expect(saved.text == "Raycast")
+    #expect(saved.words == turn.timedWords)
+    #expect(saved.speakerID == 1)
+  }
+
   @Test func aLiveTitleSurvivesReopeningWithoutChangingTheSourceOrTranscript() async throws {
     let directory = archiveDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }

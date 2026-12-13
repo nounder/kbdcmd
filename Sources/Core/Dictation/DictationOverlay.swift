@@ -11,8 +11,7 @@ final class DictationOverlayModel: ObservableObject {
 
   @Published var phase: Phase = .listening
   @Published private(set) var waveform = AudioWaveformHistory()
-  @Published var committedText: String = ""
-  @Published var volatileText: String = ""
+  @Published var preview = ""
   // Changes per session so the view can drop layout state carried over from the
   // previous one.
   @Published var sessionID: Int = 0
@@ -39,8 +38,7 @@ final class DictationOverlayController: @unchecked Sendable {
   func show(phase: DictationOverlayModel.Phase = .listening) {
     pendingTranscript = nil
     model.phase = phase
-    model.committedText = ""
-    model.volatileText = ""
+    model.preview = ""
     model.sessionID &+= 1
     model.resetLevels()
 
@@ -76,10 +74,8 @@ final class DictationOverlayController: @unchecked Sendable {
   func showInsertionFailure(
     transcript: String, message: String = "Couldn’t confirm insertion. Check the field or copy the transcript."
   ) {
-    // Manual copy keeps the paragraphs even when there's no reliable cursor context.
-    pendingTranscript = DictationFormatting.current.addingParagraphs(to: transcript)
-    model.committedText = ""
-    model.volatileText = ""
+    pendingTranscript = transcript
+    model.preview = ""
     model.phase = .insertionFailed(message)
     present(interactive: true)
   }
@@ -318,9 +314,7 @@ struct DictationOverlayView: View {
   }
 
   private var transcriptContent: Text {
-    let text = [model.committedText, model.volatileText]
-      .filter { !$0.isEmpty }
-      .joined(separator: " ")
+    let text = model.preview
     if text.isEmpty {
       return Text(isTranscribing ? "" : "Speak to dictate.").foregroundStyle(.secondary)
     }

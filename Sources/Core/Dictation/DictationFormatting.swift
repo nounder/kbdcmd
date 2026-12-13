@@ -4,15 +4,25 @@ import NaturalLanguage
 struct DictationFormatting {
   let smartSpacing: Bool
   var smartParagraphs = false
-  let smartCapitalization: Bool
+  var smartCapitalization: Bool
   var hotwords: [String] = []
+  var replacements: WordReplacements = .empty
 
   static var current: Self {
     Self(smartSpacing: DictationSettings.smartSpacing, smartParagraphs: DictationSettings.smartParagraphs,
       smartCapitalization: DictationSettings.smartCapitalization, hotwords: DictationSettings.hotwords)
   }
 
-  func addingParagraphs(to text: String) -> String {
+  // Keep the user's exact spelling at the cursor. A later replacement
+  // shouldn't suppress smart capitalization of an unrelated first word.
+  func prepare(_ text: String) -> (text: String, formatting: Self) {
+    let result = replacements.applying(to: text)
+    var formatting = self
+    if result.replacementRanges.first?.location == 0 { formatting.smartCapitalization = false }
+    return (addingParagraphs(to: result.text), formatting)
+  }
+
+  private func addingParagraphs(to text: String) -> String {
     guard smartParagraphs else { return text }
     let sentences = NLTokenizer(unit: .sentence)
     let words = NLTokenizer(unit: .word)
