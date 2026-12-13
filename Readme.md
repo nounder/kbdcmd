@@ -146,7 +146,9 @@ Click the app name or pencil above the transcript to name a meeting while record
 
 **Stop** automatically saves nonempty transcripts under `~/Library/Application Support/kbdcmd/meeting-transcripts`. Click **Saved to Transcripts** to open the saved copy, or open **Transcripts** to search by title, app, date, or start time. With four or more characters, search also checks the transcript text.
 
-In **Transcripts**, use **… → Rename…** or click the title in an open transcript. Renaming keeps the source app, date, text, word timings, and speaker labels intact. **Download** suggests a filename with the meeting title and timestamp. **Copy Transcript** copies just the transcript. Use **… → Delete…** to remove a saved transcript after confirmation.
+In **Transcripts**, click **…** or right-click a row to **Copy Transcript** or **Download** without opening it. Both actions use the saved transcript text. **Download** suggests a `.txt` filename with the meeting title and timestamp.
+
+Use **… → Rename…** or click the title in an open transcript. Renaming keeps the source app, date, text, word timings, and speaker labels intact. Use **… → Delete…** to remove a saved transcript after confirmation.
 
 In the archive viewer, choose **Summarize → Apple Intelligence** to generate an English draft on this Mac. This requires macOS 26 or later and Apple Intelligence. Click a time or turn link to check a claim in the transcript, or choose **Copy Summary** to keep the draft. The archive stores the transcript independently of the summary.
 

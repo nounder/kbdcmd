@@ -35,9 +35,7 @@ struct ArchivedMeetingTranscriptView: View {
   var isVisible = true
   let onBack: () -> Void
 
-  @ViewState private var isExporting = false
-  @ViewState private var downloadFilename: String?
-  @ViewState private var downloadError: String?
+  @ViewState private var download: ArchiveTranscriptExport?
   @ViewState private var page: Page = .transcript
   @ViewState private var summaryState: SummaryState = .idle
   @ViewState private var sources: [MeetingSummarySource] = []
@@ -92,20 +90,7 @@ struct ArchivedMeetingTranscriptView: View {
       .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
-    .fileExporter(isPresented: $isExporting, document: ArchiveTranscriptExport(data: transcript.data),
-      contentType: .plainText,
-      defaultFilename: downloadFilename
-    ) { result in
-      if case .failure(let error) = result { downloadError = error.localizedDescription }
-    }
-    .fileDialogDefaultDirectory(FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first)
-    .alert("Couldn’t download the transcript", isPresented: Binding(
-      get: { downloadError != nil }, set: { if !$0 { downloadError = nil } }
-    )) {
-      Button("OK") { downloadError = nil }
-    } message: {
-      Text(downloadError ?? "")
-    }
+    .modifier(ArchiveTranscriptExporter(document: $download))
     .task(id: requestID) {
       if let requestID {
         await generateSummary(id: requestID)
@@ -180,21 +165,22 @@ struct ArchivedMeetingTranscriptView: View {
   private func headerActions(unavailableReason: String?, compact: Bool) -> some View {
     HStack(spacing: compact ? 6 : 8) {
       if page == .transcript {
-        Button(compact ? "Copy" : "Copy Transcript") { copy(transcript.text) }
-          .fixedSize(horizontal: true, vertical: false)
-          .accessibilityLabel("Copy Transcript")
-          .help("Copy Transcript")
-        Button("Download") {
-          downloadFilename = transcript.entry.downloadFilename()
-          isExporting = true
+        Button(compact ? "Copy" : "Copy Transcript") {
+          NSPasteboard.general.replaceWithPlainText(transcript.text)
         }
-          .fixedSize(horizontal: true, vertical: false)
-          .disabled(isExporting)
-          .accessibilityLabel("Download Transcript")
-          .help("Save a plain-text copy of this transcript")
+        .fixedSize(horizontal: true, vertical: false)
+        .accessibilityLabel("Copy Transcript")
+        .help("Copy Transcript")
+        Button("Download") {
+          download = ArchiveTranscriptExport(entry: transcript.entry, data: transcript.data)
+        }
+        .fixedSize(horizontal: true, vertical: false)
+        .disabled(download != nil)
+        .accessibilityLabel("Download Transcript")
+        .help("Save a plain-text copy of this transcript")
       } else if case .ready(let summary) = summaryState {
         Button(compact ? "Copy" : "Copy Summary") {
-          copy(ArchivedMeetingSummaryView.plainText(summary, sources: sources))
+          NSPasteboard.general.replaceWithPlainText(ArchivedMeetingSummaryView.plainText(summary, sources: sources))
         }
         .fixedSize(horizontal: true, vertical: false)
         .accessibilityLabel("Copy Summary")
@@ -365,24 +351,54 @@ struct ArchivedMeetingTranscriptView: View {
     page = .transcript
     summaryState = .idle
   }
+}
 
-  private func copy(_ value: String) {
-    NSPasteboard.general.clearContents()
-    NSPasteboard.general.setString(value, forType: .string)
+extension NSPasteboard {
+  @discardableResult
+  func replaceWithPlainText(_ value: String) -> Bool {
+    clearContents()
+    return setString(value, forType: .string)
   }
 }
 
-private struct ArchiveTranscriptExport: FileDocument {
+struct ArchiveTranscriptExporter: ViewModifier {
+  @Binding var document: ArchiveTranscriptExport?
+  @ViewState private var downloadError: String?
+
+  func body(content: Content) -> some View {
+    content
+      .fileExporter(isPresented: Binding(
+        get: { document != nil }, set: { if !$0 { document = nil } }
+      ), document: document, contentType: .plainText, defaultFilename: document?.filename) { result in
+        if case .failure(let error) = result { downloadError = error.localizedDescription }
+      }
+      .fileDialogDefaultDirectory(FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first)
+      .alert("Couldn’t download the transcript", isPresented: Binding(
+        get: { downloadError != nil }, set: { if !$0 { downloadError = nil } }
+      )) {
+        Button("OK") { downloadError = nil }
+      } message: {
+        Text(downloadError ?? "")
+      }
+  }
+}
+
+struct ArchiveTranscriptExport: FileDocument {
   static let readableContentTypes: [UTType] = [.plainText]
   let data: Data
+  let filename: String?
 
-  init(data: Data) { self.data = data }
+  init(entry: MeetingTranscriptArchive.Entry, data: Data) {
+    self.data = data
+    filename = entry.downloadFilename()
+  }
 
   init(configuration: ReadConfiguration) throws {
     guard let data = configuration.file.regularFileContents else {
       throw CocoaError(.fileReadCorruptFile)
     }
     self.data = data
+    filename = configuration.file.preferredFilename
   }
 
   func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {

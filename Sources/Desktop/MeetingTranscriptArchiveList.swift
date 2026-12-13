@@ -1,3 +1,4 @@
+import AppKit
 import Core
 import SwiftUI
 
@@ -24,7 +25,7 @@ struct MeetingTranscriptArchiveList: View {
   private typealias Entry = MeetingTranscriptArchive.Entry
 
   private enum TranscriptAction {
-    case view, resetTitle, delete
+    case view, copy, download, resetTitle, delete
   }
 
   private typealias Catalog = MeetingTranscriptArchive.Catalog
@@ -64,6 +65,7 @@ struct MeetingTranscriptArchiveList: View {
   @ViewState private var searchResult: SearchResult?
   @ViewState private var slowSearch: SearchRequest?
   @ViewState private var referenceDate = Date.now
+  @ViewState private var download: ArchiveTranscriptExport?
   @ViewState private var entryToDelete: UUID?
   @ViewState private var editingID: UUID?
   @ViewState private var loadError: String?
@@ -130,6 +132,7 @@ struct MeetingTranscriptArchiveList: View {
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
+    .modifier(ArchiveTranscriptExporter(document: $download))
     .task(id: load) { await loadCatalog(load) }
     .task(id: search) { await updateSearch(search, in: snapshot?.catalog) }
     .task(id: pending) {
@@ -207,21 +210,15 @@ struct MeetingTranscriptArchiveList: View {
         Button {
           run(.view, for: entry)
         } label: {
-          HStack(spacing: 12) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-              Text(entry.displayTitle).fontWeight(.medium)
-              Text(entry.detailsWithSource("\(row.startTime) · \(entry.durationAndSize)"))
-                .font(.caption)
-                .foregroundStyle(palette.secondaryText)
-                .layoutPriority(1)
-            }
-            .lineLimit(1)
-            Spacer(minLength: 0)
-            Image(systemName: "chevron.right")
-              .font(.caption.weight(.semibold))
+          HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(entry.displayTitle).fontWeight(.medium)
+            Text(entry.detailsWithSource("\(row.startTime) · \(entry.durationAndSize)"))
+              .font(.caption)
               .foregroundStyle(palette.secondaryText)
-              .accessibilityHidden(true)
+              .layoutPriority(1)
           }
+          .lineLimit(1)
+          .frame(maxWidth: .infinity, alignment: .leading)
           .padding(.vertical, 12)
           .contentShape(Rectangle())
         }
@@ -259,6 +256,9 @@ struct MeetingTranscriptArchiveList: View {
 
   @ViewBuilder
   private func rowActions(for entry: Entry) -> some View {
+    Button("Copy Transcript", systemImage: "doc.on.doc") { run(.copy, for: entry) }
+    Button("Download", systemImage: "arrow.down.to.line") { run(.download, for: entry) }
+    Divider()
     Button("Rename…", systemImage: "pencil") { editingID = entry.id }
     if entry.title != nil {
       Button("Use App Name", systemImage: "arrow.uturn.backward") { run(.resetTitle, for: entry) }
@@ -331,6 +331,14 @@ struct MeetingTranscriptArchiveList: View {
         case .view:
           let data = try await meeting.archive.textData(for: entry)
           onOpen(ArchivedMeetingTranscript(entry: entry, data: data))
+        case .copy:
+          let data = try await meeting.archive.textData(for: entry)
+          if !NSPasteboard.general.replaceWithPlainText(String(decoding: data, as: UTF8.self)) {
+            actionError = "Couldn’t copy the transcript to the clipboard."
+          }
+        case .download:
+          let data = try await meeting.archive.textData(for: entry)
+          download = ArchiveTranscriptExport(entry: entry, data: data)
         case .resetTitle:
           try await meeting.rename(entry, to: "")
         case .delete:
@@ -342,6 +350,8 @@ struct MeetingTranscriptArchiveList: View {
         if action == .delete { archiveRevision = UUID() }
         let operation = switch action {
         case .view: "open"
+        case .copy: "copy"
+        case .download: "download"
         case .resetTitle: "rename"
         case .delete: "delete"
         }
