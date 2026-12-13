@@ -1,13 +1,44 @@
 import Foundation
+import NaturalLanguage
 
 struct DictationFormatting {
   let smartSpacing: Bool
+  var smartParagraphs = false
   let smartCapitalization: Bool
   var hotwords: [String] = []
 
   static var current: Self {
-    Self(smartSpacing: DictationSettings.smartSpacing, smartCapitalization: DictationSettings.smartCapitalization,
-      hotwords: DictationSettings.hotwords)
+    Self(smartSpacing: DictationSettings.smartSpacing, smartParagraphs: DictationSettings.smartParagraphs,
+      smartCapitalization: DictationSettings.smartCapitalization, hotwords: DictationSettings.hotwords)
+  }
+
+  func addingParagraphs(to text: String) -> String {
+    guard smartParagraphs else { return text }
+    let sentences = NLTokenizer(unit: .sentence)
+    let words = NLTokenizer(unit: .word)
+    sentences.string = text
+    words.string = text
+
+    var output = ""
+    var start = text.startIndex
+    // Keep explicit line breaks and indentation. Only replace whitespace
+    // between sentences when there's another sentence on this line.
+    for line in text.split(whereSeparator: \.isNewline) {
+      var wordCount = 0
+      var substantialSentences = 0
+      for range in sentences.tokens(for: line.startIndex..<line.endIndex).dropLast() {
+        let count = words.tokens(for: range).count
+        wordCount += count
+        if count >= 4 { substantialSentences += 1 }
+        guard wordCount >= 45 || substantialSentences >= 4,
+          let end = text[range].lastIndex(where: { !$0.isWhitespace }) else { continue }
+        output += text[start...end] + "\n\n"
+        start = range.upperBound
+        wordCount = 0
+        substantialSentences = 0
+      }
+    }
+    return output.isEmpty ? text : output + text[start...]
   }
 
   func format(_ text: String, at range: NSRange?, in field: TextInserter.Destination) -> String {

@@ -168,10 +168,11 @@ public enum TextInserter {
 
     // Only dictate into the original selection. Date snippets always replace
     // their verified trigger literally, without reading surrounding text.
-    var payload = text
-    if trigger == nil, let formatting, formatting.smartSpacing || formatting.smartCapitalization {
+    let dictation = trigger == nil ? formatting : nil
+    var payload = dictation?.addingParagraphs(to: text) ?? text
+    if let dictation, dictation.smartSpacing || dictation.smartCapitalization {
       let range = destination.selectedRange()
-      payload = formatting.format(text, at: range, in: destination)
+      payload = dictation.format(payload, at: range, in: destination)
       try requireNonSecureInput(secureInputEnabled())
       guard destination.isFocused(), try destination.isNonSecure(), destination.selectedRange() == range else { return false }
     }

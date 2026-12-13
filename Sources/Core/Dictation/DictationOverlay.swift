@@ -76,7 +76,8 @@ final class DictationOverlayController: @unchecked Sendable {
   func showInsertionFailure(
     transcript: String, message: String = "Couldn’t confirm insertion. Check the field or copy the transcript."
   ) {
-    pendingTranscript = transcript
+    // Manual copy keeps the paragraphs even when there's no reliable cursor context.
+    pendingTranscript = DictationFormatting.current.addingParagraphs(to: transcript)
     model.committedText = ""
     model.volatileText = ""
     model.phase = .insertionFailed(message)

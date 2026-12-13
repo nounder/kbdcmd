@@ -132,6 +132,11 @@ public enum DictationSettings {
     set { defaults.set(newValue, forKey: "dictation.smartSpacing") }
   }
 
+  public static var smartParagraphs: Bool {
+    get { defaults.bool(forKey: "dictation.smartParagraphs") }
+    set { defaults.set(newValue, forKey: "dictation.smartParagraphs") }
+  }
+
   public static var smartCapitalization: Bool {
     get { defaults.object(forKey: "dictation.smartCapitalization") as? Bool ?? true }
     set { defaults.set(newValue, forKey: "dictation.smartCapitalization") }

@@ -131,6 +131,10 @@ class SettingsStore: ObservableObject {
     didSet { DictationSettings.smartSpacing = smartSpacing }
   }
 
+  @Published var smartParagraphs = DictationSettings.smartParagraphs {
+    didSet { DictationSettings.smartParagraphs = smartParagraphs }
+  }
+
   @Published var smartCapitalization = DictationSettings.smartCapitalization {
     didSet { DictationSettings.smartCapitalization = smartCapitalization }
   }
@@ -876,6 +880,10 @@ struct SettingsView: View {
       rowDivider
       toggleRow("Smart spacing", detail: "Add missing spaces between dictated text and the words around it.",
         isOn: $settings.smartSpacing)
+        .disabled(!settings.dictationEnabled)
+      rowDivider
+      toggleRow("Smart paragraphs", detail: "Split longer dictations into paragraphs at sentence breaks.",
+        isOn: $settings.smartParagraphs)
         .disabled(!settings.dictationEnabled)
       rowDivider
       toggleRow("Smart capitalization", detail: "Adjust the first letter to fit the sentence at the cursor.",

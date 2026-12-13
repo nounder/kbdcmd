@@ -100,7 +100,60 @@ struct TextInserterTests {
     }
   }
 
-  @Test func smartInsertionPreferencesAreIndependentAndEnabledByDefault() {
+  @MainActor @Test func smartParagraphsAreOptInForBothInsertionModes() throws {
+    let defaults = UserDefaults.standard
+    let key = "dictation.smartParagraphs"
+    let saved = defaults.object(forKey: key)
+    defer { defaults.set(saved, forKey: key) }
+    defaults.removeObject(forKey: key)
+    #expect(!DictationSettings.smartParagraphs)
+    let first = "We agreed to proceed. The tests look good. Yes. We can ship today. Please let everyone know."
+    let next = "Tomorrow we review the feedback."
+    for enabled in [true, false] {
+      DictationSettings.smartParagraphs = enabled
+      for mode in DictationSettings.InsertMode.allCases {
+        let (view, pasteboard, field) = nativeField()
+        defer { pasteboard.releaseGlobally() }
+        #expect(try TextInserter.insert(first + " " + next, to: field, mode: mode, using: pasteboard,
+          secureInputEnabled: { false }, formatting: .current))
+        #expect(view.string == first + (enabled ? "\n\n" : " ") + next)
+      }
+    }
+  }
+
+  @MainActor @Test(arguments: DictationSettings.InsertMode.allCases)
+  func smartParagraphsWaitForTheSentenceThatReachesFortyFiveWords(_ mode: DictationSettings.InsertMode) throws {
+    let (view, pasteboard, field) = nativeField()
+    defer { pasteboard.releaseGlobally() }
+    let first = "Our team will review the draft in the morning and send notes before the meeting. "
+      + "Once everyone has replied we can share the latest version with the whole design team. "
+      + "We should keep the old draft available until everyone has checked the final page carefully."
+    let second = "Please ask everyone to check that the dates, prices, and names are correct before we publish "
+      + "the document because making a change after the announcement goes out will require sending an update "
+      + "to each person on our mailing list. We should also keep the original file."
+    let text = first + " " + second + " We can meet on Friday."
+    #expect(try TextInserter.insert(text, to: field, mode: mode, using: pasteboard,
+      secureInputEnabled: { false },
+      formatting: .init(smartSpacing: false, smartParagraphs: true, smartCapitalization: false)))
+    #expect(view.string == first + "\n\n" + second + "\n\nWe can meet on Friday.")
+  }
+
+  @MainActor @Test(arguments: DictationSettings.InsertMode.allCases)
+  func smartParagraphsRespectExistingBreaksAndTextAroundTheSelection(_ mode: DictationSettings.InsertMode) throws {
+    let (view, pasteboard, field) = nativeField()
+    defer { pasteboard.releaseGlobally() }
+    view.string = "Start.OLDend"
+    view.setSelectedRange(NSRange(location: 6, length: 3))
+    let first = "To jest ważna wiadomość. Mamy dziś wiele pracy. Spotkamy się w Warszawie."
+    let second = "Zostały nam dwa dni. Jutro omówimy wszystkie zmiany. Tak. Zespół ma kilka pytań. Kto może dziś odpowiedzieć?"
+    let text = first + "\n  " + second + "\n\n" + second + "  Zaczynamy o godzinie 9."
+    #expect(try TextInserter.insert(text, to: field, mode: mode, using: pasteboard,
+      secureInputEnabled: { false },
+      formatting: .init(smartSpacing: true, smartParagraphs: true, smartCapitalization: true)))
+    #expect(view.string == "Start. " + first + "\n  " + second + "\n\n" + second + "\n\nZaczynamy o godzinie 9. end")
+  }
+
+  @Test func smartSpacingAndCapitalizationAreIndependentAndEnabledByDefault() {
     let defaults = UserDefaults.standard
     let keys = ["dictation.smartSpacing", "dictation.smartCapitalization"]
     let saved = keys.map { defaults.object(forKey: $0) }
@@ -163,7 +216,7 @@ struct TextInserterTests {
   }
 
   @MainActor @Test(arguments: DictationSettings.InsertMode.allCases)
-  func literalInsertionAndSnippetsNeverReadContext(_ mode: DictationSettings.InsertMode) throws {
+  func literalInsertionParagraphsAndSnippetsNeverReadContext(_ mode: DictationSettings.InsertMode) throws {
     let pasteboard = NSPasteboard.withUniqueName()
     defer { pasteboard.releaseGlobally() }
     var inserted = ""
@@ -175,8 +228,13 @@ struct TextInserterTests {
     #expect(try TextInserter.insert("lowercase", to: field, mode: mode, using: pasteboard,
       secureInputEnabled: { false }, formatting: .init(smartSpacing: false, smartCapitalization: false)))
     #expect(inserted == "lowercase")
+    let first = "今日はいい天気です。明日もいい天気です。私の気分も良いです。早起きして散歩しました。"
+    #expect(try TextInserter.insert(first + "家まで歩きました。", to: field, mode: mode, using: pasteboard,
+      secureInputEnabled: { false },
+      formatting: .init(smartSpacing: false, smartParagraphs: true, smartCapitalization: false)))
+    #expect(inserted == first + "\n\n家まで歩きました。")
     #expect(try TextInserter.insert("2026-12-13", to: field, mode: mode, using: pasteboard,
-      secureInputEnabled: { false }, formatting: .init(smartSpacing: true, smartCapitalization: true),
+      secureInputEnabled: { false }, formatting: .init(smartSpacing: true, smartParagraphs: true, smartCapitalization: true),
       replacing: "tdf"))
     #expect(inserted == "2026-12-13")
   }

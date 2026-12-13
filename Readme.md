@@ -86,12 +86,13 @@ The **Cancel shortcut** discards a recording without inserting text. It defaults
 
 Under **Insert text using**, **Clipboard paste** is the default. Choose **Direct insertion** to keep dictated text off the clipboard during insertion. If the field can't accept the text or focus changes before insertion, the dictation overlay offers **Copy transcript** for manual paste. Kbdcmd blocks insertion into recognized secure text fields and while macOS Secure Event Input is active.
 
-Both modes use two independent switches under **Settings → Dictation → Text insertion**. Both are on by default.
+Both modes support these independent switches under **Settings → Dictation → Text insertion**. Smart spacing and Smart capitalization are on by default.
 
 - **Smart spacing** adds missing spaces before and after new text, including when you replace a selection. Two separate dictations become “Testing now. Testing again.” It respects existing whitespace, brackets, closing punctuation, and Chinese, Japanese, and Korean characters.
+- **Smart paragraphs** is off by default. In a long dictation, Kbdcmd adds a blank line after the sentence that brings a paragraph to 45 words or to four sentences of at least four words each, whichever comes first. Short replies count toward the word total. Existing line breaks stay in place and restart both counts.
 - **Smart capitalization** adjusts the first word to fit its sentence. For example, “Store today” after “I went to the” becomes “store today”. A new sentence, line, or list item starts with a capital. Kbdcmd preserves “I”, acronyms, mixed case, and custom vocabulary.
 
-At insertion time Kbdcmd asks macOS Accessibility for short ranges next to the selection. It processes them locally and discards them. If a field doesn't expose cursor context, capitalization treats the dictation as a new sentence and spacing adds a trailing space. Turn both off to insert the recognizer’s text unchanged. These switches apply only to dictation.
+Smart spacing and Smart capitalization use short ranges next to the selection from macOS Accessibility. Kbdcmd processes them locally and discards them. If a field doesn't expose cursor context, capitalization treats the dictation as a new sentence and spacing adds a trailing space. Smart paragraphs works entirely from the dictated text on your Mac. These switches apply only to dictation.
 
 With **Clipboard paste**, the transcript replaces the general clipboard contents and stays there until the clipboard changes. Clipboard managers may keep a copy. If the clipboard contains an item marked concealed or transient by another app, Kbdcmd offers **Copy transcript** so you can choose whether to replace it.
 
