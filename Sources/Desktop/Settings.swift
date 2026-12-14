@@ -3,6 +3,23 @@ import Core
 import ServiceManagement
 import SwiftUI
 
+extension ModelLifecycleState {
+  var displayLabel: String {
+    switch self {
+    case .notDownloaded: return "Not downloaded"
+    case .preparingDownload: return "Preparing download"
+    case .downloading(0): return "Downloading"
+    case .downloading(let percent): return "Downloading \(percent)%"
+    case .verifyingDownload: return "Verifying download"
+    case .notLoaded: return "Unloaded"
+    case .checkingFiles: return "Checking model files"
+    case .loading: return "Preparing model"
+    case .loaded: return "Loaded"
+    case .deleting: return "Deleting files"
+    }
+  }
+}
+
 final class LoginItemSettings: ObservableObject {
   @Published private(set) var status = SMAppService.mainApp.status
   @Published private(set) var legacyInstallation = LegacyLaunchAgent.Installation.absent
@@ -110,6 +127,18 @@ class SettingsStore: ObservableObject {
     didSet { DictationSettings.insertMode = dictationInsertMode }
   }
 
+  @Published var smartSpacing = DictationSettings.smartSpacing {
+    didSet { DictationSettings.smartSpacing = smartSpacing }
+  }
+
+  @Published var smartParagraphs = DictationSettings.smartParagraphs {
+    didSet { DictationSettings.smartParagraphs = smartParagraphs }
+  }
+
+  @Published var smartCapitalization = DictationSettings.smartCapitalization {
+    didSet { DictationSettings.smartCapitalization = smartCapitalization }
+  }
+
   @Published var microphoneUID: String {
     didSet { DictationSettings.microphoneUID = microphoneUID.isEmpty ? nil : microphoneUID }
   }
@@ -201,247 +230,701 @@ class SettingsStore: ObservableObject {
     let boost = hotwordBoost
     hotwordUpdateTask?.cancel()
     hotwordUpdateTask = Task {
-      guard (try? await Task.sleep(for: .milliseconds(200))) != nil,
-        await ParakeetTranscriber.shared.isPrepared
-      else { return }
+      guard (try? await Task.sleep(for: .milliseconds(200))) != nil else { return }
       try? await ParakeetTranscriber.shared.setHotwords(phrases, boost: boost)
     }
   }
 }
 
 struct SettingsView: View {
+  private static let documentWidth: CGFloat = 640
+
+  private let meeting: MeetingTranscription
+  private let archiveListRequest: UUID
+  @Binding private var destination: WorkspaceDestination
+  @Binding private var section: SettingsSection
+  @ViewState private var scrollPosition: ScrollPosition
+  @ViewState private var sectionOffsets: [SettingsSection: CGFloat] = [:]
+  @ViewState private var scrollOffset: CGFloat = 0
+  @ViewState private var archivedTranscript: ArchivedMeetingTranscript?
+  @ViewState private var archiveNavigation = UUID()
+  @ViewState private var visitedDestinations: Set<WorkspaceDestination> = []
+  @ViewState private var hoveredDestination: WorkspaceDestination?
+  @ViewState private var showsWordReplacements = false
+  @FocusState private var focusedDestination: WorkspaceDestination?
+  @FocusState private var hotwordsFocused: Bool
+  @Environment(\.colorScheme) private var colorScheme
   @ObservedObject private var settings = SettingsStore.shared
+  @ObservedObject private var replacements = WordReplacementStore.shared
   @ObservedObject private var modelStatus = DictationModelStatus.shared
+  @ObservedObject private var ultraStatus = DictationModelStatus.forModel(.parakeetUltra)
+  @ObservedObject private var nanoStatus = DictationModelStatus.forModel(.cohereNano)
+  @ObservedObject private var appleStatus = DictationModelStatus.forModel(.apple)
+  @AppStorage(SpeechUse.dictation.modelKey) private var dictationModel = SpeechUse.dictation.defaultModel
+  @AppStorage(SpeechUse.liveTranscribe.modelKey) private var liveModel = SpeechUse.liveTranscribe.defaultModel
+  @AppStorage(SpeechUse.dictation.languageKey) private var dictationLanguage = ""
+  @AppStorage(SpeechUse.liveTranscribe.languageKey) private var liveLanguage = ""
+  @ViewState private var appleLanguages: AppleSpeechLanguages?
+  @ViewState private var installingLanguage: String?
+  @ViewState private var echoTestIsRunning = false
+  @ObservedObject private var meetingModelStatus = MeetingModelStatus.shared
+  @AppStorage(DictationSettings.encoderPrecisionKey) private var encoderPrecision = ParakeetEncoderPrecision.int8
+  @AppStorage(MeetingModelSettings.neuralEchoKey) private var neuralEcho = MeetingModelSettings.defaultNeuralEcho
+  @AppStorage(MeetingModelSettings.speakerLabelsKey) private var speakerLabels = false
   @StateObject private var loginItem = LoginItemSettings()
   @StateObject private var shortcutRecorder = TranscribeShortcutRecorder()
-  @State private var showStartupSwitchConfirmation = false
-  @State private var showDeleteConfirmation = false
-  @State private var operationError: String?
+  @ViewState private var meetingPhase: MeetingTranscription.Phase
+  @ViewState private var showStartupSwitchConfirmation = false
+  @ViewState private var meetingUnloadDelays = Dictionary(uniqueKeysWithValues: MeetingOptionalModel.allCases.map {
+    ($0, MeetingModelSettings.unloadDelay(for: $0))
+  })
+  @ViewState private var modelOperationError: String?
+
+  private var palette: DesktopWindowPalette { DesktopWindowPalette(colorScheme: colorScheme) }
+  private var meetingOptionsLocked: Bool { meetingPhase != .idle }
+  private var documentTopPadding: CGFloat { meetingOptionsLocked ? 0 : 6 }
+
+  init(
+    meeting: MeetingTranscription,
+    destination: Binding<WorkspaceDestination>,
+    section: Binding<SettingsSection>,
+    archiveListRequest: UUID
+  ) {
+    self.meeting = meeting
+    self.archiveListRequest = archiveListRequest
+    _destination = destination
+    _section = section
+    _scrollPosition = ViewState(initialValue: ScrollPosition(id: section.wrappedValue, anchor: .top))
+    _meetingPhase = ViewState(initialValue: meeting.phase)
+  }
 
   var body: some View {
-    ScrollView {
-      VStack(alignment: .leading, spacing: 18) {
-        settingsGroup("General") {
-          launchAtLoginRow
-          if let error = loginItem.errorMessage {
-            Text(error)
-              .font(.subheadline)
-              .foregroundStyle(.red)
-              .padding(.horizontal, 16)
-              .padding(.bottom, 10)
-          }
-        }
-
-        settingsGroup("Features") {
-          toggleRow(
-            "Enable Caps Lock shortcuts",
-            detail: "Use Caps Lock to move and resize windows or scroll.",
-            isOn: $settings.capsLockShortcutsEnabled
-          )
-          rowDivider
-          toggleRow(
-            "Enable click hints",
-            detail: "Press Right Command + / to show keyboard labels for clickable items.",
-            isOn: $settings.clickHintsEnabled
-          )
-          rowDivider
-          toggleRow(
-            "Enable date snippets",
-            detail: "Type tdf for YYYY-MM-DD or tds for YYMMDD.",
-            isOn: $settings.dateSnippetsEnabled
-          )
-        }
-
-        settingsGroup("App switching") {
-          toggleRow(
-            "Enable app switching",
-            detail: "Use Right Command and an assigned key to switch apps or cycle their windows.",
-            isOn: $settings.appSwitchingEnabled
-          )
-          rowDivider
-          toggleRow("Include minimized windows", detail: "Show minimized windows when cycling.", isOn: $settings.includeMinimizedWindows)
-            .disabled(!settings.appSwitchingEnabled)
-          rowDivider
-          toggleRow(
-            "Include windows from other Spaces",
-            detail: "Unavailable in this build.",
-            isOn: $settings.includeOtherSpacesWindows
-          )
-          .disabled(true)
-        }
-
-        settingsGroup("Dictation") {
-          toggleRow("Enable dictation", isOn: $settings.dictationEnabled)
-          rowDivider
-          transcribeShortcutRow
-            .disabled(!settings.dictationEnabled)
-          rowDivider
-          settingRow("Shortcut behavior", detail: shortcutBehaviorDescription) {
-            Picker("Shortcut behavior", selection: $settings.shortcutBehavior) {
-              ForEach(DictationSettings.ShortcutBehavior.allCases) { behavior in
-                Text(behavior.rawValue).tag(behavior)
-              }
-            }
-            .labelsHidden()
-            .pickerStyle(.menu)
-            .frame(width: 150)
-          }
-          .disabled(!settings.dictationEnabled)
-          rowDivider
-          settingRow("Cancel shortcut", detail: "Discard a recording without inserting text.") {
-            Picker("Cancel shortcut", selection: $settings.cancelShortcut) {
-              ForEach(DictationSettings.CancelShortcut.allCases) { shortcut in
-                Text(shortcut.label).tag(shortcut)
-              }
-            }
-            .labelsHidden()
-            .pickerStyle(.menu)
-            .frame(width: 150)
-          }
-          .disabled(!settings.dictationEnabled)
-          rowDivider
-          settingRow("Insert text using", detail: insertionModeDescription) {
-            Picker("Insert text using", selection: $settings.dictationInsertMode) {
-              ForEach(DictationSettings.InsertMode.allCases) { mode in
-                Text(mode.label).tag(mode)
-              }
-            }
-            .labelsHidden()
-            .pickerStyle(.menu)
-            .frame(width: 150)
-          }
-          .disabled(!settings.dictationEnabled)
-          rowDivider
-          settingRow("Microphone", detail: "Default follows macOS Sound settings. Changes apply to the next recording.") {
-            Picker("Microphone", selection: $settings.microphoneUID) {
-              Text("Default").tag("")
-              ForEach(settings.microphones) { device in
-                Text(device.name).tag(device.id)
-              }
-              if !settings.microphoneUID.isEmpty &&
-                !settings.microphones.contains(where: { $0.id == settings.microphoneUID }) {
-                Text("Unavailable microphone").tag(settings.microphoneUID)
-              }
-            }
-            .labelsHidden()
-            .pickerStyle(.menu)
-            .frame(width: 150)
-            Button {
-              settings.refreshMicrophones()
-            } label: {
-              Image(systemName: "arrow.clockwise")
-            }
-            .help("Refresh microphones")
-          }
-          .disabled(!settings.dictationEnabled)
-          rowDivider
-          toggleRow("Mute system audio", detail: "Restore the previous mute state when recording ends.", isOn: $settings.muteSystemAudioWhileListening)
-            .disabled(!settings.dictationEnabled)
-          rowDivider
-          toggleRow("Format numbers, dates, and times", detail: "For example, “ten thirty a m” becomes “10:30 AM”.", isOn: $settings.inverseTextNormalization)
-            .disabled(!settings.dictationEnabled)
-          rowDivider
-          settingRow("NVIDIA Parakeet TDT v3", detail: "Offline dictation in 25 languages.") {
-            modelRow
-          }
-          rowDivider
-          settingRow("Unload model", detail: modelUnloadDescription) {
-            Picker("Unload model", selection: $settings.modelUnloadDelay) {
-              ForEach(DictationSettings.ModelUnloadDelay.allCases) { delay in
-                Text(delay.label).tag(delay)
-              }
-            }
-            .labelsHidden()
-            .pickerStyle(.menu)
-            .frame(width: 150)
-            .disabled(!settings.dictationEnabled || !canSetModelUnloadDelay)
-          }
-        }
-
-        settingsGroup("Custom vocabulary") {
-          VStack(alignment: .leading, spacing: 8) {
-            Text("Hotwords")
-              .font(.body)
-            Text("Help dictation recognize words it often gets wrong, such as “Kbdcmd” or a teammate’s name. Enter one word or phrase per line.")
-              .font(.subheadline)
-              .foregroundStyle(.secondary)
-              .fixedSize(horizontal: false, vertical: true)
-            TextEditor(text: $settings.hotwordsText)
-              .font(.body)
-              .accessibilityLabel("Hotwords")
-              .scrollContentBackground(.hidden)
-              .padding(8)
-              .frame(height: 90)
-              .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
-              .overlay {
-                RoundedRectangle(cornerRadius: 8)
-                  .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
-              }
-            if let error = settings.hotwordError {
-              Text(error)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            }
-          }
-          .padding(16)
-          rowDivider
-          VStack(alignment: .leading, spacing: 8) {
-            HStack {
-              Text("Recognition strength")
-              Spacer()
-              Text(recognitionStrengthLabel)
-                .foregroundStyle(.secondary)
-            }
-            Slider(value: $settings.hotwordBoost, in: 0.5...8)
-              .accessibilityValue(recognitionStrengthLabel)
-            HStack {
-              Text("Subtle")
-              Spacer()
-              Text("Balanced")
-              Spacer()
-              Text("Aggressive")
-            }
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            Text("Higher strength favors your hotwords more, but can insert them when you said something else.")
-              .font(.subheadline)
-              .foregroundStyle(.secondary)
-          }
-          .padding(16)
-        }
+    VStack(spacing: 0) {
+      windowNavigation
+      if meetingOptionsLocked {
+        captureStrip
       }
-      .padding(20)
-      .frame(maxWidth: .infinity, alignment: .leading)
+      detail
     }
-    .frame(width: 600, height: 660)
-    .background(Color(nsColor: .controlBackgroundColor))
-    .onAppear {
-      modelStatus.refresh()
-      settings.refreshMicrophones()
-      loginItem.refresh()
-    }
+    .font(.body)
+    .controlSize(.regular)
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .ignoresSafeArea(.container, edges: .top)
+    .background { DesktopWindowSurface().ignoresSafeArea() }
     .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-      loginItem.refresh()
+      if destination == .settings { refreshSettingsStatus() }
     }
     .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
       shortcutRecorder.stop()
     }
+    .onReceive(meeting.$phase.removeDuplicates()) { phase in
+      meetingPhase = phase
+    }
+    .onReceive(meeting.archiveDidChange) { entry in
+      if archivedTranscript?.entry.id == entry.id { archivedTranscript?.entry = entry }
+    }
     .onChange(of: settings.dictationEnabled) { _, enabled in
       if !enabled { shortcutRecorder.stop() }
     }
-    .onDisappear { shortcutRecorder.stop() }
-    .confirmationDialog("Delete the downloaded model?", isPresented: $showDeleteConfirmation) {
-      Button("Delete Model", role: .destructive) { deleteModel() }
-    } message: {
-      Text("The model will need to be downloaded again before dictation can use it.")
+    .onChange(of: encoderPrecision) { refreshSpeechModels() }
+    .onReceive(meeting.echoTest.$phase) { echoTestIsRunning = $0 != .idle }
+    .onChange(of: dictationModel) { old, _ in prepareSpeechModel(.dictation, replacing: old) }
+    .onChange(of: liveModel) { old, _ in prepareSpeechModel(.liveTranscribe, replacing: old) }
+    .onChange(of: section) { _, selected in
+      if selected != .dictation { shortcutRecorder.stop() }
+    }
+    .onChange(of: archiveListRequest) {
+      showArchiveList()
+    }
+    .onChange(of: destination, initial: true) { previous, current in
+      visitedDestinations.insert(current)
+      if current == .liveTranscript, meetingPhase == .idle {
+        prepareSpeechModel(.liveTranscribe)
+      }
+      if previous == .archive && current != .archive { archiveNavigation = UUID() }
+      if current == .settings {
+        refreshSettingsStatus()
+        updateVisibleSection()
+      } else {
+        hotwordsFocused = false
+        shortcutRecorder.stop()
+      }
+    }
+    .onDisappear {
+      archiveNavigation = UUID()
+      shortcutRecorder.stop()
     }
     .alert("Model operation failed", isPresented: Binding(
-      get: { operationError != nil },
-      set: { if !$0 { operationError = nil } }
+      get: { modelOperationError != nil },
+      set: { if !$0 { modelOperationError = nil } }
     )) {
-      Button("OK") { operationError = nil }
+      Button("OK") { modelOperationError = nil }
     } message: {
-      Text(operationError ?? "")
+      Text(modelOperationError ?? "")
+    }
+  }
+
+  private func refreshSettingsStatus() {
+    loginItem.refresh()
+    refreshSpeechModels()
+    meetingModelStatus.refresh()
+    // Let the row and its popover share one inventory before Options opens.
+    if installingLanguage == nil, AppleSpeechLanguages.isAvailable {
+      Task { appleLanguages = await AppleSpeechLanguages.current() }
+    }
+  }
+
+  private var windowNavigation: some View {
+    HStack(spacing: 8) {
+      ForEach(WorkspaceDestination.allCases, id: \.self) { destination in
+        navigationButton(destination)
+      }
+    }
+    .frame(maxWidth: .infinity)
+    .frame(height: 30)
+    .background(palette.insetFill)
+    .overlay(alignment: .bottom) { WorkspaceDivider() }
+    .onMoveCommand(perform: moveNavigationFocus)
+    .accessibilityElement(children: .contain)
+    .accessibilityLabel("Kbdcmd navigation")
+  }
+
+  private func navigationButton(_ target: WorkspaceDestination) -> some View {
+    let isSelected = destination == target
+    return Button {
+      select(target)
+    } label: {
+      Text(target.title)
+        .font(.body.weight(.medium))
+        .foregroundStyle(isSelected ? Color.primary : palette.secondaryText)
+        .fixedSize(horizontal: true, vertical: false)
+        .padding(.horizontal, 9)
+        .frame(height: 26)
+        .background(
+          hoveredDestination == target ? Color.primary.opacity(0.06) : Color.clear,
+          in: RoundedRectangle(cornerRadius: 5))
+        .overlay(alignment: .bottom) {
+          if isSelected {
+            Capsule()
+              .fill(Color.accentColor)
+              .frame(height: 2)
+              .padding(.horizontal, 4)
+              .allowsHitTesting(false)
+              .accessibilityHidden(true)
+          }
+        }
+        .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .focused($focusedDestination, equals: target)
+    .accessibilityAddTraits(isSelected ? .isSelected : [])
+    .onHover { inside in
+      if inside {
+        hoveredDestination = target
+      } else if hoveredDestination == target {
+        hoveredDestination = nil
+      }
+    }
+  }
+
+  private func moveNavigationFocus(_ direction: MoveCommandDirection) {
+    let destinations = WorkspaceDestination.allCases
+    guard let focusedDestination, let index = destinations.firstIndex(of: focusedDestination) else { return }
+    let nextIndex: Int
+    switch direction {
+    case .left: nextIndex = index - 1
+    case .right: nextIndex = index + 1
+    default: return
+    }
+    guard destinations.indices.contains(nextIndex) else { return }
+    let destination = destinations[nextIndex]
+    self.focusedDestination = destination
+    select(destination)
+  }
+
+  private func select(_ target: WorkspaceDestination) {
+    if target == .archive && destination == .archive { showArchiveList() }
+    destination = target
+  }
+
+  private func hasVisited(_ target: WorkspaceDestination) -> Bool {
+    destination == target || visitedDestinations.contains(target)
+  }
+
+  private var captureStrip: some View {
+    MeetingCaptureControls(
+      meeting: meeting,
+      showLive: destination == .liveTranscript ? nil : { select(.liveTranscript) }
+    )
+    .overlay(alignment: .bottom) { WorkspaceDivider() }
+  }
+
+  private var detail: some View {
+    ZStack {
+      if hasVisited(.settings) {
+        settingsPage
+          .padding(.top, documentTopPadding)
+          .workspacePageVisible(destination == .settings && !showsWordReplacements)
+        if showsWordReplacements {
+          WordReplacementSettings(store: replacements, meetingActive: meetingOptionsLocked) {
+            showsWordReplacements = false
+          }
+          .frame(maxWidth: Self.documentWidth)
+          .workspacePageVisible(destination == .settings)
+        }
+      }
+      if hasVisited(.archive) {
+        archivePage
+          .workspacePageVisible(destination == .archive)
+      }
+      if hasVisited(.liveTranscript) {
+        MeetingTranscriptView(meeting: meeting) { transcript in
+          guard destination == .liveTranscript else { return }
+          archivedTranscript = transcript
+          destination = .archive
+        }
+        .workspacePageVisible(destination == .liveTranscript)
+      }
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+  }
+
+  private var settingsPage: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 24) {
+        ForEach(SettingsSection.allCases) { target in
+          settingsSection(for: target)
+            .padding(.top, 10)
+            .onGeometryChange(for: CGFloat.self) { geometry in
+              geometry.frame(in: .named("settingsDocument")).minY
+            } action: { offset in
+              sectionOffsets[target] = offset
+              updateVisibleSection()
+            }
+            .id(target)
+        }
+      }
+      .scrollTargetLayout()
+      .coordinateSpace(name: "settingsDocument")
+      .frame(maxWidth: Self.documentWidth)
+      .padding(.horizontal, MeetingTranscriptStyle.horizontalPadding)
+      .padding(.bottom, 20)
+      .frame(maxWidth: .infinity)
+    }
+    .clipped()
+    .scrollPosition($scrollPosition, anchor: .top)
+    .onScrollGeometryChange(for: CGFloat.self) { geometry in
+      geometry.contentOffset.y + geometry.contentInsets.top
+    } action: { _, offset in
+      scrollOffset = offset
+      updateVisibleSection()
+    }
+    .onAppear {
+      settings.refreshMicrophones()
+    }
+  }
+
+  private var archivePage: some View {
+    ZStack {
+      archiveList
+        .padding(.top, documentTopPadding)
+        .workspacePageVisible(archivedTranscript == nil)
+      if let archivedTranscript {
+        ArchivedMeetingTranscriptView(
+          meeting: meeting, transcript: archivedTranscript, isVisible: destination == .archive
+        ) {
+          showArchiveList()
+        }
+        .id(archivedTranscript.id)
+      }
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+  }
+
+  private var archiveList: some View {
+    let navigation = archiveNavigation
+    return ScrollView {
+      MeetingTranscriptArchiveList(meeting: meeting) { transcript in
+        guard destination == .archive, archiveNavigation == navigation else { return }
+        archivedTranscript = transcript
+      } onDelete: { id in
+        if archivedTranscript?.entry.id == id { archivedTranscript = nil }
+      }
+      .frame(maxWidth: Self.documentWidth, alignment: .leading)
+      .padding(.horizontal, MeetingTranscriptStyle.horizontalPadding)
+      .padding(.vertical, 10)
+      .frame(maxWidth: .infinity)
+    }
+  }
+
+  private func showArchiveList() {
+    archiveNavigation = UUID()
+    archivedTranscript = nil
+  }
+
+  private func updateVisibleSection() {
+    guard destination == .settings else { return }
+    guard let visible = SettingsSection.allCases.last(where: { destination in
+      guard let offset = sectionOffsets[destination] else { return false }
+      return offset <= scrollOffset + 1
+    }), visible != section else { return }
+    section = visible
+  }
+
+  private func settingsSection(for destination: SettingsSection) -> some View {
+    VStack(alignment: .leading, spacing: destination == .speechModels ? 6 : 16) {
+      WorkspaceDocumentStyle.sectionHeading(Text(destination.title))
+      VStack(alignment: .leading, spacing: 20) {
+        switch destination {
+        case .general: generalSettings
+        case .shortcuts: shortcutSettings
+        case .speechModels:
+          speechModelSettings
+          customVocabularySettings
+          wordReplacementSettings
+        case .dictation: dictationSettings
+        case .meetingTranscript: meetingTranscriptSettings
+        }
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+  }
+
+  private var generalSettings: some View {
+    settingsGroup("Startup") {
+      launchAtLoginRow
+      if let error = loginItem.errorMessage {
+        Text(error)
+          .font(.caption)
+          .foregroundStyle(palette.destructiveText)
+          .padding(.horizontal, WorkspaceDocumentStyle.cardContentInset)
+          .padding(.bottom, 8)
+      }
+    }
+  }
+
+  @ViewBuilder
+  private var shortcutSettings: some View {
+    settingsGroup("Keyboard") {
+      toggleRow(
+        "Enable Caps Lock shortcuts",
+        detail: "Use Caps Lock to move and resize windows or scroll.",
+        isOn: $settings.capsLockShortcutsEnabled
+      )
+      rowDivider
+      toggleRow(
+        "Enable click hints",
+        detail: "Press Right Command + / to show keyboard labels for clickable items.",
+        isOn: $settings.clickHintsEnabled
+      )
+      rowDivider
+      toggleRow(
+        "Enable date snippets",
+        detail: "Type tdf for YYYY-MM-DD or tds for YYMMDD. Choose the insertion method under Dictation.",
+        isOn: $settings.dateSnippetsEnabled
+      )
+    }
+
+    settingsGroup("App switching") {
+      toggleRow(
+        "Enable app switching",
+        detail: "Use Right Command and an assigned key to switch apps or cycle their windows.",
+        isOn: $settings.appSwitchingEnabled
+      )
+      rowDivider
+      toggleRow("Include minimized windows", detail: "Show minimized windows when cycling.", isOn: $settings.includeMinimizedWindows)
+        .disabled(!settings.appSwitchingEnabled)
+      rowDivider
+      toggleRow(
+        "Include windows from other Spaces",
+        detail: "Unavailable in this build.",
+        isOn: $settings.includeOtherSpacesWindows
+      )
+      .disabled(true)
+    }
+  }
+
+  private func speechStatus(_ model: SpeechModel) -> DictationModelStatus {
+    switch model {
+    case .parakeetV3: return modelStatus
+    case .parakeetUltra: return ultraStatus
+    case .cohereNano: return nanoStatus
+    case .apple: return appleStatus
+    }
+  }
+
+  private func refreshSpeechModels() {
+    modelStatus.refresh()
+    ultraStatus.refresh()
+    nanoStatus.refresh()
+  }
+
+  private var speechModelSettings: some View {
+    let dictationLocked = speechStatus(dictationModel).isDictating
+    let liveLocked = meetingOptionsLocked || echoTestIsRunning
+    let appleOptions = AppleSpeechOptions(
+      languages: appleLanguages,
+      dictation: .init(language: $dictationLanguage, usesApple: dictationModel == .apple, locked: dictationLocked),
+      live: .init(language: $liveLanguage, usesApple: liveModel == .apple, locked: liveLocked),
+      installing: installingLanguage, install: installLanguage)
+    return VStack(alignment: .leading, spacing: 12) {
+      Text(speechModelHint(appleNeedsSetup: appleOptions.needsSetup))
+        .font(.subheadline)
+        .foregroundStyle(palette.secondaryText)
+        .padding(.leading, WorkspaceDocumentStyle.cardContentInset)
+
+      VStack(spacing: 0) {
+        ModelTable {
+          SpeechModelRow.headings(dictationLocked: dictationLocked, liveLocked: liveLocked)
+        } rows: {
+          ForEach(SpeechModel.allCases) { model in
+            rowDivider.gridCellUnsizedAxes(.horizontal)
+            SpeechModelRow(
+              model: model, status: speechStatus(model), precision: encoderPrecision,
+              dictation: $dictationModel, live: $liveModel,
+              dictationLocked: dictationLocked, liveLocked: liveLocked,
+              appleOptions: appleOptions
+            ) { operation in
+              runModelOperation(operation, for: .speech(model))
+            }
+          }
+        }
+        rowDivider
+        speechModelUnloadRow
+      }
+      .background(palette.insetFill, in: RoundedRectangle(cornerRadius: 12))
+    }
+  }
+
+  private func speechModelHint(appleNeedsSetup: Bool) -> String {
+    if meetingOptionsLocked {
+      return "Live Transcribe is using \(liveModel.displayName). Stop the meeting to change its model."
+    }
+    if echoTestIsRunning {
+      return "Finish the echo test to change the Live Transcribe model."
+    }
+    if speechStatus(dictationModel).isDictating {
+      return "Finish dictating to change the Dictation model."
+    }
+    if let reason = dictationModel.unavailableReason ?? liveModel.unavailableReason {
+      return "\(reason) Choose another model."
+    }
+    let missing = [dictationModel, liveModel].contains {
+      $0 != .apple && speechStatus($0).state == .notDownloaded
+    }
+    if missing {
+      return "Download the selected model before recording, or choose an available model."
+    }
+    if appleNeedsSetup {
+      return "Open Options for Apple Speech Analyzer to choose or download a language."
+    }
+    return "Choose one model per column. Both features can use the same model."
+  }
+
+  private func installLanguage(_ identifier: String) {
+    installingLanguage = identifier
+    Task {
+      defer { installingLanguage = nil }
+      do {
+        try await AppleSpeechLanguages.install(identifier)
+      } catch {
+        modelOperationError = error.localizedDescription
+      }
+      appleLanguages = await AppleSpeechLanguages.current()
+    }
+  }
+
+  private func prepareSpeechModel(_ use: SpeechUse, replacing previous: SpeechModel? = nil) {
+    let selection = use.selection()
+    let options = use == .liveTranscribe ? meetingBenchmarkOptions : nil
+    Task {
+      let transcriber = ParakeetTranscriber.shared
+      if let previous, previous != dictationModel && previous != liveModel {
+        await transcriber.unloadIfIdle(previous)
+      }
+      guard use.selection() == selection, use == .liveTranscribe || settings.dictationEnabled else { return }
+      // Let the user choose an Apple language before preparing it.
+      if previous != nil && selection.model == .apple { return }
+      do {
+        try await transcriber.preload(selection, meetingOptions: options)
+        if selection.model != dictationModel && selection.model != liveModel {
+          await transcriber.unloadIfIdle(selection.model)
+        }
+      } catch {
+        // A preflight on tab entry is optional. Start reports setup errors.
+        if previous != nil, use.selection() == selection { modelOperationError = error.localizedDescription }
+      }
+    }
+  }
+
+  private var supportsHotwords: Bool { dictationModel.isParakeet || liveModel.isParakeet }
+
+  private var hotwordHint: String {
+    let features: String
+    switch (dictationModel.isParakeet, liveModel.isParakeet) {
+    case (true, true): features = "Dictation and Live Transcribe"
+    case (true, false): features = "Dictation only"
+    case (false, true): features = "Live Transcribe only"
+    case (false, false): return "Choose a Parakeet model above to use hotwords for speech recognition."
+    }
+    return "Parakeet uses these words in \(features). Enter one word or phrase per line."
+  }
+
+  private var customVocabularySettings: some View {
+    settingsGroup("Custom vocabulary") {
+      VStack(alignment: .leading, spacing: 8) {
+        rowLabel("Hotwords", detail: hotwordHint)
+        TextEditor(text: $settings.hotwordsText)
+          .focused($hotwordsFocused)
+          .accessibilityLabel("Hotwords")
+          .scrollContentBackground(.hidden)
+          .padding(8)
+          .frame(height: 90)
+          .modifier(WorkspaceFieldStyle(focused: $hotwordsFocused))
+        if let error = settings.hotwordError {
+          Text(error)
+            .font(.caption)
+            .foregroundStyle(palette.secondaryText)
+        }
+      }
+      .padding(.horizontal, WorkspaceDocumentStyle.cardContentInset)
+      .padding(.vertical, 10)
+      rowDivider
+      VStack(alignment: .leading, spacing: 8) {
+        HStack {
+          Text("Recognition strength")
+          Spacer()
+          Text(recognitionStrengthLabel)
+            .font(.caption)
+            .foregroundStyle(palette.secondaryText)
+        }
+        Slider(value: $settings.hotwordBoost, in: 0.5...8)
+          .accessibilityLabel("Recognition strength")
+          .accessibilityValue(recognitionStrengthLabel)
+        HStack {
+          Text("Subtle")
+          Spacer()
+          Text("Balanced")
+          Spacer()
+          Text("Aggressive")
+        }
+        .font(.caption)
+        .foregroundStyle(palette.secondaryText)
+        Text("Higher strength favors your hotwords more, but can insert them when you said something else.")
+          .font(.caption)
+          .foregroundStyle(palette.secondaryText)
+      }
+      .padding(.horizontal, WorkspaceDocumentStyle.cardContentInset)
+      .padding(.vertical, 10)
+    }
+    .disabled(!supportsHotwords)
+    .onChange(of: hotwordsFocused && !supportsHotwords) { _, focusedWhileDisabled in
+      if focusedWhileDisabled { hotwordsFocused = false }
+    }
+  }
+
+  private var wordReplacementSettings: some View {
+    settingsGroup("Text corrections") {
+      Button {
+        hotwordsFocused = false
+        shortcutRecorder.stop()
+        showsWordReplacements = true
+      } label: {
+        settingRow("Word replacements", detail: "Correct words and phrases after recognition with any speech model.") {
+          let count = replacements.rules.count
+          Text(count == 1 ? "1 rule" : "\(count) rules")
+            .font(.subheadline)
+            .foregroundStyle(palette.secondaryText)
+          Image(systemName: "chevron.right")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(palette.secondaryText)
+            .accessibilityHidden(true)
+        }
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+    }
+  }
+
+  @ViewBuilder
+  private var dictationSettings: some View {
+    settingsGroup("Recording") {
+      toggleRow("Enable dictation", isOn: $settings.dictationEnabled)
+      rowDivider
+      transcribeShortcutRow
+        .disabled(!settings.dictationEnabled)
+      rowDivider
+      settingRow("Shortcut behavior", detail: shortcutBehaviorDescription) {
+        Picker("Shortcut behavior", selection: $settings.shortcutBehavior) {
+          ForEach(DictationSettings.ShortcutBehavior.allCases) { behavior in
+            Text(behavior.rawValue).tag(behavior)
+          }
+        }
+        .settingsMenu()
+      }
+      .disabled(!settings.dictationEnabled)
+      rowDivider
+      settingRow("Cancel shortcut", detail: "Discard a recording without inserting text.") {
+        Picker("Cancel shortcut", selection: $settings.cancelShortcut) {
+          ForEach(DictationSettings.CancelShortcut.allCases) { shortcut in
+            Text(shortcut.label).tag(shortcut)
+          }
+        }
+        .settingsMenu()
+      }
+      .disabled(!settings.dictationEnabled)
+      rowDivider
+      settingRow("Microphone", detail: "Default follows macOS Sound settings. Changes apply to the next recording.") {
+        Picker("Microphone", selection: $settings.microphoneUID) {
+          Text("Default").tag("")
+          ForEach(settings.microphones) { device in
+            Text(device.name).tag(device.id)
+          }
+          if !settings.microphoneUID.isEmpty &&
+            !settings.microphones.contains(where: { $0.id == settings.microphoneUID }) {
+            Text("Unavailable microphone").tag(settings.microphoneUID)
+          }
+        }
+        .settingsMenu()
+        Button {
+          settings.refreshMicrophones()
+        } label: {
+          Image(systemName: "arrow.clockwise")
+        }
+        .accessibilityLabel("Refresh microphones")
+        .help("Refresh microphones")
+      }
+      .disabled(!settings.dictationEnabled)
+      rowDivider
+      toggleRow("Mute system audio", detail: "Restore the previous mute state when recording ends.", isOn: $settings.muteSystemAudioWhileListening)
+        .disabled(!settings.dictationEnabled)
+    }
+
+    settingsGroup("Text insertion") {
+      settingRow("Insert text using", detail: insertionModeDescription) {
+        Picker("Insert text using", selection: $settings.dictationInsertMode) {
+          ForEach(DictationSettings.InsertMode.allCases) { mode in
+            Text(mode.label).tag(mode)
+          }
+        }
+        .settingsMenu()
+      }
+      .disabled(!settings.dictationEnabled && !settings.dateSnippetsEnabled)
+      rowDivider
+      toggleRow("Smart spacing", detail: "Add missing spaces between dictated text and the words around it.",
+        isOn: $settings.smartSpacing)
+        .disabled(!settings.dictationEnabled)
+      rowDivider
+      toggleRow("Smart paragraphs", detail: "Split longer dictations into paragraphs at sentence breaks.",
+        isOn: $settings.smartParagraphs)
+        .disabled(!settings.dictationEnabled)
+      rowDivider
+      toggleRow("Smart capitalization", detail: "Adjust the first letter to fit the sentence at the cursor.",
+        isOn: $settings.smartCapitalization)
+        .disabled(!settings.dictationEnabled)
+      rowDivider
+      toggleRow("Format numbers, dates, and times", detail: "For example, “ten thirty a m” becomes “10:30 AM”.", isOn: $settings.inverseTextNormalization)
+        .disabled(!settings.dictationEnabled)
     }
   }
 
@@ -451,12 +934,10 @@ struct SettingsView: View {
         Button("Switch to menu bar app…") { showStartupSwitchConfirmation = true }
           .fixedSize()
       } else {
-        Toggle("Launch at login", isOn: Binding(
+        settingsSwitch("Launch at login", isOn: Binding(
           get: { loginItem.isRegistered },
           set: { loginItem.setRegistered($0) }
         ))
-        .labelsHidden()
-        .toggleStyle(.switch)
         .disabled(loginItem.legacyInstallation == .unrecognized && !loginItem.isRegistered)
       }
     }
@@ -490,7 +971,7 @@ struct SettingsView: View {
         shortcutRecorder.stop()
         settings.transcribeShortcut = .fn
       } label: {
-        Image(systemName: "arrow.clockwise")
+        Image(systemName: "arrow.counterclockwise")
       }
       .accessibilityLabel("Reset transcribe shortcut to Fn")
       .help("Reset to Fn")
@@ -501,50 +982,55 @@ struct SettingsView: View {
   private func settingsGroup<Content: View>(
     _ title: String, @ViewBuilder content: () -> Content
   ) -> some View {
-    VStack(alignment: .leading, spacing: 10) {
-      Text(title)
-        .font(.headline)
-        .padding(.leading, 12)
+    VStack(alignment: .leading, spacing: 8) {
+      WorkspaceDocumentStyle.groupHeading(Text(title))
       VStack(spacing: 0, content: content)
-        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12))
+        .background(palette.insetFill, in: RoundedRectangle(cornerRadius: 12))
     }
     .frame(maxWidth: .infinity, alignment: .leading)
   }
 
   private var rowDivider: some View {
-    Divider().padding(.leading, 16)
+    WorkspaceDocumentStyle.rowDivider
   }
 
   private func settingRow<Control: View>(
     _ title: String, detail: String? = nil, @ViewBuilder control: () -> Control
   ) -> some View {
-    HStack(alignment: .center, spacing: 12) {
-      VStack(alignment: .leading, spacing: 3) {
-        Text(title)
-          .font(.body)
-        if let detail {
-          Text(detail)
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-        }
-      }
-      .frame(maxWidth: .infinity, alignment: .leading)
+    HStack(spacing: 10) {
+      rowLabel(title, detail: detail)
+        .frame(maxWidth: .infinity, alignment: .leading)
       HStack(spacing: 8, content: control)
     }
-    .padding(.horizontal, 16)
-    .padding(.vertical, 10)
+    .padding(.horizontal, WorkspaceDocumentStyle.cardContentInset)
+    .padding(.vertical, 8)
     .frame(maxWidth: .infinity)
+  }
+
+  private func rowLabel(_ title: String, detail: String?) -> some View {
+    VStack(alignment: .leading, spacing: 5) {
+      Text(title)
+      if let detail {
+        Text(detail)
+          .font(.caption)
+          .foregroundStyle(palette.secondaryText)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+    }
   }
 
   private func toggleRow(
     _ title: String, detail: String? = nil, isOn: Binding<Bool>
   ) -> some View {
     settingRow(title, detail: detail) {
-      Toggle(title, isOn: isOn)
-        .labelsHidden()
-        .toggleStyle(.switch)
+      settingsSwitch(title, isOn: isOn)
     }
+  }
+
+  private func settingsSwitch(_ title: String, isOn: Binding<Bool>) -> some View {
+    Toggle(title, isOn: isOn)
+      .toggleStyle(.switch)
+      .labelsHidden()
   }
 
   private var recognitionStrengthLabel: String {
@@ -552,28 +1038,6 @@ struct SettingsView: View {
     case ..<2: return "Subtle"
     case ..<6: return "Balanced"
     default: return "Aggressive"
-    }
-  }
-
-  private var modelAvailableOnDisk: Bool {
-    guard !modelStatus.state.isDownloading else { return false }
-    return FileManager.default.fileExists(atPath: ModelDownloader.modelsDirectory().path)
-  }
-
-  private var canSetModelUnloadDelay: Bool {
-    switch modelStatus.state {
-    case .notDownloaded, .preparingDownload, .downloading: return false
-    case .notLoaded, .checkingFiles, .loading, .loaded: return true
-    }
-  }
-
-  private func deleteModel() {
-    Task {
-      do {
-        try await ModelDownloader.shared.deleteModels()
-      } catch {
-        operationError = error.localizedDescription
-      }
     }
   }
 
@@ -590,107 +1054,156 @@ struct SettingsView: View {
 
   private var insertionModeDescription: String {
     switch settings.dictationInsertMode {
-    case .paste: return "Paste into the original focused field and leave the transcript on the clipboard."
-    case .type: return "Keep the clipboard untouched. Copy the transcript if the field doesn’t support direct insertion."
+    case .paste: return "Paste into the original field and leave the transcript or date on the clipboard."
+    case .type: return "Insert transcripts and dates without changing the clipboard. Some fields don’t support direct insertion."
     }
-  }
-
-  private var modelUnloadDescription: String {
-    switch settings.modelUnloadDelay {
-    case .never:
-      return "Keep the model in memory after use for faster dictation."
-    case .immediately:
-      return "Free model memory as soon as dictation finishes. The next recording reloads it."
-    default:
-      return "Free model memory after this much idle time. The downloaded model stays on disk and reloads when needed."
-    }
-  }
-
-  private var modelRow: some View {
-    let hasModelFiles = modelAvailableOnDisk
-    return HStack(spacing: 8) {
-      modelStatusContent(hasModelFiles: hasModelFiles)
-      if hasModelFiles {
-        Button("Delete files…", role: .destructive) {
-          showDeleteConfirmation = true
-        }
-        .disabled(modelStatus.isInUse || modelStatus.state.isLoading)
-        .help("Remove the downloaded model to free disk space")
-      }
-    }
-    .lineLimit(1)
-    .fixedSize(horizontal: true, vertical: false)
-    .frame(height: 24)
   }
 
   @ViewBuilder
-  private func modelStatusContent(hasModelFiles: Bool) -> some View {
-    switch modelStatus.state {
-    case .notDownloaded:
-      HStack {
-        Text(hasModelFiles ? "Download incomplete" : "Not downloaded (~500 MB)")
-          .foregroundStyle(.secondary)
-        Button("Download") { downloadModel() }
+  private var meetingTranscriptSettings: some View {
+    ModelTable {
+      Text("Feature")
+        .frame(width: 165, alignment: .leading)
+        .gridColumnAlignment(.leading)
+      Text("Enabled").frame(width: 55)
+    } rows: {
+      rowDivider.gridCellUnsizedAxes(.horizontal)
+      meetingModelRow(
+        .neuralEcho, feature: "Neural echo cleanup", detail: "On untested setups", enabled: $neuralEcho,
+        help: "Tested setups use the filter saved by Test echo setup."
+      )
+      rowDivider.gridCellUnsizedAxes(.horizontal)
+      meetingModelRow(
+        .speakerDiarization, feature: "Speaker labels", detail: "For the selected app", enabled: $speakerLabels,
+        help: "Give each speaker in the selected app a number. Your voice appears as “You”."
+      )
+    }
+    .background(palette.insetFill, in: RoundedRectangle(cornerRadius: 12))
+
+    if liveModel.isParakeet {
+      settingsGroup("Processing") {
+        MeetingModelPerformanceSettings(meeting: meeting, workload: .init(
+          precision: encoderPrecision, options: meetingBenchmarkOptions, model: liveModel),
+          speechModelsBusy: SpeechModel.allCases.contains {
+            speechStatus($0).isInUse || speechStatus($0).state.isBusy
+          })
+          .id(liveModel)
       }
-    case .preparingDownload:
-      modelProgress("Preparing download…")
-    case .downloading(let percent):
-      modelProgress(percent == 0 ? "Downloading…" : "Downloading… \(percent)%")
-    case .notLoaded:
-      HStack {
-        Text("Unloaded")
-          .foregroundStyle(.secondary)
-        Button("Load") { load() }
-          .disabled(!settings.dictationEnabled)
+    }
+  }
+
+  private var meetingBenchmarkOptions: MeetingProcessingOptions {
+    var options: MeetingProcessingOptions = []
+    if neuralEcho { options.insert(.neuralEcho) }
+    if speakerLabels { options.insert(.speakerLabels) }
+    return options
+  }
+
+  private func meetingModelRow(
+    _ model: MeetingOptionalModel, feature: String, detail: String, enabled: Binding<Bool>, help: String
+  ) -> some View {
+    let size = ByteCountFormatter.string(fromByteCount: Int64(model.downloadSizeBytes), countStyle: .file)
+    return ModelTableRow(
+      model: .meeting(model), subtitle: size, state: meetingModelStatus.state(for: model),
+      availability: meetingModelStatus.fileAvailability(for: model), inUse: meetingModelStatus.isInUse(model),
+      unloadDelay: meetingUnloadDelay(for: model),
+      perform: { runModelOperation($0, for: .meeting(model)) }
+    ) {
+      VStack(alignment: .leading, spacing: 4) {
+        Text(feature)
+        Text(detail).font(.subheadline).foregroundStyle(palette.secondaryText)
       }
-    case .checkingFiles:
-      modelProgress("Checking model files…")
-    case .loading:
-      modelProgress("Preparing model…")
-    case .loaded:
-      HStack(spacing: 6) {
-        Circle().fill(.green).frame(width: 8, height: 8)
-        Text("Loaded")
-          .foregroundStyle(.secondary)
-        Button("Unload") {
-          Task { await ParakeetTranscriber.shared.unloadIfIdle() }
+      .help(help)
+
+      settingsSwitch(feature, isOn: enabled)
+        .disabled(meetingOptionsLocked)
+        .accessibilityHint(detail)
+        .help(meetingOptionsLocked ? "Stop the transcript to change this setting." : help)
+    }
+  }
+
+  private func meetingUnloadDelay(for model: MeetingOptionalModel) -> Binding<DictationSettings.ModelUnloadDelay> {
+    Binding(
+      get: { meetingUnloadDelays[model] ?? MeetingModelSettings.unloadDelay(for: model) },
+      set: { delay in
+        meetingUnloadDelays[model] = delay
+        MeetingModelSettings.setUnloadDelay(delay, for: model)
+        Task { await ParakeetTranscriber.shared.updateMeetingModelUnloadDelay(model) }
+      }
+    )
+  }
+
+  private var speechModelUnloadRow: some View {
+    let title = "Unload idle models"
+    let detail: String
+    switch settings.modelUnloadDelay {
+    case .never: detail = "Keep the model in memory for the next recording."
+    case .immediately: detail = "Free model memory as soon as it’s idle."
+    default: detail = "Free model memory after this much idle time. The files stay on disk."
+    }
+    return settingRow(title, detail: detail) {
+      ModelUnloadPicker(title: title, selection: $settings.modelUnloadDelay)
+    }
+  }
+
+  private func runModelOperation(_ operation: ModelOperation, for model: ManagedModel) {
+    Task {
+      let transcriber = ParakeetTranscriber.shared
+      let precision = DictationSettings.encoderPrecision
+      do {
+        switch (model, operation) {
+        case (.speech(let model), .download), (.speech(let model), .load):
+          let selection = SpeechSelection(model: model, precision: precision)
+          if operation == .download { try await ModelDownloader.shared.download(selection) }
+          try await transcriber.prepare(selection)
+          try await transcriber.warmUp(selection)
+        case (.speech(let model), .unload):
+          await transcriber.unloadIfIdle(model)
+        case (.speech(let model), .delete):
+          try await ModelDownloader.shared.deleteModels(SpeechSelection(model: model, precision: precision))
+        case (.meeting(let optionalModel), .download):
+          let enabled = optionalModel == .neuralEcho ? neuralEcho : speakerLabels
+          if enabled {
+            try await transcriber.loadMeetingModel(optionalModel)
+          } else {
+            try await transcriber.downloadMeetingModel(optionalModel)
+          }
+        case (.meeting(let optionalModel), .load):
+          try await transcriber.loadMeetingModel(optionalModel)
+        case (.meeting(let optionalModel), .unload):
+          await transcriber.unloadMeetingModel(optionalModel)
+        case (.meeting(let optionalModel), .delete):
+          try await transcriber.deleteMeetingModel(optionalModel)
         }
-        .disabled(modelStatus.isInUse)
-        .help(modelStatus.isInUse ? "Finish transcription before unloading the model" : "Free model memory now")
-      }
-    }
-  }
-
-  private func modelProgress(_ message: String) -> some View {
-    HStack {
-      ProgressView().controlSize(.small)
-      Text(message).foregroundStyle(.secondary)
-    }
-  }
-
-  private func downloadModel() {
-    Task {
-      do {
-        try await ModelDownloader.shared.download(
-          precision: DictationSettings.encoderPrecision) { _, _ in }
-        guard settings.dictationEnabled else { return }
-        try await ParakeetTranscriber.shared.prepare(precision: DictationSettings.encoderPrecision)
-        try await ParakeetTranscriber.shared.warmUp()
       } catch {
-        operationError = error.localizedDescription
+        modelOperationError = "\(model.title)\n\(error.localizedDescription)"
       }
     }
   }
+}
 
-  private func load() {
-    Task {
-      guard settings.dictationEnabled else { return }
-      do {
-        try await ParakeetTranscriber.shared.prepare(precision: DictationSettings.encoderPrecision)
-        try await ParakeetTranscriber.shared.warmUp()
-      } catch {
-        operationError = error.localizedDescription
+extension View {
+  func settingsMenu(width: CGFloat? = 150) -> some View {
+    Group {
+      #if compiler(>=6.2)
+      if #available(macOS 26, *) {
+        buttonSizing(.flexible)
+      } else {
+        self
       }
+      #else
+      self
+      #endif
     }
+    .labelsHidden()
+    .pickerStyle(.menu)
+    .frame(width: width, alignment: .trailing)
+  }
+
+  fileprivate func workspacePageVisible(_ visible: Bool) -> some View {
+    opacity(visible ? 1 : 0)
+      .allowsHitTesting(visible)
+      .accessibilityHidden(!visible)
+      .disabled(!visible)
   }
 }

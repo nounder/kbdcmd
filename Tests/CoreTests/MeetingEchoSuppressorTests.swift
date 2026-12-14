@@ -37,6 +37,31 @@ struct MeetingEchoSuppressorTests {
     #expect(cleaned == microphone)
   }
 
+  @Test func suppressesQuietPlaybackEchoWhileTheLocalSpeakerIsLouder() {
+    let rate = ParakeetConstants.sampleRate
+    let count = 3 * rate
+    let localStart = rate
+    let echoEnd = 2 * rate
+    let delay = 957
+    let playback = signal(count: count, seed: 70)
+    let localSpeech = signal(count: count, seed: 71)
+    let local = playback.indices.map { $0 >= localStart ? localSpeech[$0] * 0.65 : 0 }
+    let echo = playback.indices.map { index in
+      index >= delay && index < echoEnd ? playback[index - delay] * 0.12 : 0
+    }
+    let microphone = zip(local, echo).map(+)
+
+    let cleaned = MeetingEchoSuppressor.suppress(microphone[...], playback: playback, history: [])
+    let overlap = localStart..<echoEnd
+    let residual = overlap.map { cleaned[$0] - local[$0] }
+    #expect(energy(residual[...]) < energy(echo[overlap]) * 0.1)
+    let retainedSpeech = zip(cleaned[overlap], local[overlap]).reduce(Float(0)) {
+      $0 + $1.0 * $1.1
+    } / energy(local[overlap])
+    #expect(retainedSpeech > 0.98)
+    #expect(cleaned[echoEnd...] == local[echoEnd...])
+  }
+
   @Test func suppressesRoomReflectionsWhileKeepingOverlappingSpeech() {
     let rate = ParakeetConstants.sampleRate
     let count = 6 * rate
@@ -78,10 +103,134 @@ struct MeetingEchoSuppressorTests {
     #expect(actualLocal > 0.55)
   }
 
-  @Test func usesPlaybackFromBeforeACommitToRemoveEchoAfterIt() throws {
+  @Test(arguments: [340, 620, 910]) func suppressesEchoDelayedBeyondAQuarterSecond(milliseconds: Int) {
+    let rate = ParakeetConstants.sampleRate
+    let delay = milliseconds * rate / 1_000
+    let playback = signal(count: 2 * rate, seed: 72)
+    let microphone = playback.indices.map { $0 >= delay ? playback[$0 - delay] * 0.35 : 0 }
+
+    let cleaned = MeetingEchoSuppressor.suppress(microphone[...], playback: playback, history: [])
+    #expect(energy(cleaned[rate...]) < 0.05 * energy(microphone[rate...]))
+  }
+
+  @Test func suppressesEchoSpreadAcrossSeveralSimilarStrengthReflections() {
+    let rate = ParakeetConstants.sampleRate
+    let count = 6 * rate
+    let playback = signal(count: count, seed: 73)
+    let localInput = signal(count: count, seed: 74)
+    let local = localInput.indices.map { $0 >= 4 * rate ? localInput[$0] * 0.35 : 0 }
+    let paths: [(delay: Int, gain: Float)] = [(800, 0.22), (904, 0.21), (1_024, -0.19), (1_216, 0.18)]
+    let microphone = playback.indices.map { index in
+      paths.reduce(local[index]) { sum, path in
+        index >= path.delay ? sum + playback[index - path.delay] * path.gain : sum
+      }
+    }
+
+    let cleaned = MeetingEchoSuppressor.suppress(microphone[...], playback: playback, history: [])
+    let remoteOnly = rate..<3 * rate
+    #expect(energy(cleaned[remoteOnly]) < 0.25 * energy(microphone[remoteOnly]))
+    let overlap = 4 * rate..<count
+    let retained = zip(cleaned[overlap], local[overlap]).reduce(Float(0)) {
+      $0 + $1.0 * $1.1
+    } / energy(local[overlap])
+    #expect(retained > 0.8, "Retained speech coefficient: \(retained)")
+  }
+
+  @Test func tracksDriftingReflectionsAndPreservesQuietLocalSpeech() {
+    let rate = ParakeetConstants.sampleRate
+    let count = 6 * rate
+    let playback = signal(count: count, seed: 80)
+    let overlap = 4 * rate..<4 * rate + rate / 4
+    let local = playback.indices.map { index -> Float in
+      guard overlap.contains(index) else { return 0 }
+      let time = Float(index - overlap.lowerBound) / Float(rate)
+      let phase = time * 1200 + time * time * 120
+      return (sin(phase) + 0.35 * sin(2 * phase)) * 0.08 * sin(.pi * time * 4)
+    }
+    let paths: [(delay: Int, gain: Float)] = [(800, 0.22), (904, 0.21), (1_024, -0.19), (1_216, 0.18)]
+    let microphone = playback.indices.map { index in
+      let drift = index / (rate / 5)
+      return paths.reduce(local[index]) { sum, path in
+        let position = index - path.delay - drift
+        return position >= 0 ? sum + playback[position] * path.gain : sum
+      }
+    }
+
+    let cleaned = MeetingEchoSuppressor.suppress(microphone[...], playback: playback, history: [])
+    let remoteOnly = rate..<3 * rate
+    #expect(energy(cleaned[remoteOnly]) < 0.25 * energy(microphone[remoteOnly]))
+    let retained = zip(cleaned[overlap], local[overlap]).reduce(Float(0)) {
+      $0 + $1.0 * $1.1
+    } / energy(local[overlap])
+    #expect(retained > 0.75, "Retained speech coefficient: \(retained)")
+  }
+
+  @Test(arguments: [-0.34 as Float, 0.34]) func aDelayHintUsesLiveGainAndPreservesQuietLocalSpeech(gain: Float) {
+    let rate = ParakeetConstants.sampleRate
+    let delay = 1_021
+    let playback = signal(count: 4 * rate, seed: 82)
+    let speaking = 2 * rate..<3 * rate
+    let localInput = signal(count: playback.count, seed: 83)
+    let local = localInput.indices.map { $0 >= speaking.lowerBound ? localInput[$0] * 0.05 : 0 }
+    // This echo stays near the calibrated lag while stronger reflections
+    // vary between blocks and compete with it in the full delay search.
+    let directEcho = playback.indices.map { index in
+      let block = index / (rate / 5)
+      let source = index - delay - 3 * (block % 9)
+      return source >= 0 && index < 3 * rate ? gain * playback[source] : 0
+    }
+    let microphone = playback.indices.map { index in
+      guard index < 3 * rate else { return local[index] }
+      let block = index / (rate / 5)
+      let firstReflection = index - 1_440 - 56 * block
+      let secondReflection = index - 2_720 - 64 * block
+      let first: Float = firstReflection >= 0 ? 0.43 * playback[firstReflection] : 0
+      let second: Float = secondReflection >= 0 ? 0.31 * playback[secondReflection] : 0
+      return directEcho[index] + first + second + local[index]
+    }
+
+    let automatic = MeetingEchoSuppressor.suppress(microphone[...], playback: playback, history: [])
+    let calibrated = MeetingEchoSuppressor.suppress(microphone[...], playback: playback, history: [],
+      preferredDelaySamples: delay)
+    let retainedEcho = zip(calibrated[speaking], directEcho[speaking]).reduce(Float(0)) {
+      $0 + $1.0 * $1.1
+    } / energy(directEcho[speaking])
+    #expect(abs(retainedEcho) < 0.1)
+    #expect(energy(calibrated[speaking]) < 0.85 * energy(automatic[speaking]))
+    let retainedSpeech = zip(calibrated[speaking], local[speaking]).reduce(Float(0)) {
+      $0 + $1.0 * $1.1
+    } / energy(local[speaking])
+    #expect(retainedSpeech > 0.8)
+    #expect(calibrated[speaking.upperBound...] == automatic[speaking.upperBound...])
+  }
+
+  @Test func staleInvalidAndInconclusiveDelayHintsKeepTheAutomaticResult() {
+    let rate = ParakeetConstants.sampleRate
+    let playback = signal(count: 2 * rate, seed: 84)
+    let delay = 1_021
+    let microphone = playback.indices.map { index in
+      index >= delay ? 0.3 * playback[index - delay] : 0
+    }
+    let automatic = MeetingEchoSuppressor.suppress(microphone[...], playback: playback, history: [])
+    for hint in [rate / 2, Int.min] {
+      let cleaned = MeetingEchoSuppressor.suppress(microphone[...], playback: playback, history: [],
+        preferredDelaySamples: hint)
+      #expect(cleaned == automatic)
+    }
+
+    let short = microphone.prefix(2 * rate / 5)
+    #expect(MeetingEchoSuppressor.suppress(short, playback: playback, history: [], preferredDelaySamples: delay)
+      == MeetingEchoSuppressor.suppress(short, playback: playback, history: []))
+
+    let unrelated = signal(count: playback.count, seed: 85).map { $0 * 0.04 }
+    let cleaned = MeetingEchoSuppressor.suppress(unrelated[...], playback: playback, history: [],
+      preferredDelaySamples: delay)
+    #expect(cleaned == unrelated)
+  }
+
+  @Test(arguments: [1_380, 5_440, 9_920, 14_560]) func usesPlaybackFromBeforeACommitToRemoveEchoAfterIt(delay: Int) throws {
     let rate = ParakeetConstants.sampleRate
     let playback = signal(count: rate, seed: 30)
-    let delay = 1_380
     var buffer = MeetingAudioBuffer()
     playback.withUnsafeBufferPointer {
       buffer.append($0, from: .call, at: CMTime(value: 10_000, timescale: Int32(rate)))

@@ -127,12 +127,29 @@ public enum DictationSettings {
     set { defaults.set(newValue.rawValue, forKey: "dictation.insertMode") }
   }
 
+  public static var smartSpacing: Bool {
+    get { defaults.object(forKey: "dictation.smartSpacing") as? Bool ?? true }
+    set { defaults.set(newValue, forKey: "dictation.smartSpacing") }
+  }
+
+  public static var smartParagraphs: Bool {
+    get { defaults.bool(forKey: "dictation.smartParagraphs") }
+    set { defaults.set(newValue, forKey: "dictation.smartParagraphs") }
+  }
+
+  public static var smartCapitalization: Bool {
+    get { defaults.object(forKey: "dictation.smartCapitalization") as? Bool ?? true }
+    set { defaults.set(newValue, forKey: "dictation.smartCapitalization") }
+  }
+
+  public static let encoderPrecisionKey = "dictation.encoderPrecision"
+
   public static var encoderPrecision: ParakeetEncoderPrecision {
     get {
-      ParakeetEncoderPrecision(rawValue: defaults.string(forKey: "dictation.encoderPrecision") ?? "")
+      ParakeetEncoderPrecision(rawValue: defaults.string(forKey: encoderPrecisionKey) ?? "")
         ?? .int8
     }
-    set { defaults.set(newValue.rawValue, forKey: "dictation.encoderPrecision") }
+    set { defaults.set(newValue.rawValue, forKey: encoderPrecisionKey) }
   }
 
   public static var inverseTextNormalization: Bool {

@@ -1,7 +1,26 @@
 import ApplicationServices
-import Cocoa
+import Foundation
 
 public final class Snippets {
+  static func registerDates(
+    in bindings: Keybindings, now: @escaping () -> Date = Date.init,
+    insert: @escaping @MainActor (String, TextInserter.Target?, String) throws -> Bool = { text, target, trigger in
+      try TextInserter.insert(text, into: target, mode: DictationSettings.insertMode, replacing: trigger)
+    }
+  ) {
+    for (trigger, format) in [("tdf", "yyyy-MM-dd"), ("tds", "yyMMdd")] {
+      bindings.register(trigger.map { KeyPress(key: .character($0)) }, feature: .dateSnippets) { sequence in
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = format
+        // KeyListener dispatches matched actions on the main queue.
+        MainActor.assumeIsolated {
+          _ = try? insert(formatter.string(from: now()), sequence.first?.snippetTarget, trigger)
+        }
+      }
+    }
+  }
+
   private static let backspaceKeyCode: CGKeyCode = UInt16(Key.Named.delete.rawValue)
   private static let nonCharacterModifierMask: UInt64 = {
     CGEventFlags.maskControlLeft.rawValue | CGEventFlags.maskControlRight.rawValue
@@ -26,14 +45,11 @@ public final class Snippets {
   }
 
   public static func expandSnippet(for sequence: [KeyPress], insert text: String) {
-    expandSnippet(for: sequence, insert: text, into: TextInserter.Target.capture())
-  }
-
-  static func expandSnippet(for sequence: [KeyPress], insert text: String, into target: TextInserter.Target?) {
-    guard let target else { return }
+    guard let target = TextInserter.Target.capture() else { return }
     for _ in 0..<typedCharacterCount(in: sequence) {
-      guard target.isStillFocused() else { return }
-      KeyboardSimulator.simulateKeyPress(keyCode: backspaceKeyCode, flags: [], to: target.processID)
+      guard target.isStillFocused(),
+        KeyboardSimulator.simulateKeyPress(keyCode: backspaceKeyCode, flags: [], to: target.processID)
+      else { return }
     }
     for ch in text {
       guard target.isStillFocused() else { return }

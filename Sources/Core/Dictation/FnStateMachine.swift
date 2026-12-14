@@ -184,6 +184,12 @@ public struct FnStateMachine {
       return .passThrough(config.shortcutBehavior != .toggle && config.holdEnabled
         ? [.playStartCue, .showHoldOverlay] : [])
     case .fnUp:
+      // The indicator timer can run late on a busy Mac. Classify the actual hold.
+      if config.shortcutBehavior != .toggle && now - downAt >= config.tapMaxDuration {
+        guard config.holdEnabled else { return .passThrough(discardRecording()) }
+        state = .transcribing
+        return .consume([.cancelHoldTimer, .cancelMaxSessionTimer, .finishHoldSession])
+      }
       return registerTap(cuePlayed: false, at: now)
     case .keyDown(let keyCode) where keyCode == config.cancelKeyCode:
       return .consume(discardRecording())

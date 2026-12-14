@@ -11,8 +11,7 @@ final class DictationOverlayModel: ObservableObject {
 
   @Published var phase: Phase = .listening
   @Published private(set) var waveform = AudioWaveformHistory()
-  @Published var committedText: String = ""
-  @Published var volatileText: String = ""
+  @Published var preview = ""
   // Changes per session so the view can drop layout state carried over from the
   // previous one.
   @Published var sessionID: Int = 0
@@ -36,11 +35,10 @@ final class DictationOverlayController: @unchecked Sendable {
 
   private init() {}
 
-  func show() {
+  func show(phase: DictationOverlayModel.Phase = .listening) {
     pendingTranscript = nil
-    model.phase = .listening
-    model.committedText = ""
-    model.volatileText = ""
+    model.phase = phase
+    model.preview = ""
     model.sessionID &+= 1
     model.resetLevels()
 
@@ -52,8 +50,14 @@ final class DictationOverlayController: @unchecked Sendable {
     panel?.orderOut(nil)
   }
 
-  func setPhase(_ phase: DictationOverlayModel.Phase) {
-    model.phase = phase
+  func showTranscribing() {
+    // Release can beat the hold timer. In that case there is no listening panel
+    // to update, and the model may still contain the previous session's text.
+    if panel?.isVisible == true, model.phase == .listening {
+      model.phase = .transcribing
+    } else {
+      show(phase: .transcribing)
+    }
   }
 
   func showErrorAndHide(_ message: String) {
@@ -71,8 +75,7 @@ final class DictationOverlayController: @unchecked Sendable {
     transcript: String, message: String = "Couldn’t confirm insertion. Check the field or copy the transcript."
   ) {
     pendingTranscript = transcript
-    model.committedText = ""
-    model.volatileText = ""
+    model.preview = ""
     model.phase = .insertionFailed(message)
     present(interactive: true)
   }
@@ -311,9 +314,7 @@ struct DictationOverlayView: View {
   }
 
   private var transcriptContent: Text {
-    let text = [model.committedText, model.volatileText]
-      .filter { !$0.isEmpty }
-      .joined(separator: " ")
+    let text = model.preview
     if text.isEmpty {
       return Text(isTranscribing ? "" : "Speak to dictate.").foregroundStyle(.secondary)
     }

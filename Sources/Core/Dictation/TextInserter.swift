@@ -59,32 +59,76 @@ public enum TextInserter {
     _ text: String, mode: DictationSettings.InsertMode = DictationSettings.insertMode
   ) {
     guard !text.isEmpty else { return }
-    let target = Target.capture()
-    switch mode {
-    case .paste:
-      _ = try? paste(text, into: target)
-    case .type:
-      _ = try? insertDirectly(text, into: target)
-    }
+    _ = try? insert(text, into: Target.capture(), mode: mode)
   }
 
-  static func insertDirectly(
-    _ text: String, into target: Target?, secureInputEnabled: () -> Bool = IsSecureEventInputEnabled
+  @MainActor
+  static func insert(
+    _ text: String, into target: Target?, mode: DictationSettings.InsertMode,
+    using pasteboard: NSPasteboard? = nil, secureInputEnabled: () -> Bool = IsSecureEventInputEnabled,
+    formatting: DictationFormatting? = nil, replacing trigger: String? = nil
   ) throws -> Bool {
-    guard !text.isEmpty else { return true }
-    try requireNonSecureInput(secureInputEnabled())
-    guard let target, target.isStillFocused() else { return false }
-    let element = target.element
-    guard try isNonSecureField(element) else { return false }
-    guard element.get(Ax.enabledAttr) != false else { return false }
+    let destination = target.flatMap { target -> Destination? in
+      guard target.processID == frontmostProcessID else { return nil }
+      let element = target.element
+      var destination = Destination(
+        isFocused: { target.isStillFocused() },
+        isNonSecure: { try isNonSecureField(element) },
+        selectedRange: { element.get(Ax.selectedTextRangeAttr) },
+        characterCount: { element.get(Ax.numberOfCharactersAttr) },
+        read: { readText(in: element, range: $0) })
+      switch mode {
+      case .paste:
+        guard let pasteKey = Keystroke.Key.char("v").keyCode else { return nil }
+        destination.sendPaste = { try KeyEmitter.emit(Keystroke(.code(pasteKey), .cmd), to: target.processID) }
+        destination.deleteBackward = {
+          KeyboardSimulator.simulateKeyPress(keyCode: CGKeyCode(Key.Named.delete.rawValue), flags: [], to: target.processID)
+        }
+      case .type:
+        let attribute = kAXSelectedTextAttribute as CFString
+        destination.canReplaceSelection = {
+          var settable = DarwinBoolean(false)
+          return element.get(Ax.enabledAttr) != false
+            && AXUIElementIsAttributeSettable(element, attribute, &settable) == .success && settable.boolValue
+        }
+        destination.selectTrigger = { selectTrigger($0, in: target) }
+        destination.replaceSelection = { AXUIElementSetAttributeValue(element, attribute, $0 as CFString) == .success }
+      }
+      return destination
+    }
+    return try insert(text, to: destination, mode: mode, using: pasteboard, secureInputEnabled: secureInputEnabled,
+      formatting: formatting, replacing: trigger)
+  }
 
-    let attribute = kAXSelectedTextAttribute as CFString
-    var settable = DarwinBoolean(false)
-    guard AXUIElementIsAttributeSettable(element, attribute, &settable) == .success,
-      settable.boolValue, target.isStillFocused()
+  private static func readText(in element: AXUIElement, range: NSRange) -> String? {
+    var value: CFTypeRef?
+    guard let parameter = Ax.selectedTextRangeAttr.setter(range),
+      AXUIElementCopyParameterizedAttributeValue(
+        element, kAXStringForRangeParameterizedAttribute as CFString, parameter, &value) == .success
+    else { return nil }
+    return value as? String
+  }
+
+  // AX writes can overtake posted backspaces. Select only the verified trigger
+  // so the direct insertion replaces it in a single edit.
+  private static func selectTrigger(_ trigger: String, in target: Target) -> Bool {
+    let element = target.element
+    guard let caret = element.get(Ax.selectedTextRangeAttr) else { return false }
+    let range = triggerRange(trigger, before: caret) { readText(in: element, range: $0) }
+    guard let range, target.isStillFocused(),
+      element.get(Ax.selectedTextRangeAttr) == caret,
+      element.set(Ax.selectedTextRangeAttr, range)
     else { return false }
-    try requireNonSecureInput(secureInputEnabled())
-    return AXUIElementSetAttributeValue(element, attribute, text as CFString) == .success
+    return element.get(Ax.selectedTextRangeAttr) == range
+  }
+
+  static func triggerRange(
+    _ trigger: String, before caret: NSRange, read: (NSRange) -> String?
+  ) -> NSRange? {
+    let length = trigger.utf16.count
+    guard length > 0, caret.length == 0, caret.location != NSNotFound, caret.location >= length else { return nil }
+    let range = NSRange(location: caret.location - length, length: length)
+    return read(range)?.lowercased() == trigger ? range : nil
   }
 
   static func hasProtectedClipboardContents(_ items: [NSPasteboardItem]) -> Bool {
@@ -94,41 +138,66 @@ public enum TextInserter {
     }
   }
 
-  struct PasteDestination {
+  struct Destination {
     let isFocused: () -> Bool
     let isNonSecure: () throws -> Bool
-    let sendPaste: () throws -> Void
+    var sendPaste: (() throws -> Void)?
+    var deleteBackward: (() -> Bool)?
+    var canReplaceSelection: () -> Bool = { true }
+    var selectTrigger: ((String) -> Bool)?
+    var replaceSelection: ((String) -> Bool)?
+    var selectedRange: () -> NSRange? = { nil }
+    var characterCount: () -> Int? = { nil }
+    var read: (NSRange) -> String? = { _ in nil }
   }
 
   @MainActor
-  static func paste(
-    _ text: String, into target: Target?, using pasteboard: NSPasteboard = .general,
-    secureInputEnabled: () -> Bool = IsSecureEventInputEnabled
-  ) throws -> Bool {
-    let destination = target.flatMap { target -> PasteDestination? in
-      guard target.processID == frontmostProcessID else { return nil }
-      return PasteDestination(
-        isFocused: { target.isStillFocused() },
-        isNonSecure: { try isNonSecureField(target.element) },
-        sendPaste: { try KeyEmitter.emit(Keystroke(.char("v"), .cmd), to: target.processID) })
-    }
-    return try paste(text, to: destination, using: pasteboard, secureInputEnabled: secureInputEnabled)
-  }
-
-  @MainActor
-  static func paste(
-    _ text: String, to destination: PasteDestination?, using pasteboard: NSPasteboard,
-    secureInputEnabled: () -> Bool
+  static func insert(
+    _ text: String, to destination: Destination?, mode: DictationSettings.InsertMode, using pasteboard: NSPasteboard?,
+    secureInputEnabled: () -> Bool, formatting: DictationFormatting? = nil, replacing trigger: String? = nil
   ) throws -> Bool {
     guard !text.isEmpty else { return true }
     try requireNonSecureInput(secureInputEnabled())
     guard let destination else { return false }
-
-    let originalChangeCount = pasteboard.changeCount
-    let items = pasteboard.pasteboardItems ?? []
-    guard !hasProtectedClipboardContents(items) else { throw InsertionError.protectedClipboard }
+    let clipboard: NSPasteboard? = mode == .paste ? (pasteboard ?? .general) : nil
+    let originalChangeCount = clipboard?.changeCount
+    if let clipboard, hasProtectedClipboardContents(clipboard.pasteboardItems ?? []) {
+      throw InsertionError.protectedClipboard
+    }
     guard destination.isFocused(), try destination.isNonSecure() else { return false }
-    guard pasteboard.changeCount == originalChangeCount else { return false }
+
+    // Only dictate into the original selection. Date snippets always replace
+    // their verified trigger literally, without reading surrounding text.
+    let prepared = trigger == nil ? formatting?.prepare(text) : nil
+    var payload = prepared?.text ?? text
+    if let dictation = prepared?.formatting, dictation.smartSpacing || dictation.smartCapitalization {
+      let range = destination.selectedRange()
+      payload = dictation.format(payload, at: range, in: destination)
+      try requireNonSecureInput(secureInputEnabled())
+      guard destination.isFocused(), try destination.isNonSecure(), destination.selectedRange() == range else { return false }
+    }
+    switch mode {
+    case .type:
+      guard let replace = destination.replaceSelection, destination.canReplaceSelection(),
+        destination.isFocused() else { return false }
+      try requireNonSecureInput(secureInputEnabled())
+      if let trigger {
+        guard destination.selectTrigger?(trigger) == true, destination.isFocused() else { return false }
+        try requireNonSecureInput(secureInputEnabled())
+      }
+      return replace(payload)
+    case .paste:
+      guard let clipboard, destination.isFocused(), clipboard.changeCount == originalChangeCount else { return false }
+      return try paste(payload, to: destination, using: clipboard,
+        secureInputEnabled: secureInputEnabled, replacing: trigger)
+    }
+  }
+
+  private static func paste(
+    _ text: String, to destination: Destination, using pasteboard: NSPasteboard,
+    secureInputEnabled: () -> Bool, replacing trigger: String?
+  ) throws -> Bool {
+    guard let sendPaste = destination.sendPaste, trigger == nil || destination.deleteBackward != nil else { return false }
     try requireNonSecureInput(secureInputEnabled())
 
     let item = NSPasteboardItem()
@@ -137,10 +206,18 @@ public enum TextInserter {
     item.setString("", forType: dictationTranscriptType)
     let changeCount = pasteboard.clearContents()
     guard pasteboard.writeObjects([item]) else { return false }
+    // Queue backspaces and Command-V to the same process, only once the paste is ready.
+    if let trigger, let deleteBackward = destination.deleteBackward {
+      for _ in trigger {
+        guard destination.isFocused(), pasteboard.changeCount == changeCount else { return false }
+        try requireNonSecureInput(secureInputEnabled())
+        guard deleteBackward() else { return false }
+      }
+    }
     guard destination.isFocused(), pasteboard.changeCount == changeCount else { return false }
     try requireNonSecureInput(secureInputEnabled())
     do {
-      try destination.sendPaste()
+      try sendPaste()
     } catch {
       return false
     }

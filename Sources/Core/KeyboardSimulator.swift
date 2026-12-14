@@ -1,28 +1,27 @@
 import ApplicationServices
-import Cocoa
 import Foundation
 
 struct KeyboardSimulator {
-  static func simulateKeyPress(keyCode: CGKeyCode, flags: CGEventFlags, to processID: pid_t? = nil) {
-    guard let source = CGEventSource(stateID: .hidSystemState) else { return }
-
-    guard let keyDown = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true),
+  @discardableResult
+  static func simulateKeyPress(keyCode: CGKeyCode, flags: CGEventFlags, to processID: pid_t? = nil) -> Bool {
+    guard let source = CGEventSource(stateID: .hidSystemState),
+      let keyDown = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true),
       let keyUp = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false)
-    else { return }
+    else { return false }
+
+    func post(_ event: CGEvent) {
+      if let processID {
+        event.postToPid(processID)
+      } else {
+        event.post(tap: .cghidEventTap)
+      }
+    }
 
     keyDown.flags = flags
     keyUp.flags = flags
-
-    if let processID {
-      keyDown.postToPid(processID)
-    } else {
-      keyDown.post(tap: .cghidEventTap)
-    }
-    usleep(400)  // Small delay to ensure the event is processed
-    if let processID {
-      keyUp.postToPid(processID)
-    } else {
-      keyUp.post(tap: .cghidEventTap)
-    }
+    post(keyDown)
+    usleep(400)
+    post(keyUp)
+    return true
   }
 }

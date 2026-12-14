@@ -25,7 +25,7 @@ if [ "$SIGN_IDENTITY" = "-" ]; then
 fi
 
 echo "Building kbdcmd-app..."
-swift build -c $TARGET --product kbdcmd-app
+swift build -c "$TARGET" --product kbdcmd-app
 
 echo "Creating app bundle..."
 rm -rf "${BUNDLE_DIR}"
@@ -33,7 +33,7 @@ mkdir -p "${MACOS_DIR}"
 mkdir -p "${RESOURCES_DIR}"
 
 # Copy executable
-cp .build/$TARGET/kbdcmd-app "${MACOS_DIR}/${APP_NAME}"
+cp ".build/${TARGET}/kbdcmd-app" "${MACOS_DIR}/${APP_NAME}"
 
 # Copy Info.plist
 cp Sources/Desktop/Resources/Info.plist "${CONTENTS_DIR}/Info.plist"
@@ -42,6 +42,7 @@ cp Sources/Desktop/Resources/Info.plist "${CONTENTS_DIR}/Info.plist"
 cp Sources/Desktop/Resources/AppIcon.icns "${RESOURCES_DIR}/AppIcon.icns"
 mkdir -p "${RESOURCES_DIR}/Licenses"
 cp Sources/MeetingEchoDSP/SpeexDSP/COPYING "${RESOURCES_DIR}/Licenses/SpeexDSP.txt"
+cp Sources/Desktop/Resources/Licenses/*.txt "${RESOURCES_DIR}/Licenses/"
 
 # Create PkgInfo
 echo -n "APPL????" >"${CONTENTS_DIR}/PkgInfo"

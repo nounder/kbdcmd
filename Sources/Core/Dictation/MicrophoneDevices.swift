@@ -13,6 +13,13 @@ public enum MicrophoneDevices {
       return uid
     }
 
+    guard let id = defaultInputID(), hasInput(id),
+      let uid = stringProperty(id, selector: kAudioDevicePropertyDeviceUID)
+    else { throw DictationError.invalidAudio("No default microphone is available. Select a microphone in Dictation settings.") }
+    return uid
+  }
+
+  static func defaultInputID() -> AudioDeviceID? {
     var address = AudioObjectPropertyAddress(
       mSelector: kAudioHardwarePropertyDefaultInputDevice,
       mScope: kAudioObjectPropertyScopeGlobal,
@@ -21,10 +28,9 @@ public enum MicrophoneDevices {
     var size = UInt32(MemoryLayout<AudioDeviceID>.size)
     guard AudioObjectGetPropertyData(
       AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &id) == noErr,
-      id != kAudioObjectUnknown, hasInput(id),
-      let uid = stringProperty(id, selector: kAudioDevicePropertyDeviceUID)
-    else { throw DictationError.invalidAudio("No default microphone is available. Select a microphone in Dictation settings.") }
-    return uid
+      id != kAudioObjectUnknown
+    else { return nil }
+    return id
   }
 
   @discardableResult

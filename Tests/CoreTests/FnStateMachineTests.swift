@@ -135,6 +135,17 @@ struct FnStateMachineTests {
     #expect(machine.state == .idle)
   }
 
+  @Test(arguments: [DictationSettings.ShortcutBehavior.auto, .hold])
+  mutating func longHoldStillFinishesWhenReleaseBeatsTheHoldTimer(_ behavior: DictationSettings.ShortcutBehavior) {
+    machine.config.shortcutBehavior = behavior
+    _ = send(.fnDown, at: 0)
+    let release = send(.fnUp, at: 1.2)
+    #expect(release.effects.contains(.finishHoldSession))
+    #expect(release.effects.contains(.cancelHoldTimer))
+    #expect(machine.state == .transcribing)
+    #expect(send(.holdTimerFired, at: 1.3).effects.isEmpty)
+  }
+
   @Test mutating func holdDictationTranscribesOnRelease() {
     let down = send(.fnDown, at: 0)
     #expect(down.effects.contains(.startCapture))
@@ -151,6 +162,21 @@ struct FnStateMachineTests {
     #expect(machine.state == .transcribing)
 
     _ = send(.sessionCompleted, at: 3.0)
+    #expect(machine.state == .idle)
+  }
+
+  @Test mutating func delayedHoldTimerRespectsToggleModeAndDisabledHolds() {
+    machine.config.shortcutBehavior = .toggle
+    _ = send(.fnDown, at: 0)
+    let toggle = send(.fnUp, at: 1.2)
+    #expect(toggle.effects.contains(.showToggleOverlay))
+    #expect(machine.state == .toggleActive(startedAt: 1.2))
+
+    machine = FnStateMachine()
+    machine.config.holdEnabled = false
+    _ = send(.fnDown, at: 0)
+    let disabled = send(.fnUp, at: 1.2)
+    #expect(disabled.effects.contains(.discardCapture))
     #expect(machine.state == .idle)
   }
 

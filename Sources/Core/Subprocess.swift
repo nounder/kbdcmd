@@ -15,7 +15,7 @@ public enum Subprocess {
     }
   }
 
-  public struct Output {
+  public struct Output: Sendable {
     public let stdout: Data
     public let stderr: Data
     public let status: Int32
@@ -25,7 +25,10 @@ public enum Subprocess {
     try run(executable: executable, arguments: arguments, input: input, outputLimit: 8 * 1_024 * 1_024)
   }
 
-  static func run(executable: String, arguments: [String], input: Data?, outputLimit: Int) throws -> Output {
+  static func run(
+    executable: String, arguments: [String], input: Data?, outputLimit: Int,
+    onStart: (Process) -> Void = { _ in }
+  ) throws -> Output {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: executable)
     process.arguments = arguments
@@ -44,6 +47,7 @@ public enum Subprocess {
     }
 
     try process.run()
+    onStart(process)
 
     let readers = DispatchGroup()
     let captured = Mutex(CapturedOutput())

@@ -560,8 +560,10 @@ public class KeyListener {
     Self.shared.previousCGEventFlags = currentFlags
   }
 
-  private func processKeyPress(_ key: Key, flags: CGEventFlags) -> Bool {
-    let currentTime = Date()
+  func processKeyPress(
+    _ key: Key, flags: CGEventFlags, using keybindings: Keybindings = .shared,
+    at currentTime: Date = Date(), captureSnippetTarget: () -> TextInserter.Target? = TextInserter.Target.capture
+  ) -> Bool {
     if currentTime.timeIntervalSince(lastKeyPressTime) > 0.2 {
       sequenceBuffer.removeAll()
     }
@@ -572,9 +574,16 @@ public class KeyListener {
     } else if snippetTarget?.isStillFocused() == false {
       snippetTarget = nil
     }
-    sequenceBuffer.append(KeyPress(key: key, flags: flags))
+    let press = KeyPress(key: key, flags: flags)
+    sequenceBuffer.append(press)
 
-    let result = Keybindings.shared.matchSequence(sequenceBuffer)
+    var result = keybindings.matchSequence(sequenceBuffer)
+    if case .noMatch = result, sequenceBuffer.count > 1, flags.contains(.maskCmdRight) {
+      // Let a Right Command shortcut start fresh after an interrupted sequence.
+      sequenceBuffer = [press]
+      snippetTarget = nil
+      result = keybindings.matchSequence(sequenceBuffer)
+    }
 
     switch result {
     case .complete(let action, let sequence, let consume):
@@ -597,7 +606,7 @@ public class KeyListener {
       if sequenceBuffer.count == 1, ShortcutFeature.dateSnippets.isEnabled,
         flags.isDisjoint(with: [.maskCommand, .maskControl, .maskAlternate, .maskCmdRight])
       {
-        snippetTarget = TextInserter.Target.capture()
+        snippetTarget = captureSnippetTarget()
       }
       // Waiting for more keys in sequence, don't consume event
       return false

@@ -34,6 +34,7 @@ struct KeybindingAssignmentView: View {
   let onKeyPress: (Character) -> Void
   let onDismiss: () -> Void
 
+  @Environment(\.colorScheme) private var colorScheme
   @ViewState private var pressedKey: String = ""
   @ViewState private var eventMonitor: Any?
 
@@ -84,7 +85,7 @@ struct KeybindingAssignmentView: View {
       .padding(32)
       .background(
         RoundedRectangle(cornerRadius: 16)
-          .fill(Color.black.opacity(0.9))
+          .fill(Color.black.opacity(colorScheme == .dark ? 0.96 : 0.9))
           .shadow(color: .black.opacity(0.5), radius: 30)
       )
       .frame(width: 400, height: 240)

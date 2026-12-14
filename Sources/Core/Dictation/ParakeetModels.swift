@@ -1,7 +1,7 @@
 @preconcurrency import CoreML
 import Foundation
 
-public enum ParakeetEncoderPrecision: String, Sendable, CaseIterable {
+public enum ParakeetEncoderPrecision: String, Sendable, CaseIterable, Codable {
   case int8
   case int4
 
@@ -34,26 +34,22 @@ struct ParakeetModels {
   private let snapshot: ParakeetModelCache.LoadSnapshot
 
   static func load(
-    from directory: URL, precision: ParakeetEncoderPrecision, onVerified: () -> Void
+    snapshot: ParakeetModelCache.LoadSnapshot, precision: ParakeetEncoderPrecision,
+    policy: ModelHardwareBenchmark.Policy
   ) throws -> ParakeetModels {
-    let snapshot = try ParakeetModelCache.LoadSnapshot(
-      cache: directory, files: ParakeetModelManifest.files(for: precision),
-      key: "\(ParakeetModelManifest.revision)-\(precision.rawValue)")
     guard let vocabularyData = snapshot.vocabularyData else {
       throw DictationError.modelIntegrityFailed("missing vocabulary in the manifest")
     }
-    onVerified()
-
     let preprocessorConfig = MLModelConfiguration()
-    preprocessorConfig.computeUnits = .cpuOnly
-    let aneConfig = MLModelConfiguration()
-    aneConfig.computeUnits = .cpuAndNeuralEngine
+    preprocessorConfig.computeUnits = policy.computeUnits(default: .cpuOnly)
+    let speechConfig = MLModelConfiguration()
+    speechConfig.computeUnits = policy.computeUnits(default: .cpuAndNeuralEngine)
 
     let stagedDirectory = snapshot.directory
     let preprocessor = try loadModel(named: ParakeetModelFiles.preprocessor, in: stagedDirectory, config: preprocessorConfig)
-    let encoder = try loadModel(named: precision.encoderFileName, in: stagedDirectory, config: aneConfig)
-    let decoder = try loadModel(named: ParakeetModelFiles.decoder, in: stagedDirectory, config: aneConfig)
-    let joint = try loadModel(named: ParakeetModelFiles.joint, in: stagedDirectory, config: aneConfig)
+    let encoder = try loadModel(named: precision.encoderFileName, in: stagedDirectory, config: speechConfig)
+    let decoder = try loadModel(named: ParakeetModelFiles.decoder, in: stagedDirectory, config: speechConfig)
+    let joint = try loadModel(named: ParakeetModelFiles.joint, in: stagedDirectory, config: speechConfig)
     let tokenizer = try ParakeetTokenizer(vocabularyData: vocabularyData)
 
     try validate(model: preprocessor, name: "preprocessor", inputs: ["audio_signal", "audio_length"])
